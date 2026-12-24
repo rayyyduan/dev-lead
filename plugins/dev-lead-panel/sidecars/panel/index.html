@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">
+  <title>Dev Lead Panel</title>
+  <script src="/preload.js"></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--background, #181715);
+      --fg: var(--foreground, #ece7df);
+      --muted: var(--muted-foreground, #a59b8c);
+      --card-bg: var(--card, #22201d);
+      --border-col: var(--border, rgba(200, 184, 157, 0.22));
+      --accent: var(--primary, #c8b89d);
+      --accent-fg: var(--primary-foreground, #1a1815);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-col);
+      margin-bottom: 12px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+      margin: 0;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-col);
+      color: var(--muted);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4caf50;
+    }
+    .dot.err { background: #e57373; }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border-col);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .card h2 {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin: 0 0 8px 0;
+    }
+    .kv {
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      gap: 4px 8px;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .kv .k { color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; font-size: 11.5px; }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-top: 8px;
+    }
+    select, textarea, input[type="text"] {
+      width: 100%;
+      background: transparent;
+      color: var(--fg);
+      border: 1px solid var(--border-col);
+      border-radius: 7px;
+      padding: 7px 9px;
+      font: inherit;
+    }
+    textarea { min-height: 72px; resize: vertical; }
+    button {
+      border: 1px solid var(--border-col);
+      background: transparent;
+      color: var(--fg);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    ul.items {
+      margin: 0;
+      padding-left: 18px;
+    }
+    ul.items li { margin-bottom: 6px; }
+    .empty { color: var(--muted); font-style: italic; }
+    pre.log {
+      margin: 8px 0 0 0;
+      padding: 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-col);
+      font-size: 11px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 180px;
+      overflow: auto;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <h1 class="title">🐱 Dev Lead Panel</h1>
+    <span class="badge"><span id="status-dot" class="dot"></span><span id="status-text">Ready</span></span>
+  </header>
+
+  <section class="card">
+    <h2>Session Scope</h2>
+    <div class="kv">
+      <div class="k">Conversation</div>
+      <div id="conv-id" class="mono">—</div>
+      <div class="k">Instance</div>
+      <div id="inst-name" class="mono">—</div>
+      <div class="k">Match</div>
+      <div id="match-source">—</div>
+    </div>
+    <div class="row">
+      <select id="inst-select" aria-label="Select dev-lead instance">
+        <option value="">Auto (current conversation)</option>
+      </select>
+      <button id="btn-refresh" type="button">Refresh</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Pending Decisions (待拍板)</h2>
+    <div id="pending-box" class="empty">Loading…</div>
+  </section>
+
+  <section class="card">
+    <h2>Send Decision Back (agentapi --as-user)</h2>
+    <textarea id="decide-input" placeholder="输入拍板结论，例如：P1 选方案 A，直接推进"></textarea>
+    <div class="row">
+      <button id="btn-send" class="primary" type="button">Send to Conversation</button>
+      <button id="btn-ping" type="button">Quick Test Ping</button>
+    </div>
+    <pre id="decide-log" class="log hidden"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Live State (state.md)</h2>
+    <pre id="state-raw" class="log">No state loaded.</pre>
+  </section>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const rawSearch = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__)
+        || window.location.search || '';
+      const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch : (rawSearch ? '?' + rawSearch : ''));
+
+      const getConvId = () => (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
+      const sidecarFetch = (url, opts) => (window.sidecar && window.sidecar.fetch ? window.sidecar.fetch(url, opts) : fetch(url, opts));
+
+      let selectedInstance = '';
+
+      function setStatus(ok, text) {
+        $('status-dot').className = ok ? 'dot' : 'dot err';
+        $('status-text').textContent = text;
+      }
+
+      function renderPending(items) {
+        const box = $('pending-box');
+        box.textContent = '';
+        if (!items || items.length === 0) {
+          box.className = 'empty';
+          box.textContent = '暂无待拍板项';
+          return;
+        }
+        box.className = '';
+        const ul = document.createElement('ul');
+        ul.className = 'items';
+        for (const text of items) {
+          const li = document.createElement('li');
+          li.textContent = text;
+          ul.appendChild(li);
+        }
+        box.appendChild(ul);
+      }
+
+      function syncInstanceSelect(instances) {
+        const sel = $('inst-select');
+        const currentVal = selectedInstance;
+        sel.textContent = '';
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = 'Auto (current conversation)';
+        sel.appendChild(autoOpt);
+        for (const inst of instances || []) {
+          const opt = document.createElement('option');
+          opt.value = inst.name;
+          opt.textContent = `${inst.name}${inst.isBound ? ' (bound)' : ''}${inst.pendingCount ? ` · ${inst.pendingCount} pending` : ''}`;
+          sel.appendChild(opt);
+        }
+        sel.value = currentVal;
+      }
+
+      async function refresh() {
+        const convId = getConvId();
+        $('conv-id').textContent = convId || '(none)';
+        const q = new URLSearchParams();
+        if (convId) q.set('conversationId', convId);
+        if (selectedInstance) q.set('instance', selectedInstance);
+        try {
+          const res = await sidecarFetch(`/api/state?${q.toString()}`, { method: 'GET' });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          syncInstanceSelect(data.instances);
+          $('inst-name').textContent = data.matchedInstance || '(unbound)';
+          $('match-source').textContent = data.matchSource || 'none';
+          renderPending(data.state ? data.state.pendingDecisions : []);
+          $('state-raw').textContent = data.state ? data.state.raw : 'Current conversation is not bound to any dev-lead instance.';
+          setStatus(true, data.matchedInstance ? `Bound: ${data.matchedInstance}` : 'Idle');
+        } catch (err) {
+          setStatus(false, 'Error');
+          $('state-raw').textContent = String(err.message || err);
+        }
+      }
+
+      async function sendDecision(text) {
+        const convId = getConvId();
+        const log = $('decide-log');
+        log.classList.remove('hidden');
+        if (!convId) {
+          log.textContent = 'Error: missing conversationId in host context.';
+          return;
+        }
+        if (!text.trim()) {
+          log.textContent = 'Error: message is empty.';
+          return;
+        }
+        $('btn-send').disabled = true;
+        $('btn-ping').disabled = true;
+        log.textContent = 'Sending via agentapi send-message --as-user ...';
+        try {
+          const res = await sidecarFetch('/api/decide', {
+            method: 'POST',
+            body: JSON.stringify({ conversationId: convId, message: text.trim() }),
+          });
+          const data = await res.json();
+          log.textContent = `HTTP ${res.status}\n` + JSON.stringify(data, null, 2);
+          if (res.ok) $('decide-input').value = '';
+        } catch (err) {
+          log.textContent = `Network error: ${err.message || err}`;
+        } finally {
+          $('btn-send').disabled = false;
+          $('btn-ping').disabled = false;
+        }
+      }
+
+      $('inst-select').addEventListener('change', (e) => {
+        selectedInstance = e.target.value;
+        refresh();
+      });
+      $('btn-refresh').addEventListener('click', refresh);
+      $('btn-send').addEventListener('click', () => sendDecision($('decide-input').value));
+      $('btn-ping').addEventListener('click', () => sendDecision('[dev-lead-panel POC] Sidecar loopback ping'));
+
+      refresh();
+      setInterval(() => {
+        if (!document.hidden) refresh();
+      }, 4000);
+    })();
+  </script>
+</body>
+</html>

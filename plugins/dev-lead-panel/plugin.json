@@ -1,0 +1,13 @@
+{
+  "name": "dev-lead-panel",
+  "displayName": "Dev Lead Panel",
+  "version": "0.1.0",
+  "description": "Aux-pane live state and decision sidecar panel for multi-instance Dev Lead conversations.",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/rayyyduan/dev-lead",
+  "suggestedPrompts": [
+    "/dev-lead",
+    "/dev-lead daily-bugs",
+    "Show active dev-lead instances and pending decisions"
+  ]
+}
