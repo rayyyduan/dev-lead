@@ -468,6 +468,8 @@ class DevLeadHookTest(unittest.TestCase):
             self.assertIn("agent=<ID> [flash]", msg)
             self.assertIn("顺手收尾（如发 MR）", msg)
             self.assertIn("不必另起 `flash`", msg)
+            self.assertIn("一事一条", msg)
+            self.assertIn("[拍板 ...]", msg)
             self.assertNotIn("派发全新子代理", msg)
 
 

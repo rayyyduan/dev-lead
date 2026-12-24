@@ -1,8 +1,8 @@
 {
   "name": "dev-lead-panel",
   "displayName": "Dev Lead Panel",
-  "version": "0.1.0",
-  "description": "Aux-pane live state and decision sidecar panel for multi-instance Dev Lead conversations.",
+  "version": "0.2.0",
+  "description": "Aux-pane decision letter and triage queue sidecar panel for multi-instance Dev Lead conversations.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/rayyyduan/dev-lead",
   "suggestedPrompts": [

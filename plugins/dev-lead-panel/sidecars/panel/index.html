@@ -1,300 +1,254 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">
-  <title>Dev Lead Panel</title>
+  <title>Dev Lead</title>
   <script src="/preload.js"></script>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --bg: var(--background, #181715);
-      --fg: var(--foreground, #ece7df);
-      --muted: var(--muted-foreground, #a59b8c);
-      --card-bg: var(--card, #22201d);
-      --border-col: var(--border, rgba(200, 184, 157, 0.22));
-      --accent: var(--primary, #c8b89d);
-      --accent-fg: var(--primary-foreground, #1a1815);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 14px;
-      background: var(--bg);
-      color: var(--fg);
-      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid var(--border-col);
-      margin-bottom: 12px;
-    }
-    .title {
-      font-size: 15px;
-      font-weight: 600;
-      margin: 0;
-    }
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--border-col);
-      color: var(--muted);
-    }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #4caf50;
-    }
-    .dot.err { background: #e57373; }
-    .card {
-      background: var(--card-bg);
-      border: 1px solid var(--border-col);
-      border-radius: 10px;
-      padding: 12px;
-      margin-bottom: 12px;
-    }
-    .card h2 {
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-      margin: 0 0 8px 0;
-    }
-    .kv {
-      display: grid;
-      grid-template-columns: 96px 1fr;
-      gap: 4px 8px;
-      font-size: 12px;
-      word-break: break-all;
-    }
-    .kv .k { color: var(--muted); }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; font-size: 11.5px; }
-    .row {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-      margin-top: 8px;
-    }
-    select, textarea, input[type="text"] {
-      width: 100%;
-      background: transparent;
-      color: var(--fg);
-      border: 1px solid var(--border-col);
-      border-radius: 7px;
-      padding: 7px 9px;
-      font: inherit;
-    }
-    textarea { min-height: 72px; resize: vertical; }
-    button {
-      border: 1px solid var(--border-col);
-      background: transparent;
-      color: var(--fg);
-      border-radius: 7px;
-      padding: 6px 12px;
-      font: inherit;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    button.primary {
-      background: var(--accent);
-      color: var(--accent-fg);
-      border-color: transparent;
-      font-weight: 600;
-    }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    ul.items {
-      margin: 0;
-      padding-left: 18px;
-    }
-    ul.items li { margin-bottom: 6px; }
-    .empty { color: var(--muted); font-style: italic; }
-    pre.log {
-      margin: 8px 0 0 0;
-      padding: 8px;
-      border-radius: 7px;
-      border: 1px solid var(--border-col);
-      font-size: 11px;
-      white-space: pre-wrap;
-      word-break: break-word;
-      max-height: 180px;
-      overflow: auto;
-    }
-    .hidden { display: none; }
-  </style>
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="header">
-    <h1 class="title">🐱 Dev Lead Panel</h1>
-    <span class="badge"><span id="status-dot" class="dot"></span><span id="status-text">Ready</span></span>
-  </header>
+  <div id="app" class="app-shell">
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <div class="menu-anchor" id="scope-anchor">
+          <button
+            id="scope-btn"
+            class="topbar-btn scope-btn"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <span id="scope-label">全部实例</span>
+            <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <div id="scope-menu" class="popover scope-menu hidden" role="menu"></div>
+        </div>
+      </div>
 
-  <section class="card">
-    <h2>Session Scope</h2>
-    <div class="kv">
-      <div class="k">Conversation</div>
-      <div id="conv-id" class="mono">—</div>
-      <div class="k">Instance</div>
-      <div id="inst-name" class="mono">—</div>
-      <div class="k">Match</div>
-      <div id="match-source">—</div>
-    </div>
-    <div class="row">
-      <select id="inst-select" aria-label="Select dev-lead instance">
-        <option value="">Auto (current conversation)</option>
-      </select>
-      <button id="btn-refresh" type="button">Refresh</button>
-    </div>
-  </section>
+      <div class="topbar-right">
+        <div class="menu-anchor hidden" id="inflight-anchor">
+          <button
+            id="inflight-btn"
+            class="topbar-btn inflight-btn"
+            type="button"
+            title="等待大管家处理"
+            aria-haspopup="true"
+            aria-expanded="false"
+          >
+            <span class="pulse-ring" aria-hidden="true"></span>
+            <span id="inflight-count" class="num">0</span>
+          </button>
+          <div id="inflight-popover" class="popover inflight-popover hidden"></div>
+        </div>
 
-  <section class="card">
-    <h2>Pending Decisions (待拍板)</h2>
-    <div id="pending-box" class="empty">Loading…</div>
-  </section>
+        <div id="stepper" class="stepper hidden" aria-label="决策队列导航">
+          <button id="btn-prev" class="icon-btn" type="button" title="上一条 (K)" aria-label="上一条">
+            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M8.5 3.5L5 7L8.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
 
-  <section class="card">
-    <h2>Send Decision Back (agentapi --as-user)</h2>
-    <textarea id="decide-input" placeholder="输入拍板结论，例如：P1 选方案 A，直接推进"></textarea>
-    <div class="row">
-      <button id="btn-send" class="primary" type="button">Send to Conversation</button>
-      <button id="btn-ping" type="button">Quick Test Ping</button>
-    </div>
-    <pre id="decide-log" class="log hidden"></pre>
-  </section>
+          <div class="menu-anchor" id="queue-anchor">
+            <button
+              id="queue-btn"
+              class="topbar-btn queue-btn"
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+            >
+              <span id="queue-pos" class="num">1 / 1</span>
+              <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div id="queue-popover" class="popover queue-popover hidden" role="listbox"></div>
+          </div>
 
-  <section class="card">
-    <h2>Live State (state.md)</h2>
-    <pre id="state-raw" class="log">No state loaded.</pre>
-  </section>
+          <button id="btn-next" class="icon-btn" type="button" title="下一条 (J)" aria-label="下一条">
+            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M5.5 3.5L9 7L5.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
 
-  <script>
-    (() => {
-      const $ = (id) => document.getElementById(id);
-      const rawSearch = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__)
-        || window.location.search || '';
-      const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch : (rawSearch ? '?' + rawSearch : ''));
+    <main id="workspace" class="workspace">
+      <!-- Wide-screen Quick Look Split Pane (>= 780px) -->
+      <aside id="wide-quicklook" class="wide-quicklook hidden" aria-label="证据预览">
+        <div class="ql-header">
+          <div class="ql-title-group">
+            <span id="wide-ql-label" class="ql-label"></span>
+            <div id="wide-ql-controls" class="ql-controls"></div>
+          </div>
+          <button id="wide-ql-close" class="icon-btn" type="button" title="关闭预览 (Esc)" aria-label="关闭预览">
+            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div id="wide-ql-body" class="ql-body"></div>
+      </aside>
 
-      const getConvId = () => (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
-      const sidecarFetch = (url, opts) => (window.sidecar && window.sidecar.fetch ? window.sidecar.fetch(url, opts) : fetch(url, opts));
+      <!-- Main Decision Column -->
+      <section id="decision-column" class="decision-column" aria-live="polite">
+        <!-- Empty State (Inbox Zero) -->
+        <div id="empty-state" class="empty-state hidden">
+          <div class="empty-mark" aria-hidden="true">
+            <svg class="empty-svg" viewBox="0 0 48 48" width="44" height="44" fill="none">
+              <path
+                class="empty-cat-outline"
+                d="M12 22L15 11.5L21 17.2H27L33 11.5L36 22V28.5C36 34.4 30.8 38 24 38C17.2 38 12 34.4 12 28.5V22Z"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                class="empty-check"
+                d="M19.2 26.8L22.5 30L29.2 23.3"
+                stroke="currentColor"
+                stroke-width="1.45"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </div>
+          <div id="empty-title" class="empty-title">全部清零</div>
+          <div id="empty-sub" class="empty-sub hidden"></div>
+          <div id="empty-actions" class="empty-actions hidden"></div>
+        </div>
 
-      let selectedInstance = '';
+        <!-- Active Decision Letter + Unified Composer -->
+        <div id="triage-view" class="triage-view hidden">
+          <div id="letter-stage" class="letter-stage">
+            <!-- Narrow-screen Quick Look Overlay (< 780px, keeps composer pinned below) -->
+            <div id="narrow-quicklook" class="narrow-quicklook hidden" aria-label="证据预览">
+              <div class="ql-header ql-header-narrow">
+                <div class="ql-title-group">
+                  <div class="ql-title-stack">
+                    <span id="narrow-ql-decision" class="ql-decision-title"></span>
+                    <span id="narrow-ql-label" class="ql-label"></span>
+                  </div>
+                  <div id="narrow-ql-controls" class="ql-controls"></div>
+                </div>
+                <button id="narrow-ql-close" class="icon-btn" type="button" title="关闭预览 (Esc)" aria-label="关闭预览">
+                  <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+                    <path d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                  </svg>
+                </button>
+              </div>
+              <div id="narrow-ql-body" class="ql-body"></div>
+            </div>
 
-      function setStatus(ok, text) {
-        $('status-dot').className = ok ? 'dot' : 'dot err';
-        $('status-text').textContent = text;
-      }
+            <article id="letter-scroll" class="letter-scroll">
+              <div class="meta-row">
+                <div class="meta-left">
+                  <span id="meta-lead" class="meta-lead"></span>
+                  <span id="meta-sep" class="meta-sep hidden">·</span>
+                  <span id="meta-issue-slot"></span>
+                </div>
+                <div id="meta-wait" class="meta-wait num"></div>
+              </div>
 
-      function renderPending(items) {
-        const box = $('pending-box');
-        box.textContent = '';
-        if (!items || items.length === 0) {
-          box.className = 'empty';
-          box.textContent = '暂无待拍板项';
-          return;
-        }
-        box.className = '';
-        const ul = document.createElement('ul');
-        ul.className = 'items';
-        for (const text of items) {
-          const li = document.createElement('li');
-          li.textContent = text;
-          ul.appendChild(li);
-        }
-        box.appendChild(ul);
-      }
+              <h1 id="decision-title" class="decision-title"></h1>
 
-      function syncInstanceSelect(instances) {
-        const sel = $('inst-select');
-        const currentVal = selectedInstance;
-        sel.textContent = '';
-        const autoOpt = document.createElement('option');
-        autoOpt.value = '';
-        autoOpt.textContent = 'Auto (current conversation)';
-        sel.appendChild(autoOpt);
-        for (const inst of instances || []) {
-          const opt = document.createElement('option');
-          opt.value = inst.name;
-          opt.textContent = `${inst.name}${inst.isBound ? ' (bound)' : ''}${inst.pendingCount ? ` · ${inst.pendingCount} pending` : ''}`;
-          sel.appendChild(opt);
-        }
-        sel.value = currentVal;
-      }
+              <div id="decision-body-wrap" class="decision-body-wrap hidden">
+                <div id="decision-body" class="decision-body is-clamped"></div>
+                <button id="btn-expand" class="text-link expand-btn hidden" type="button">展开</button>
+              </div>
 
-      async function refresh() {
-        const convId = getConvId();
-        $('conv-id').textContent = convId || '(none)';
-        const q = new URLSearchParams();
-        if (convId) q.set('conversationId', convId);
-        if (selectedInstance) q.set('instance', selectedInstance);
-        try {
-          const res = await sidecarFetch(`/api/state?${q.toString()}`, { method: 'GET' });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-          syncInstanceSelect(data.instances);
-          $('inst-name').textContent = data.matchedInstance || '(unbound)';
-          $('match-source').textContent = data.matchSource || 'none';
-          renderPending(data.state ? data.state.pendingDecisions : []);
-          $('state-raw').textContent = data.state ? data.state.raw : 'Current conversation is not bound to any dev-lead instance.';
-          setStatus(true, data.matchedInstance ? `Bound: ${data.matchedInstance}` : 'Idle');
-        } catch (err) {
-          setStatus(false, 'Error');
-          $('state-raw').textContent = String(err.message || err);
-        }
-      }
+              <div id="evidence-row" class="evidence-row hidden"></div>
+            </article>
+          </div>
 
-      async function sendDecision(text) {
-        const convId = getConvId();
-        const log = $('decide-log');
-        log.classList.remove('hidden');
-        if (!convId) {
-          log.textContent = 'Error: missing conversationId in host context.';
-          return;
-        }
-        if (!text.trim()) {
-          log.textContent = 'Error: message is empty.';
-          return;
-        }
-        $('btn-send').disabled = true;
-        $('btn-ping').disabled = true;
-        log.textContent = 'Sending via agentapi send-message --as-user ...';
-        try {
-          const res = await sidecarFetch('/api/decide', {
-            method: 'POST',
-            body: JSON.stringify({ conversationId: convId, message: text.trim() }),
-          });
-          const data = await res.json();
-          log.textContent = `HTTP ${res.status}\n` + JSON.stringify(data, null, 2);
-          if (res.ok) $('decide-input').value = '';
-        } catch (err) {
-          log.textContent = `Network error: ${err.message || err}`;
-        } finally {
-          $('btn-send').disabled = false;
-          $('btn-ping').disabled = false;
-        }
-      }
+          <div class="composer-dock">
+            <div id="composer-box" class="composer-box">
+              <div id="option-row" class="option-row hidden" role="group" aria-label="可选方案"></div>
+              <textarea
+                id="composer-input"
+                class="composer-input"
+                rows="1"
+                placeholder="写下你的决定…"
+                aria-label="输入决定或补充条件"
+              ></textarea>
+            </div>
 
-      $('inst-select').addEventListener('change', (e) => {
-        selectedInstance = e.target.value;
-        refresh();
-      });
-      $('btn-refresh').addEventListener('click', refresh);
-      $('btn-send').addEventListener('click', () => sendDecision($('decide-input').value));
-      $('btn-ping').addEventListener('click', () => sendDecision('[dev-lead-panel POC] Sidecar loopback ping'));
+            <div class="action-bar">
+              <div class="action-left">
+                <div class="menu-anchor" id="followup-anchor">
+                  <button id="btn-followup" class="ghost-action" type="button">
+                    <span>去追问</span>
+                    <svg class="ico ico-sm" viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="M3.5 8.5L8.5 3.5M4.5 3.5H8.5V7.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                  <div id="followup-hint" class="popover followup-hint hidden"></div>
+                </div>
+              </div>
 
-      refresh();
-      setInterval(() => {
-        if (!document.hidden) refresh();
-      }, 4000);
-    })();
-  </script>
+              <div class="action-center">
+                <div class="menu-anchor" id="snooze-anchor">
+                  <button
+                    id="btn-snooze"
+                    class="ghost-action"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                  >
+                    <span>稍后</span>
+                    <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                  <div id="snooze-menu" class="popover popover-up snooze-menu hidden" role="menu">
+                    <button class="menu-item" type="button" role="menuitem" data-snooze="15m">15 分钟后</button>
+                    <button class="menu-item" type="button" role="menuitem" data-snooze="1h">1 小时后</button>
+                    <button class="menu-item" type="button" role="menuitem" data-snooze="tomorrow">明天上午</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="action-right">
+                <button id="btn-send" class="send-btn" type="button" disabled>
+                  <span>发送决定</span>
+                  <span class="enter-glyph" aria-hidden="true">↵</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Floating Bars (Undo / Error) -->
+        <div id="toast-stack" class="toast-stack">
+          <div id="undo-bar" class="toast-bar undo-bar hidden" role="status">
+            <span id="undo-text" class="toast-text"></span>
+            <div class="toast-actions">
+              <span id="undo-countdown" class="undo-countdown num"></span>
+              <button id="btn-undo" class="toast-action-btn" type="button">撤销</button>
+            </div>
+          </div>
+
+          <div id="error-bar" class="toast-bar error-bar hidden" role="alert">
+            <span id="error-text" class="toast-text"></span>
+            <div class="toast-actions">
+              <button id="btn-retry" class="toast-action-btn" type="button">重试</button>
+              <button id="btn-error-close" class="icon-btn" type="button" aria-label="关闭错误提示">
+                <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M4 4L10 10M10 4L4 10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
 </body>
 </html>

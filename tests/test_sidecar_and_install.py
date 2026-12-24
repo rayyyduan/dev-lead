@@ -143,9 +143,13 @@ class SidecarServerTest(unittest.TestCase):
         raise TimeoutError("Timed out waiting for .panel-url")
 
     def test_health_token_state_range_and_decide(self) -> None:
-        # 1. /health accessible without token on the exact host-assigned port
-        self.assertEqual(self.panel_url, f"http://127.0.0.1:{self.port}")
-        status, _, body = _http_request(f"{self.panel_url}/health")
+        # 1. /health accessible without token on the exact host-assigned port; .panel-url includes token & 0600 mode
+        expected_panel_url = f"http://127.0.0.1:{self.port}/?token={self.token}"
+        self.assertEqual(self.panel_url, expected_panel_url)
+        panel_url_mode = stat.S_IMODE((self.dev_lead_home / ".panel-url").stat().st_mode)
+        self.assertEqual(panel_url_mode, 0o600)
+        base_url = f"http://127.0.0.1:{self.port}"
+        status, _, body = _http_request(f"{base_url}/health")
         self.assertEqual(status, 200)
         health = json.loads(body)
         self.assertTrue(health["ok"])
@@ -153,27 +157,27 @@ class SidecarServerTest(unittest.TestCase):
         self.assertTrue(health["tokenRequired"])
 
         # 2. Root HTML & /preload.js accessible without token
-        status_html, hdrs_html, body_html = _http_request(f"{self.panel_url}/")
+        status_html, hdrs_html, body_html = _http_request(f"{base_url}/")
         self.assertEqual(status_html, 200)
         self.assertIn("text/html", hdrs_html.get("content-type", ""))
         self.assertIn(b"/preload.js", body_html)
 
-        status_pre, _, body_pre = _http_request(f"{self.panel_url}/preload.js")
+        status_pre, _, body_pre = _http_request(f"{base_url}/preload.js")
         self.assertEqual(status_pre, 200)
         self.assertIn(b"window.sidecar", body_pre)
 
         # 3. Protected GET /api/state fails 401 without token or with wrong token
-        status_no_tok, _, _ = _http_request(f"{self.panel_url}/api/state?conversationId=conv-demo-0001")
+        status_no_tok, _, _ = _http_request(f"{base_url}/api/state?conversationId=conv-demo-0001")
         self.assertEqual(status_no_tok, 401)
         status_bad_tok, _, _ = _http_request(
-            f"{self.panel_url}/api/state?conversationId=conv-demo-0001",
+            f"{base_url}/api/state?conversationId=conv-demo-0001",
             headers={"X-Sidecar-Token": "wrong-token"},
         )
         self.assertEqual(status_bad_tok, 401)
 
         # 4. Protected GET /api/state succeeds with valid header token & matches instance
         status_ok, _, state_body = _http_request(
-            f"{self.panel_url}/api/state?conversationId=conv-demo-0001",
+            f"{base_url}/api/state?conversationId=conv-demo-0001",
             headers={"X-Sidecar-Token": self.token},
         )
         self.assertEqual(status_ok, 200)
@@ -185,7 +189,7 @@ class SidecarServerTest(unittest.TestCase):
         # 5. Protected POST /api/decide fails 401 without token
         payload = json.dumps({"conversationId": "conv-demo-0001", "message": "选方案 A"}).encode("utf-8")
         status_post_no_tok, _, _ = _http_request(
-            f"{self.panel_url}/api/decide",
+            f"{base_url}/api/decide",
             method="POST",
             headers={"Content-Type": "application/json"},
             body=payload,
@@ -194,7 +198,7 @@ class SidecarServerTest(unittest.TestCase):
 
         # 6. Protected POST /api/decide succeeds with token, calls agentapi --as-user & resolves projectId
         status_post_ok, _, post_body = _http_request(
-            f"{self.panel_url}/api/decide",
+            f"{base_url}/api/decide",
             method="POST",
             headers={"Content-Type": "application/json", "X-Sidecar-Token": self.token},
             body=payload,
@@ -213,7 +217,7 @@ class SidecarServerTest(unittest.TestCase):
         # 7. GET /api/media with Range header returns 206 Partial Content
         rel_media = "daily-bugs/reports/demo-clip.mp4"
         status_206, hdrs_206, chunk = _http_request(
-            f"{self.panel_url}/api/media?path={rel_media}&token={self.token}",
+            f"{base_url}/api/media?path={rel_media}&token={self.token}",
             headers={"Range": "bytes=100-199"},
         )
         self.assertEqual(status_206, 206)
@@ -225,7 +229,7 @@ class SidecarServerTest(unittest.TestCase):
 
         # 8. Out-of-bounds Range returns 416
         status_416, hdrs_416, _ = _http_request(
-            f"{self.panel_url}/api/media?path={rel_media}",
+            f"{base_url}/api/media?path={rel_media}",
             headers={"X-Sidecar-Token": self.token, "Range": "bytes=99999-100000"},
         )
         self.assertEqual(status_416, 416)
@@ -233,7 +237,7 @@ class SidecarServerTest(unittest.TestCase):
 
         # 9. Path traversal outside DEV_LEAD_HOME is blocked
         status_trav, _, _ = _http_request(
-            f"{self.panel_url}/api/media?path=../../etc/passwd",
+            f"{base_url}/api/media?path=../../etc/passwd",
             headers={"X-Sidecar-Token": self.token},
         )
         self.assertEqual(status_trav, 404)
