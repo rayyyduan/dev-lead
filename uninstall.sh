@@ -2,8 +2,9 @@
 set -euo pipefail
 
 CONFIG_DIR="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.gemini/config}"
-SKILL_DST="${DEV_LEAD_SKILL_DIR:-${CONFIG_DIR}/skills/dev-lead}"
-HOOK_DST="${CONFIG_DIR}/hooks/dev-lead-hook.py"
+SKILL_DST="${DEV_LEAD_SKILL_DIR:-${HOME}/.agents/skills/dev-lead}"
+LEGACY_SKILL_DST="${CONFIG_DIR}/skills/dev-lead"
+LEGACY_HOOK_DST="${CONFIG_DIR}/hooks/dev-lead-hook.py"
 HOOKS_JSON="${CONFIG_DIR}/hooks.json"
 PLUGIN_DST="${CONFIG_DIR}/plugins/dev-lead-panel"
 
@@ -14,7 +15,7 @@ fi
 
 echo "Uninstalling dev-lead ..."
 
-# 1. Remove Skill
+# 1. Remove Skill & multi-client symlinks
 if [ -e "${SKILL_DST}" ] || [ -L "${SKILL_DST}" ]; then
   rm -rf "${SKILL_DST}"
   echo "  [removed] Skill  ${SKILL_DST}"
@@ -22,12 +23,24 @@ else
   echo "  [skip]    Skill  not installed"
 fi
 
-# 2. Remove Hook script and ONLY the "dev-lead" key from hooks.json
-if [ -e "${HOOK_DST}" ] || [ -L "${HOOK_DST}" ]; then
-  rm -f "${HOOK_DST}"
-  echo "  [removed] Hook   ${HOOK_DST}"
-else
-  echo "  [skip]    Hook   script not installed"
+if [ -z "${DEV_LEAD_SKILL_DIR:-}" ]; then
+  for tool_dir in "${HOME}/.claude" "${HOME}/.codebuddy" "${HOME}/.cursor" "${HOME}/.codex"; do
+    link_path="${tool_dir}/skills/dev-lead"
+    if [ -L "${link_path}" ]; then
+      rm -f "${link_path}"
+      echo "  [removed] Link   ${link_path}"
+    fi
+  done
+  if [ "${LEGACY_SKILL_DST}" != "${SKILL_DST}" ] && { [ -e "${LEGACY_SKILL_DST}" ] || [ -L "${LEGACY_SKILL_DST}" ]; }; then
+    rm -rf "${LEGACY_SKILL_DST}"
+    echo "  [removed] Legacy ${LEGACY_SKILL_DST}"
+  fi
+fi
+
+# 2. Remove legacy Hook copy (if any) and ONLY the "dev-lead" key from hooks.json
+if [ -e "${LEGACY_HOOK_DST}" ] || [ -L "${LEGACY_HOOK_DST}" ]; then
+  rm -f "${LEGACY_HOOK_DST}"
+  echo "  [removed] Hook   ${LEGACY_HOOK_DST}"
 fi
 
 if [ -f "${HOOKS_JSON}" ]; then

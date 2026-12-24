@@ -175,6 +175,9 @@ describe('parser.mjs — lenient markdown decision parser', () => {
         '  - 选项：',
         '    - 启用（推荐）',
         '    - 保持关闭',
+        '- **T4-1（子项标签选项测试）**：',
+        '  - **推荐 选项 A**：直接合并发布',
+        '  - **选项 B**：暂留本地分支',
         '- （无）',
       ].join('\n');
 
@@ -185,7 +188,7 @@ describe('parser.mjs — lenient markdown decision parser', () => {
         fallbackSinceMs: fallbackMs,
       });
 
-      assert.equal(parsed.decisions.length, 3);
+      assert.equal(parsed.decisions.length, 4);
 
       const d1 = parsed.decisions[0];
       assert.equal(d1.decisionId, 'P1');
@@ -213,6 +216,15 @@ describe('parser.mjs — lenient markdown decision parser', () => {
         { label: '启用', recommended: true },
         { label: '保持关闭', recommended: false },
       ]);
+
+      const d4 = parsed.decisions[3];
+      assert.equal(d4.decisionId, 'T4-1');
+      assert.equal(d4.title, '子项标签选项测试');
+      assert.deepEqual(d4.options, [
+        { label: '选项 A', recommended: true },
+        { label: '选项 B', recommended: false },
+      ]);
+      assert.ok(d4.body.includes('直接合并发布'));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -428,11 +440,14 @@ process.exit(1);
       ['/styles.css', 'text/css'],
       ['/app.js', 'application/javascript'],
       ['/preload.js', 'application/javascript'],
+      ['/favicon.svg', 'image/svg+xml'],
     ]) {
       const res = await reqJson(baseUrl, assetPath);
       assert.equal(res.status, 200, `${assetPath} should return 200`);
       assert.ok(String(res.headers['content-type']).includes(expectedMime));
     }
+    const ico = await reqJson(baseUrl, '/favicon.ico');
+    assert.equal(ico.status, 204);
   });
 
   test('enforces token authentication on all /api/* endpoints', async () => {

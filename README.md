@@ -52,18 +52,17 @@ cd dev-lead
 ./install.sh
 ```
 
-`install.sh` 会将组件安装到 `~/.gemini/config/`，且严格保持幂等、不覆盖其他已有配置：
+`install.sh` 会幂等完成本机软链与插件安装，且绝不覆盖其他已有配置：
 
 | 组件 | 安装位置 |
 |---|---|
-| Skill | `~/.gemini/config/skills/dev-lead/` |
-| Hook 脚本 | `~/.gemini/config/hooks/dev-lead-hook.py` |
-| Hook 注册项 | `~/.gemini/config/hooks.json`（仅写入 `"dev-lead"` 键） |
+| Skill | `~/.agents/skills/dev-lead`（软链至仓库 `skills/dev-lead`，并同步链接至 `~/.{claude,codebuddy,cursor,codex}/skills/dev-lead`） |
+| Hook 注册项 | `~/.gemini/config/hooks.json`（仅写入 `"dev-lead"` 键，直接指向仓库 `hooks/dev-lead-hook.py`） |
 | Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/` |
 
 可选环境变量覆盖：
 - `ANTIGRAVITY_CONFIG_DIR`：自定义 Antigravity 全局配置根目录（默认 `~/.gemini/config`）
-- `DEV_LEAD_SKILL_DIR`：自定义 Skill 安装目录（默认 `${ANTIGRAVITY_CONFIG_DIR}/skills/dev-lead`）
+- `DEV_LEAD_SKILL_DIR`：自定义 Skill 链接路径（默认 `~/.agents/skills/dev-lead`）
 - `DEV_LEAD_HOME`：自定义大管家状态数据目录（默认 `~/.local/share/dev-lead`）
 - `DEV_LEAD_TOKEN_WARN`：自定义上下文提醒阈值（默认 `150000`）
 

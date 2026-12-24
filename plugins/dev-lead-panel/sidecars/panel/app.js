@@ -317,7 +317,7 @@
         }
         const thead = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead>`;
         const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>`;
-        out.push(`<table>${thead}${tbody}</table>`);
+        out.push(`<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`);
         continue;
       }
 
@@ -669,7 +669,7 @@
       if (dec.issue && dec.issue.id) subParts.push(dec.issue.id);
       row.innerHTML = `
         <div class="queue-row-top">
-          <span class="queue-row-title">${dot}<span>${escHtml(dec.title)}</span></span>
+          <span class="queue-row-title">${dot}<span class="queue-row-title-text">${escHtml(dec.title)}</span></span>
           <span class="queue-row-wait num${wait.isOverdue ? ' is-overdue' : ''}">${escHtml(wait.label)}</span>
         </div>
         <div class="queue-row-sub">${escHtml(subParts.join(' · '))}</div>
@@ -695,7 +695,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'menu-item';
-        btn.innerHTML = `<span>${escHtml(sItem.title)}</span><span class="menu-item-meta num">${escHtml(formatClock(sItem.untilMs))}</span>`;
+        btn.innerHTML = `<span class="menu-item-label">${escHtml(sItem.title)}</span><span class="menu-item-meta num">${escHtml(formatClock(sItem.untilMs))}</span>`;
         btn.addEventListener('click', async () => {
           closeAllPopovers();
           await unsnoozeOne(sItem.key);
@@ -734,7 +734,7 @@
       row.style.cursor = isSlow && entry.item.owner ? 'pointer' : 'default';
       row.innerHTML = `
         <div class="queue-row-top">
-          <span class="queue-row-title">${escHtml(entry.item.title)}</span>
+          <span class="queue-row-title"><span class="queue-row-title-text">${escHtml(entry.item.title)}</span></span>
           <span class="queue-row-wait num${isSlow ? ' is-overdue' : ''}">${isSlow ? '确认较慢' : '处理中'}</span>
         </div>
         <div class="queue-row-sub">${escHtml(entry.item.leadName)}${isSlow ? ' · 点击查看原会话' : ''}</div>
@@ -1088,6 +1088,7 @@
       video.controls = true;
       video.playsInline = true;
       video.muted = true;
+      video.autoplay = true;
       video.preload = 'metadata';
       video.src = prev.fileUrl;
 
@@ -1362,6 +1363,7 @@
 
   async function unsnoozeAll() {
     try {
+      const firstRestoredKey = state.snoozedItems.length > 0 ? state.snoozedItems[0].key : null;
       const body = { all: true };
       if (state.scope === 'current' && state.currentLead) body.leadName = state.currentLead;
       if (state.scope === 'lead' && state.selectedLead) body.leadName = state.selectedLead;
@@ -1369,6 +1371,7 @@
         method: 'POST',
         body: JSON.stringify(body),
       });
+      if (firstRestoredKey) state.activeKey = firstRestoredKey;
       await fetchDecisions({ silent: true });
     } catch (err) {
       showErrorToast(`恢复失败：${err.message || err}`, null);

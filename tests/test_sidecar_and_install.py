@@ -273,8 +273,15 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             for _ in range(2):
                 subprocess.run(["bash", str(INSTALL_SH)], env=env, check=True, capture_output=True, text=True)
 
-            self.assertTrue((cfg / "skills" / "dev-lead" / "SKILL.md").is_file())
-            self.assertTrue((cfg / "hooks" / "dev-lead-hook.py").is_file())
+            agents_skill = fake_home / ".agents" / "skills" / "dev-lead"
+            self.assertTrue(agents_skill.is_symlink())
+            self.assertEqual(agents_skill.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+            self.assertTrue((agents_skill / "SKILL.md").is_file())
+            for client in (".claude", ".codebuddy", ".cursor", ".codex"):
+                client_link = fake_home / client / "skills" / "dev-lead"
+                self.assertTrue(client_link.is_symlink())
+                self.assertEqual(client_link.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+
             self.assertTrue((cfg / "plugins" / "dev-lead-panel" / "plugin.json").is_file())
             self.assertTrue((cfg / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "sidecar.json").is_file())
             self.assertTrue((cfg / "plugins" / "other-plugin" / "plugin.json").is_file())
@@ -284,7 +291,7 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             self.assertIn("dev-lead", hooks_after_install)
             self.assertEqual(
                 hooks_after_install["dev-lead"]["PreInvocation"][0]["command"],
-                str(cfg / "hooks" / "dev-lead-hook.py"),
+                str(REPO_ROOT / "hooks" / "dev-lead-hook.py"),
             )
 
             # Installed hook script works directly when invoked via stdin/stdout
@@ -302,11 +309,14 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             for _ in range(2):
                 subprocess.run(["bash", str(UNINSTALL_SH)], env=env, check=True, capture_output=True, text=True)
 
-            self.assertFalse((cfg / "skills" / "dev-lead").exists())
-            self.assertFalse((cfg / "hooks" / "dev-lead-hook.py").exists())
+            self.assertFalse(agents_skill.exists() or agents_skill.is_symlink())
+            for client in (".claude", ".codebuddy", ".cursor", ".codex"):
+                client_link = fake_home / client / "skills" / "dev-lead"
+                self.assertFalse(client_link.exists() or client_link.is_symlink())
             self.assertFalse((cfg / "plugins" / "dev-lead-panel").exists())
             self.assertTrue((cfg / "plugins" / "other-plugin" / "plugin.json").is_file())
             self.assertTrue(user_data.is_file())
+            self.assertTrue((REPO_ROOT / "hooks" / "dev-lead-hook.py").is_file())
 
             hooks_after_uninstall = json.loads((cfg / "hooks.json").read_text(encoding="utf-8"))
             self.assertIn("other-hook", hooks_after_uninstall)

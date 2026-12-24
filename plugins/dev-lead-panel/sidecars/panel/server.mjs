@@ -1025,6 +1025,27 @@ export function startServer(options = {}) {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/favicon.svg') {
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">' +
+          '<rect width="48" height="48" rx="12" fill="#17181b"/>' +
+          '<path d="M12 22L15 11.5L21 17.2H27L33 11.5L36 22V28.5C36 34.4 30.8 38 24 38C17.2 38 12 34.4 12 28.5V22Z" stroke="#c8b89d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M19.2 26.8L22.5 30L29.2 23.3" stroke="#c8b89d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '</svg>';
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+        });
+        res.end(svg);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/favicon.ico') {
+        res.writeHead(204, { 'Cache-Control': 'public, max-age=3600' });
+        res.end();
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/preload.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript; charset=utf-8',

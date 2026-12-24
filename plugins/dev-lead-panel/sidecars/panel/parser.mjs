@@ -22,6 +22,8 @@ const BACKTICK_ISSUE_RE = /`#(\d+)`/g;
 const INLINE_ISSUE_RE = /(?:^|[\s（([·•\-—–])#(\d+)(?=$|[\s）)\],，。.;；:：·•])/g;
 const EVIDENCE_PREFIX_RE = /^(?:\*\*)?(?:证据|附件|链接|参考|Evidence|Links?)(?:\*\*)?\s*[:：](?:\*\*)?\s*(.*)$/i;
 const OPTIONS_PREFIX_RE = /^(?:\*\*)?(?:选项|方案|可选|Options?)(?:\*\*)?\s*[:：](?:\*\*)?\s*(.*)$/i;
+const LABELED_OPTION_SUBLINE_RE =
+  /^(?:\*\*)?(?:[★⭐☆]\s*)?(?:(推荐)\s+)?((?:选项|方案|Option)\s*[A-Za-z0-9]+)(?:\s*[（(]\s*(推荐|recommended)\s*[）)])?(?:\*\*)?\s*[:：](?:\*\*)?\s*(.+)$/i;
 const BODY_LABEL_PREFIX_RE =
   /^(?:\*\*)?(?:背景|原因|现状|风险|影响范围|影响|说明|详情|上下文|补充|交付关口|Context|Background|Reason|Risk|Impact)(?:\*\*)?\s*[:：](?:\*\*)?\s*/i;
 const NOISE_TAG_RE = /(?:^|\s)(?:\[交付关口\]|【交付关口】)(?=\s|$)/g;
@@ -411,6 +413,18 @@ function parseDecisionBlock({ blockLines, leadName, owner, leadDir, fallbackSinc
         nestedOptionsIndent = indent;
       }
       continue;
+    }
+
+    // Legacy per-bullet options such as `- **推荐 选项 A**：...` / `- **选项 B**：...`
+    // Extract clickable chip while keeping the explanation line in bodyLines.
+    const labeledOptMatch = LABELED_OPTION_SUBLINE_RE.exec(text);
+    if (labeledOptMatch) {
+      const hasLeadingStar = /^(?:\*\*)?[★⭐☆]/.test(text);
+      const isRec = Boolean(hasLeadingStar || labeledOptMatch[1] || labeledOptMatch[3]);
+      const optLabel = labeledOptMatch[2].replace(/\s+/g, ' ').trim();
+      if (optLabel && !options.some((o) => o.label === optLabel)) {
+        options.push({ label: optLabel, recommended: isRec });
+      }
     }
 
     // Body / context line
