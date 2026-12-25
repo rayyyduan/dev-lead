@@ -14,7 +14,7 @@ from typing import Any
 from .projection import render_state_md
 from .schema import bump_rev, tx
 from .store_comms import (
-    append_event, bind_session, drain_inbox, enqueue_inbox, get_meta,
+    append_event as _append_event_raw, bind_session, drain_inbox, enqueue_inbox, get_meta,
     get_session_binding, list_events, list_inbox, mark_session_renamed, set_meta,
 )
 from .store_decisions import (
@@ -35,6 +35,20 @@ __all__ = [
     "mark_session_renamed", "resolve_decision", "set_meta", "set_pending_ack",
     "snooze_decision", "unsnooze_decision", "update_decision", "update_task", "upsert_instance",
 ]
+
+
+def append_event(
+    conn: sqlite3.Connection, home: str | Path, lead_name: str, event_type: str,
+    payload: dict[str, Any] | None = None, *, ts_ms: int | None = None, bump: bool = True,
+) -> dict[str, Any]:
+    ev = _append_event_raw(conn, home, lead_name, event_type, payload, ts_ms=ts_ms, bump=bump)
+    if not conn.in_transaction:
+        try:
+            from .plugins.pump import trigger_async_pump
+            trigger_async_pump(home, conn=conn)
+        except Exception:
+            pass
+    return ev
 
 
 def _row_to_instance(row: sqlite3.Row) -> dict[str, Any]:
@@ -192,7 +206,7 @@ def claim_owner(
     clean_sid = str(session_id or "").strip()
     if not clean_sid:
         raise ValueError("session_id must not be empty")
-    norm_harness = normalize_harness(harness)
+    norm_harness = normalize_harness(harness, home=home)
     ts = now_ms() if updated_at_ms is None else int(updated_at_ms)
     with tx(conn):
         cur = conn.execute(

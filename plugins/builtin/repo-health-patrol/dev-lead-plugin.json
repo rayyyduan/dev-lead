@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.repo-health-patrol",
+  "name": "仓库健康度与规范自检巡检",
+  "version": "1.0.0",
+  "description": "巡检源码超 450 行预警、文档 AI 套话回潮、已合入未删孤儿分支与多余 worktree，输出总览健康卡片。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["patrol.v1", "ui_state.v1"],
+    "optionalCapabilities": ["cli.command.v1", "kv.v1", "panel.slot.v1"]
+  },
+  "runtime": {
+    "mode": "subprocess_stdio",
+    "entry": "bin/run.py",
+    "interpreter": "python3",
+    "timeoutMs": 10000,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {
+    "kernel": ["ui_state.own", "kv.own", "tasks.read"],
+    "env": ["DEV_LEAD_PATROL_REPO"],
+    "exec": ["git"]
+  },
+  "contributes": {
+    "patrols": [
+      { "id": "repo-health", "label": "仓库健康度巡检", "defaultIntervalSec": 3600 }
+    ],
+    "cliCommands": [
+      { "name": "health-patrol", "summary": "巡检源码行数预警(>450行)、AI套话回潮与孤儿分支/worktree" }
+    ],
+    "panelSlots": [
+      {
+        "slot": "overview_card",
+        "cardId": "repo-health-patrol",
+        "title": "仓库健康巡检",
+        "allowedActions": ["run_now"]
+      }
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "warnLines": { "type": "integer", "minimum": 100, "maximum": 500, "default": 450 }
+    }
+  }
+}

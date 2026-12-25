@@ -1,0 +1,41 @@
+{
+  "manifestVersion": 1,
+  "id": "local.daily-brief",
+  "name": "本地研发日报简报",
+  "version": "1.0.0",
+  "description": "用户本机私有插件示范模板：通过 `core/cli.py x daily-brief` 汇总在途任务与待拍板，并写入总览面板卡片。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["cli.command.v1", "ui_state.v1"],
+    "optionalCapabilities": ["kv.v1"]
+  },
+  "runtime": {
+    "mode": "subprocess_stdio",
+    "entry": "bin/run.py",
+    "interpreter": "python3",
+    "timeoutMs": 10000,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {
+    "kernel": ["ui_state.own", "kv.own", "tasks.read", "decisions.read"],
+    "env": []
+  },
+  "contributes": {
+    "cliCommands": [
+      {
+        "name": "daily-brief",
+        "summary": "汇总当前在途任务与待拍板并写入面板总览日报卡片"
+      }
+    ],
+    "panelSlots": [
+      {
+        "slot": "overview_card",
+        "cardId": "local-daily-brief",
+        "title": "今日研发简报"
+      }
+    ]
+  }
+}

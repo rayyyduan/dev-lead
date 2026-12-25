@@ -281,6 +281,23 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             if newly:
                 parts = "、".join(f"`{t['taskId']}` -> `{t['readySummaryFile']}`" for t in newly)
                 msgs.append(f"[dev-lead 待收菜提醒 | 实例={bound}] 在途任务简报刚刚落盘：{parts}。请只读 ≤8 行简报核收并通过 `core/cli.py task` 更新状态。")
+            try:
+                from core.plugins.store_state import query_ui_state_by_slot
+                alert_rows = [
+                    r for r in query_ui_state_by_slot(conn, only_enabled=True)
+                    if str(r.get("severity") or "").lower() in ("warn", "danger", "high")
+                ]
+                prev_alerts = set(hs.get("notified_plugin_alerts") or [])
+                cur_alert_sigs = [f"{r['plugin_id']}:{r['slot_id']}:{r['card_id']}@{r['updated_at_ms']}" for r in alert_rows]
+                hs["notified_plugin_alerts"] = cur_alert_sigs
+                fresh_alerts = [
+                    r for r, sig in zip(alert_rows, cur_alert_sigs) if sig not in prev_alerts
+                ]
+                if fresh_alerts:
+                    items_txt = "；".join(f"[{r['title']}] {r['fallback_text']}"[:220] for r in fresh_alerts[:3])
+                    msgs.append(f"[dev-lead 插件巡检提醒 | 实例={bound}] {items_txt}"[:780])
+            except Exception:
+                pass
         if inb := _drain_inbox_msg(conn, home, bound):
             msgs.append(inb)
         raw_th = os.environ.get("DEV_LEAD_TOKEN_WARN", "").strip()

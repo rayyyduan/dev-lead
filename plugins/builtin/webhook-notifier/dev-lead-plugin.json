@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.webhook-notifier",
+  "name": "飞书/Slack/通用 Webhook 异步通知",
+  "version": "1.0.0",
+  "description": "按事件游标异步消费待拍板、任务停滞与巡检告警，通过标准库 urllib 推送至飞书、Slack 或自定义 Webhook。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["notifier.v1", "events.v1"],
+    "optionalCapabilities": ["ui_state.v1", "kv.v1", "panel.slot.v1"]
+  },
+  "runtime": {
+    "mode": "subprocess_stdio",
+    "entry": "bin/run.py",
+    "interpreter": "python3",
+    "timeoutMs": 10000,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {
+    "kernel": ["events.read", "ui_state.own", "kv.own"],
+    "env": ["DEV_LEAD_WEBHOOK_URL", "DEV_LEAD_WEBHOOK_KIND", "DEV_LEAD_WEBHOOK_SECRET"],
+    "network": ["open.feishu.cn", "hooks.slack.com", "127.0.0.1", "localhost"]
+  },
+  "contributes": {
+    "notifiers": [
+      {
+        "id": "webhook",
+        "label": "Webhook 异步通知",
+        "eventTypes": ["decision_created", "decision_sent", "task_stalled", "patrol_alert"]
+      }
+    ],
+    "panelSlots": [
+      {
+        "slot": "overview_card",
+        "cardId": "webhook-notifier-health",
+        "title": "外部通知投递状态",
+        "allowedActions": ["test_ping"]
+      }
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "url": { "type": "string", "default": "" },
+      "kind": { "type": "string", "enum": ["auto", "feishu", "slack", "generic"], "default": "auto" },
+      "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 30, "default": 5 }
+    }
+  }
+}

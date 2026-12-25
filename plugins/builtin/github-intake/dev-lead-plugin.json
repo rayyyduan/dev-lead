@@ -1,0 +1,54 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.github-intake",
+  "name": "GitHub 工单拉取与滞留 PR 巡检",
+  "version": "1.0.0",
+  "description": "通过本机 gh CLI 拉取指派 Issue 经 effects.intake 防撞单入库，并巡检滞留 PR 写入总览卡片。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["intake.v1", "ui_state.v1", "patrol.v1"],
+    "optionalCapabilities": ["cli.command.v1", "kv.v1", "panel.slot.v1"]
+  },
+  "runtime": {
+    "mode": "subprocess_stdio",
+    "entry": "bin/run.py",
+    "interpreter": "python3",
+    "timeoutMs": 15000,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {
+    "kernel": ["intake.write", "ui_state.own", "kv.own", "tasks.read"],
+    "env": ["GH_HOST", "GITHUB_TOKEN", "DEV_LEAD_GH_BIN", "DEV_LEAD_GITHUB_REPOS", "DEV_LEAD_STALE_PR_HOURS"],
+    "exec": ["gh"],
+    "network": ["api.github.com"]
+  },
+  "contributes": {
+    "intakeSources": [
+      { "id": "github", "label": "GitHub Issues/PR", "refPrefixes": ["github:"] }
+    ],
+    "patrols": [
+      { "id": "stale-pr", "label": "GitHub 滞留 PR 巡检", "defaultIntervalSec": 1800 }
+    ],
+    "cliCommands": [
+      { "name": "github-sync", "summary": "通过本机 gh CLI 同步指派 Issue 并刷新滞留 PR 卡片" }
+    ],
+    "panelSlots": [
+      {
+        "slot": "overview_card",
+        "cardId": "github-stale-prs",
+        "title": "GitHub 滞留 PR",
+        "allowedActions": ["refresh_now"]
+      }
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "repos": { "type": "array", "items": { "type": "string" }, "default": [] },
+      "staleHours": { "type": "integer", "minimum": 1, "default": 24 }
+    }
+  }
+}
