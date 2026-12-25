@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="dev-lead v0.4.0 — Aux-pane decision letter and triage queue sidecar panel for multi-instance Dev Lead conversations.">
+  <meta name="description" content="dev-lead v0.5.0 — Aux-pane decision letter and triage queue sidecar panel for multi-instance Dev Lead conversations.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%3E%3Crect%20x%3D%274%27%20y%3D%274%27%20width%3D%2756%27%20height%3D%2756%27%20rx%3D%2714%27%20fill%3D%27%231c1915%27%20stroke%3D%27%23d69b5a%27%20stroke-width%3D%273%27%2F%3E%3Cpath%20d%3D%27M17%2026%20L23%2015%20L29%2023%20H35%20L41%2015%20L47%2026%20V39%20C47%2046%2040%2050%2032%2050%20C24%2050%2017%2046%2017%2039%20Z%27%20fill%3D%27%23d69b5a%27%2F%3E%3Ccircle%20cx%3D%2726%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3Ccircle%20cx%3D%2738%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3C%2Fsvg%3E">
-  <title>dev-lead v0.4.0 — 让 AI 研发，从此只留拍板与结果</title>
+  <title>dev-lead v0.5.0 — 让 AI 研发，从此只留拍板与结果</title>
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search);
@@ -2377,7 +2377,7 @@ html[data-theme="dark"] .ico-moon {
         <a class="brand" href="index.html">
           <span class="brand-emoji" aria-hidden="true">🐱</span>
           <span class="brand-name">dev-lead</span>
-          <span class="version-tag" title="当前发布版本">v0.4.0</span>
+          <span class="version-tag" title="当前发布版本">v0.5.0</span>
         </a>
 
         <nav class="header-nav landing-nav" aria-label="主导航">
@@ -2449,10 +2449,10 @@ html[data-theme="dark"] .ico-moon {
     <!-- Editorial Hero -->
     <section class="landing-hero" id="top" aria-labelledby="hero-title">
       <div class="landing-container hero-stack">
-        <p class="hero-kicker">MULTI-HARNESS DEV LEAD WORKFLOW · v0.4.0</p>
+        <p class="hero-kicker">MULTI-HARNESS DEV LEAD WORKFLOW · v0.5.0</p>
         <h1 class="hero-title" id="hero-title">让 AI 研发，从此只留拍板与结果</h1>
         <p class="hero-subtitle">
-          把查源码、改代码和跑测试交给子代理，主对话只看 8 行简报、按需拍板。进度全部保存在本地 Markdown 文件里，上下文压缩或换窗口都能接着干，在 Antigravity、Claude Code、Codex 和 Cursor 之间直接切换接管。
+          把查源码、改代码和跑测试交给子代理，主对话只看 8 行简报、按需拍板。进度统一由本地 SQLite WAL 内核管理并自动投影只读 Markdown 视图，压缩或换窗口都能接着干，在 Antigravity、Claude Code、Codex 和 Cursor 之间直接切换接管。
         </p>
         <div class="hero-cta-row">
           <a class="btn-primary" href="#install">30 秒安装上手</a>
@@ -2474,7 +2474,7 @@ html[data-theme="dark"] .ico-moon {
         <div class="section-head demo-head">
           <div>
             <p class="section-kicker">INTERACTIVE SANDBOX</p>
-            <h2 class="section-title" id="demo-heading">亲手试一试：v0.4.0 真实工作流演练台</h2>
+            <h2 class="section-title" id="demo-heading">亲手试一试：v0.5.0 真实工作流演练台</h2>
           </div>
           <div class="demo-mode-tabs" role="tablist" aria-label="选择演示视角">
             <button type="button" class="demo-mode-tab active" role="tab" aria-selected="true" data-demo-tab="workbench">
@@ -2541,7 +2541,7 @@ html[data-theme="dark"] .ico-moon {
                   <span class="w-badge w-blocked">前置阻塞</span>
                   <span class="w-badge w-next">前置已清</span>
                 </div>
-                <span class="ov-meta">Watchdog 自动比对 state.md ↔ reports/*.summary.md ↔ 耗时</span>
+                <span class="ov-meta">Watchdog 自动比对 dev-lead.db 在途任务 ↔ reports/*.summary.md ↔ 耗时</span>
               </div>
               <div class="ov-grid" id="ov-grid"></div>
             </div>
@@ -2603,20 +2603,20 @@ html[data-theme="dark"] .ico-moon {
             </div>
             <ul class="compare-list">
               <li>
-                <strong>进度直接存成 Markdown，压缩换窗接着干</strong>
-                <span>每个大管家把进度、待拍板和进行中任务写进 <code>state.md</code>，触发压缩或重开窗口时，Hook 自动把当前进度带回对话。</span>
+                <strong>SQLite WAL 单内核 + 只读投影，压缩换窗接着干</strong>
+                <span>进度、待拍板和进行中任务由本地 <code>dev-lead.db</code> 事务保存并自动投影只读 <code>state.md</code>，触发压缩或重开窗口时 Hook 立刻带回现场。</span>
               </li>
               <li>
                 <strong>Watchdog 5 态巡检，待收菜与停滞一眼看清</strong>
-                <span>自动核对任务清单、磁盘里的 <code>*.summary.md</code> 简报、耗时和前置依赖；简报已落盘或任务超时卡住，立刻提醒。</span>
+                <span>统一内核引擎自动核对任务清单、磁盘 <code>*.summary.md</code> 简报、耗时和前置依赖；简报已落盘或任务超时卡住，立刻提醒。</span>
               </li>
               <li>
                 <strong>决策工作台带证据预览 + 5 秒真撤销</strong>
                 <span>详报、截图、录屏同屏点开就看；带 <code>★</code> 推荐项一键「直接发」，5 秒内点撤销或按 <code>Z</code> 就能收回，不发给大管家。</span>
               </li>
               <li>
-                <strong>四端共享一套进度与归属锁，随时接管不串台</strong>
-                <span>Antigravity、Claude Code、Codex、Cursor 共用 <code>~/.local/share/dev-lead/</code>，<code>.owner.json</code> 自动拦住旧窗口误写。</span>
+                <strong>四端共享单内核 + PreToolUse 硬闸门，随时接管不撞单</strong>
+                <span>Antigravity、Claude Code、Codex、Cursor 共用 <code>~/.local/share/dev-lead/</code>，事务唯一索引与 4 类硬闸门自动拦住旧窗口误写和撞单。</span>
               </li>
             </ul>
           </div>
@@ -2671,32 +2671,33 @@ html[data-theme="dark"] .ico-moon {
             <div class="story-copy">
               <span class="story-num">03</span>
               <h3 class="story-title">多管家按域分工，新窗口自动对口不撞单</h3>
-              <p class="story-desc">在每个大管家的 <code>state.md</code> 顶部写清负责目录和关键词，新开窗口发 <code>/dev-lead</code> 就能自动推荐对口管家。跨仓库活太杂时，开一个 <code>--role meta</code> 总管拆单，直接写进对应管家的 <code>inbox.jsonl</code>。</p>
+              <p class="story-desc">给每个大管家登记适用仓库和关键词，新开窗口发 <code>/dev-lead</code> 就能零开销推荐对口管家。跨仓库活太杂时，开一个 <code>--role meta</code> 总管拆单，经 <code>core/cli.py dispatch</code> 原子写入对应大管家的收件箱，数据库唯一索引与硬闸门杜绝重复接单。</p>
               <a class="story-link" href="docs.html#03-workflows">查看多实例与总管协作 →</a>
             </div>
             <div class="story-snippet" aria-label="总管派单命令示意">
-              <div class="snippet-bar"><span>L1 总管派单 CLI</span><span>events.jsonl 可追溯</span></div>
-              <pre><code>$ python3 hooks/registry.py dispatch \
-    --to backend --from director \
-    --task T22 --depends-on T21 \
-    --message "[总管派单] 补齐回调验签单测"</code></pre>
+              <div class="snippet-bar"><span>L1 总管派单 CLI</span><span>SQLite 事务 + 审计可追溯</span></div>
+              <pre><code>$ python3 core/cli.py dispatch \
+    --from director --to backend \
+    --task-id T22 --depends-on T21 \
+    --title "补齐回调验签单测" --ext-ref "#1088"</code></pre>
             </div>
           </article>
 
           <article class="story-item">
             <div class="story-copy">
               <span class="story-num">04</span>
-              <h3 class="story-title">四端共享同一套进度，随时换工具接管</h3>
-              <p class="story-desc">上午在 Antigravity 定方案，下午切到终端 Claude Code 或 Codex 继续干，发一句 <code>/dev-lead frontend</code> 就能接着往下推；<code>.owner.json</code> 会自动拦住旧窗口的写操作，防止两边同时改乱文件。</p>
+              <h3 class="story-title">四端共享同一套内核，随时换工具接管</h3>
+              <p class="story-desc">上午在 Antigravity 定方案，下午切到终端 Claude Code 或 Codex 继续干，发一句 <code>/dev-lead frontend</code> 就能接着往下推；<code>PreToolUse</code> 硬闸门会自动拦住旧窗口写操作和跨管家越界修改。</p>
               <a class="story-link" href="docs.html#05-ops-and-standards">查看跨端接管与偏好配置 →</a>
             </div>
             <div class="story-snippet" aria-label="状态目录结构示意">
-              <div class="snippet-bar"><span>~/.local/share/dev-lead/frontend/</span><span>0600 保护</span></div>
-              <pre><code>├── state.md       # 当前进度、待拍板、进行中与关键决定
-├── .owner.json    # 当前主控窗口与客户端归属锁
-├── inbox.jsonl    # 跨端拍板与总管派单收件箱
-├── events.jsonl   # 只追加不覆盖的流转记录
-└── reports/       # 完整报告 *.md 与 ≤ 8 行简报 *.summary.md</code></pre>
+              <div class="snippet-bar"><span>~/.local/share/dev-lead/</span><span>WAL 0600 保护</span></div>
+              <pre><code>├── dev-lead.db      # SQLite WAL 单一内核（任务/拍板/归属/收件箱/审计）
+├── .rev             # 单文件变更信号（驱动面板 80ms 防抖推送 SSE）
+├── preferences.md   # 全局偏好与红线（纯 Markdown，随时手改）
+└── frontend/
+    ├── state.md     # 自动刷新的只读 Markdown 进度视图
+    └── reports/     # 完整报告 *.md 与 ≤ 8 行简报 *.summary.md</code></pre>
             </div>
           </article>
         </div>
@@ -2708,8 +2709,8 @@ html[data-theme="dark"] .ico-moon {
       <div class="landing-container">
         <div class="section-head">
           <p class="section-kicker">MULTI-HARNESS ECOSYSTEM</p>
-          <h2 class="section-title" id="harnesses-heading">一套本地进度，原生融入四个主流 AI 研发客户端</h2>
-          <p class="section-lead">继续用你顺手的编辑器或终端工具；跑一遍 <code>./install.sh</code> 会自动识别本机装了哪些客户端，在不破坏原有配置的前提下接好 Hook。</p>
+          <h2 class="section-title" id="harnesses-heading">一套本地内核，原生融入四个主流 AI 研发客户端</h2>
+          <p class="section-lead">继续用你顺手的编辑器或终端工具；跑一遍 <code>./install.sh</code> 会自动识别本机装了哪些客户端，在不破坏原有配置的前提下接好插件化 Hook。</p>
         </div>
 
         <div class="table-wrap harness-table-wrap">
@@ -2728,28 +2729,28 @@ html[data-theme="dark"] .ico-moon {
                 <td><strong>Antigravity</strong></td>
                 <td><code>~/.gemini/config/hooks.json</code></td>
                 <td>内置侧边栏插件 + 独立浏览器</td>
-                <td>实时 Sidecar / <code>inbox.jsonl</code></td>
+                <td>实时 Sidecar / 失败降级 SQLite <code>inbox</code></td>
                 <td>完全共享</td>
               </tr>
               <tr>
                 <td><strong>Claude Code</strong></td>
                 <td><code>~/.claude/settings.json</code></td>
                 <td><code>./scripts/dev-lead-panel.sh --open</code></td>
-                <td><code>inbox.jsonl</code>（可选 CLI 唤醒）</td>
+                <td>SQLite <code>inbox</code>（可选非阻塞 CLI 唤醒）</td>
                 <td>完全共享</td>
               </tr>
               <tr>
                 <td><strong>Codex</strong></td>
                 <td><code>~/.codex/hooks.json</code></td>
                 <td><code>./scripts/dev-lead-panel.sh --open</code></td>
-                <td><code>inbox.jsonl</code>（可选 CLI 唤醒）</td>
+                <td>SQLite <code>inbox</code>（可选非阻塞 CLI 唤醒）</td>
                 <td>完全共享</td>
               </tr>
               <tr>
                 <td><strong>Cursor</strong></td>
                 <td><code>~/.cursor/hooks.json</code></td>
                 <td><code>./scripts/dev-lead-panel.sh --open</code></td>
-                <td><code>inbox.jsonl</code> 下轮自动消费</td>
+                <td>SQLite <code>inbox</code> 下轮自动排空</td>
                 <td>完全共享</td>
               </tr>
             </tbody>
@@ -2762,21 +2763,21 @@ html[data-theme="dark"] .ico-moon {
               <span class="manifesto-num">01</span>
               <h3 class="manifesto-title">零外部运行时依赖</h3>
             </div>
-            <p class="manifesto-desc">Hook、注册表和官网生成器只用 Python 3.12+ 标准库，决策面板只用 Node 20+ 原生模块，不装 <code>node_modules</code>，也不拖第三方 <code>pip</code> 包。</p>
+            <p class="manifesto-desc">SQLite WAL 内核、Hook、Harness 插件和官网编译器只用 Python 3.12+ 标准库，极薄决策面板网关只用 Node 20+ 原生模块，不装 <code>node_modules</code>，也不拖第三方 <code>pip</code> 包。</p>
           </div>
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">02</span>
               <h3 class="manifesto-title">本地优先，数据全掌控</h3>
             </div>
-            <p class="manifesto-desc">进度与报告全是本机纯文本 Markdown，敏感元信息默认 <code>0600</code> 权限，工作台只监听本机 <code>127.0.0.1</code> 并带 Token / Cookie 校验。</p>
+            <p class="manifesto-desc">状态集中在 <code>0600</code> 权限的本机 <code>dev-lead.db</code>，自动投影只读 <code>state.md</code>；偏好与报告保持纯 Markdown，面板只监听本机 <code>127.0.0.1</code> 并带 Token / Cookie 校验。</p>
           </div>
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">03</span>
-              <h3 class="manifesto-title">开源透明，出错直接放行</h3>
+              <h3 class="manifesto-title">开源透明，零历史技术债</h3>
             </div>
-            <p class="manifesto-desc">MIT 开源，自带版本号、规范同步、文件行数上限检查和全套 Python/Node 自动化测试；Hook 遇到任何异常都会直接放行，绝不卡死正常对话。</p>
+            <p class="manifesto-desc">MIT 开源，全仓源码单文件严格 ≤ 500 行（零历史豁免），自带版本号、SSOT 同步校验与全套 Python/Node 自动化测试；Hook 除明确硬闸门拦截外遇错直接放行。</p>
           </div>
         </div>
       </div>
@@ -2831,7 +2832,7 @@ html[data-theme="dark"] .ico-moon {
 
   <footer class="site-footer" role="contentinfo">
     <div class="footer-inner">
-      <span>🐱 dev-lead v0.4.0 · MIT License · 零外部 CDN 依赖</span>
+      <span>🐱 dev-lead v0.5.0 · MIT License · 零外部 CDN 依赖</span>
       <nav class="footer-links" aria-label="页脚链接">
         <a href="docs.html">完整说明书</a>
         <a href="https://github.com/rayyyduan/dev-lead" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
@@ -2841,7 +2842,7 @@ html[data-theme="dark"] .ico-moon {
     </div>
   </footer>
 
-  <script id="dev-lead-landing-meta" type="application/json">{"version":"0.4.0","repoUrl":"https://github.com/rayyyduan/dev-lead","chapterCount":6}</script>
+  <script id="dev-lead-landing-meta" type="application/json">{"version":"0.5.0","repoUrl":"https://github.com/rayyyduan/dev-lead","chapterCount":6}</script>
   <script>
 (function () {
   'use strict';
@@ -2984,7 +2985,7 @@ html[data-theme="dark"] .ico-moon {
     claude: {
       label: 'bash · Claude Code',
       cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness claude\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.claude/settings.json 生命周期 Hook；用独立浏览器工作台集中拍板，结果经 inbox.jsonl 回灌。'
+      note: '无损追加 ~/.claude/settings.json 生命周期 Hook；用独立浏览器工作台集中拍板，结果原子写入 SQLite inbox 回灌。'
     },
     codex: {
       label: 'bash · Codex',
@@ -3200,7 +3201,7 @@ html[data-theme="dark"] .ico-moon {
         '<div class="wb-empty">' +
           '<div class="wb-empty-kicker">INBOX ZERO</div>' +
           '<h3 class="wb-empty-title">待拍板全部清空</h3>' +
-          '<p class="wb-empty-desc">刚才的决定已写回对应大管家的收件箱，同时记入本地 events.jsonl 方便事后查账。</p>' +
+          '<p class="wb-empty-desc">刚才的决定已原子写入对应大管家的 SQLite 收件箱，同时记入本地审计表方便事后查账。</p>' +
           (logRows ? '<div class="wb-sent-log">' + logRows + '</div>' : '') +
           '<button type="button" class="btn-primary btn-sm" id="wb-replay-btn">重播演练</button>' +
         '</div>';
@@ -3433,8 +3434,8 @@ html[data-theme="dark"] .ico-moon {
         { id: 'T8-2', title: 'T8-2 刷新令牌宽限窗口灰度开关', badgeCls: 'w-next', badgeText: '前置已清 · 可启动' }
       ],
       audits: [
-        '14:26 · inbox.jsonl 消费来自独立工作台的拍板 #2091',
-        '14:10 · .owner.json 归属锁更新（Claude Code 接管）'
+        '14:26 · SQLite inbox 消费来自独立工作台的拍板 #2091',
+        '14:10 · 内核归属锁更新（Claude Code 接管）'
       ]
     },
     {
@@ -3501,7 +3502,7 @@ html[data-theme="dark"] .ico-moon {
           '</div>' +
           '<div class="ov-tasks">' + tasksHtml + '</div>' +
           '<button type="button" class="ov-audit-toggle" data-ov-audit="' + escapeHtml(inst.name) + '">' +
-            (isAuditOpen ? '▾ 收起最近流转记录（events.jsonl）' : '▸ 展开最近流转记录（events.jsonl · ' + inst.audits.length + ' 条）') +
+            (isAuditOpen ? '▾ 收起最近流转记录（SQLite 审计表）' : '▸ 展开最近流转记录（SQLite 审计表 · ' + inst.audits.length + ' 条）') +
           '</button>' +
           auditHtml +
         '</div>'
@@ -3532,13 +3533,13 @@ html[data-theme="dark"] .ico-moon {
     {
       id: 'apple-pay',
       prompt: '「给结算页加 Apple Pay，同时补齐服务端回调验签和 CI 回归流水线」',
-      routingNote: '读取 ~/.local/share/dev-lead/registry.json（仅 1 行/实例，零跨实例通读），按目录与关键词命中 3 个领域大管家',
+      routingNote: '读取 dev-lead.db L1 名录（仅 1 行/实例，硬闸门禁止跨实例通读），按目录与关键词命中 3 个领域大管家',
       targets: [
         {
           inst: 'frontend',
           harness: '',
           task: 'T21 · 接入 Apple Pay 按钮、可用性检测与降级提示',
-          guard: '可写边界：src/checkout/** · 写入 frontend/inbox.jsonl'
+          guard: '可写边界：src/checkout/** · 写入 frontend SQLite inbox'
         },
         {
           inst: 'backend',
@@ -3553,18 +3554,18 @@ html[data-theme="dark"] .ico-moon {
           guard: '可写边界：.github/workflows/** · 依赖 after:T22'
         }
       ],
-      antiCollision: '三方防撞单护栏：① 每个 L2 仅在独立文件边界内派生 L3 执行子代理；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ 各实例 .owner.json 归属锁自动拦截旧窗口写操作，防止跨端双写。'
+      antiCollision: '三方防撞单护栏：① 数据库活跃 UNIQUE(ext_ref) 索引事务防撞单，PreToolUse 硬闸门拦截重复接单与越界读写；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ 内核归属锁自动拦截旧窗口写操作，防止跨端双写。'
     },
     {
       id: 'auth-401',
       prompt: '「排查登录 401 偶发掉线，同步修前端续期弹窗和灰度监控告警」',
-      routingNote: '通过 registry.py route 匹配关键词「401」「登录」「告警」，拆成 3 条互不干扰的子工单并记入 events.jsonl',
+      routingNote: '通过 core/router.py 匹配关键词「401」「登录」「告警」，拆成 3 条互不干扰的子工单并记入 SQLite 审计表',
       targets: [
         {
           inst: 'backend',
           harness: 'Claude',
           task: 'T31 · 定位刷新令牌并发竞争并上线 5s 宽限窗口',
-          guard: '可写边界：services/auth/** · 写入 backend/inbox.jsonl'
+          guard: '可写边界：services/auth/** · 写入 backend SQLite inbox'
         },
         {
           inst: 'frontend',
@@ -3579,7 +3580,7 @@ html[data-theme="dark"] .ico-moon {
           guard: '可写边界：monitoring/** · 独立并行推进'
         }
       ],
-      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，不直接改业务代码；② 派单经 python3 hooks/registry.py dispatch 直接追加进目标 inbox.jsonl，不会覆盖未读消息；③ L2 收完活只回传 ≤ 8 行简报给总管汇总。'
+      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 python3 core/cli.py dispatch 事务写入目标 SQLite inbox，不会覆盖未读消息；③ L2 收完活只回传 ≤ 8 行简报给总管汇总。'
     }
   ];
 
@@ -3617,12 +3618,12 @@ html[data-theme="dark"] .ico-moon {
         '<div class="meta-tier meta-tier-l1">' +
           '<div class="meta-tier-head">' +
             '<span class="meta-tier-title">L1 总管 · director <span class="h-badge h-meta">[总管]</span></span>' +
-            '<span class="meta-tier-note">hooks/registry.py dispatch</span>' +
+            '<span class="meta-tier-note">core/cli.py dispatch</span>' +
           '</div>' +
           '<p class="meta-tier-desc">' + escapeHtml(cur.routingNote) + '</p>' +
         '</div>' +
         '<div class="meta-l2-grid">' + cardsHtml + '</div>' +
-        '<div class="meta-guard-bar"><strong>防串台与文件隔离机制：</strong>' + escapeHtml(cur.antiCollision) + '</div>' +
+        '<div class="meta-guard-bar"><strong>防串台与硬闸门机制：</strong>' + escapeHtml(cur.antiCollision) + '</div>' +
       '</div>';
   }
 
