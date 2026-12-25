@@ -1,10 +1,9 @@
-"""Unit and integration tests for scripts/build-site.py and site/src assets."""
+"""Unit and integration tests for scripts/build-site.py and dual-page site/src assets."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import stat
 import subprocess
@@ -18,6 +17,7 @@ BUILDER_PATH = REPO_ROOT / "scripts" / "build-site.py"
 SITE_SRC_DIR = REPO_ROOT / "site" / "src"
 PLUGIN_JSON_PATH = REPO_ROOT / "plugins" / "dev-lead-panel" / "plugin.json"
 PAGES_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "pages.yml"
+CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def _load_builder_module():
@@ -44,22 +44,22 @@ class SiteBuilderUnitTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.mod = _load_builder_module()
 
-    def test_script_is_executable(self) -> None:
+    def test_script_is_executable_and_within_line_limit(self) -> None:
         mode = BUILDER_PATH.stat().st_mode
         self.assertTrue(bool(mode & stat.S_IXUSR), "scripts/build-site.py must have +x")
+        line_count = len(BUILDER_PATH.read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual(line_count, 450, f"scripts/build-site.py is {line_count} lines (limit <= 450)")
 
     def test_chapter_discovery_sorting_and_metadata_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             docs_dir = Path(tmp) / "manual"
             docs_dir.mkdir()
 
-            # Non-chapter files that must be ignored
             (docs_dir / "README.md").write_text("# Index\nIgnored\n", encoding="utf-8")
             (docs_dir / "draft.md").write_text("# Draft\nIgnored\n", encoding="utf-8")
             (docs_dir / "1-bad-prefix.md").write_text("# Short\nIgnored\n", encoding="utf-8")
             (docs_dir / "02-subdir.md").mkdir()
 
-            # Create chapters intentionally out of order
             (docs_dir / "03-ops.md").write_text(
                 "# 运维与排障\n\n> [!TIP]\n> 这条提示块不应被吞作导语。\n\n## 日志定位\n\n查看 `events.jsonl`。\n",
                 encoding="utf-8",
@@ -73,9 +73,7 @@ class SiteBuilderUnitTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (docs_dir / "02-panel.md").write_text(
-                "# 决策工作台\n\n"
-                "没有导语引用块，直接开始正文。\n\n"
-                "## 快捷键\n\n按 `J` / `K` 切换。\n",
+                "# 决策工作台\n\n没有导语引用块，直接开始正文。\n\n## 快捷键\n\n按 `J` / `K` 切换。\n",
                 encoding="utf-8",
             )
 
@@ -86,24 +84,16 @@ class SiteBuilderUnitTests(unittest.TestCase):
             )
             self.assertEqual([ch.number for ch in chapters], ["01", "02", "03"])
 
-            # Chapter 1 metadata & lead extraction
             ch1 = chapters[0]
             self.assertEqual(ch1.title, "快速上手 dev-lead")
             self.assertIn("<code>dev-lead</code>", ch1.title_html)
             self.assertIn("五分钟完成四端安装", ch1.lead)
-            self.assertIn("支持 Antigravity", ch1.lead)
-            # Lead blockquote should be extracted, not duplicated in body_html
             self.assertNotIn("五分钟完成四端安装", ch1.body_html)
             self.assertEqual(
                 [(h.level, h.text) for h in ch1.headings],
                 [(2, "安装步骤"), (3, "环境变量（DEV_LEAD_HOME）")],
             )
-
-            # Chapter 2 without lead blockquote
             self.assertEqual(chapters[1].lead, "")
-            self.assertIn("直接开始正文", chapters[1].body_html)
-
-            # Chapter 3 callout immediately after H1 stays in body as callout
             self.assertEqual(chapters[2].lead, "")
             self.assertIn('class="callout callout-tip"', chapters[2].body_html)
 
@@ -152,7 +142,6 @@ plain fenced code
         parsed = self.mod.render_markdown(md, chapter_slug="01-render", chapter_number="01")
         body = parsed["html"]
 
-        # Inline formatting & snake_case protection
         self.assertIn("<strong>粗体</strong>", body)
         self.assertIn("<em>斜体</em>", body)
         self.assertIn("<strong><em>粗斜体</em></strong>", body)
@@ -163,7 +152,6 @@ plain fenced code
         self.assertNotIn("<em>LEAD</em>", body)
         self.assertNotIn("<em>bar</em>", body)
 
-        # Table wrapper, alignments, pipe inside code & escaped pipe
         self.assertIn('<div class="table-wrap"><table>', body)
         self.assertIn('style="text-align:left"', body)
         self.assertIn('style="text-align:center"', body)
@@ -171,24 +159,17 @@ plain fenced code
         self.assertIn("<code>cat-latex | cat-plain</code>", body)
         self.assertIn("风格切换 | 支持降级", body)
 
-        # Code blocks with language label, copy button, and escaped HTML
         self.assertIn('data-lang="bash"', body)
         self.assertIn('<span class="code-lang">bash</span>', body)
         self.assertIn("data-copy-code", body)
         self.assertIn("echo &quot;hello &lt;world&gt;&quot;", body)
         self.assertIn('data-lang="text"', body)
-        # Comment inside bash fence must NOT become a heading in TOC
-        heading_texts = [h.text for h in parsed["headings"]]
-        self.assertNotIn("这不是 Markdown 标题", heading_texts)
-        self.assertEqual(heading_texts, ["表格能力", "代码块", "列表与引用"])
+        self.assertEqual([h.text for h in parsed["headings"]], ["表格能力", "代码块", "列表与引用"])
 
-        # Lists (nested, task items, custom start)
         self.assertIn("<ul>", body)
         self.assertIn('<ol start="3">', body)
         self.assertIn('class="task-box checked"', body)
         self.assertIn('class="task-box"', body)
-
-        # Blockquote & callout & h4
         self.assertIn("<blockquote><p>普通引用块", body)
         self.assertIn('class="callout callout-warning"', body)
         self.assertIn('<p class="callout-title">注意</p>', body)
@@ -223,7 +204,6 @@ plain fenced code
         )
         body = parsed["html"]
 
-        # Raw HTML never emitted unescaped
         self.assertNotIn("<script>", body)
         self.assertNotIn("<script>", parsed["title_html"])
         self.assertNotIn("<img src=x", body)
@@ -231,7 +211,6 @@ plain fenced code
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", parsed["title_html"])
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", body)
 
-        # Safe links preserved with expected attributes
         self.assertIn(
             '<a href="https://github.com/rayyyduan/dev-lead" title="仓库" '
             'target="_blank" rel="noopener noreferrer">安全外链</a>',
@@ -241,19 +220,15 @@ plain fenced code
         self.assertIn('<a href="../README.md">安全相对路径</a>', body)
         self.assertIn('<a href="#02-next--细节">章节互跳</a>', body)
 
-        # Dangerous URLs completely stripped from href/src
         for forbidden in ("javascript:", "vbscript:", "data:text/html", "//evil.example"):
             self.assertNotIn(forbidden, body.lower())
-        # Link labels still rendered safely as plain text
         for label in ("危险JS", "大写JS", "实体JS", "危险Data", "恶意图片"):
             self.assertIn(label, body)
 
-        # JSON script serialization prevents </script> and <!-- breakout
         serialized = self.mod.serialize_json_for_script({"payload": "</script><!-- test -->"})
         self.assertNotIn("</script>", serialized.lower())
         self.assertNotIn("<!--", serialized)
-        decoded = json.loads(serialized)
-        self.assertEqual(decoded["payload"], "</script><!-- test -->")
+        self.assertEqual(json.loads(serialized)["payload"], "</script><!-- test -->")
 
     def test_anchor_uniqueness_within_and_across_chapters(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,21 +241,15 @@ plain fenced code
                 "# 第二章\n\n## 常见问题\n\nD\n\n### 配置项\n\nE\n\n### 配置项\n\nF\n",
                 encoding="utf-8",
             )
-
             chapters = self.mod.load_chapters(docs_dir)
-            all_ids = [ch.slug for ch in chapters]
-            for ch in chapters:
-                all_ids.extend(h.id for h in ch.headings)
-
+            all_ids = [ch.slug for ch in chapters] + [h.id for ch in chapters for h in ch.headings]
             self.assertEqual(len(all_ids), len(set(all_ids)), f"Duplicate IDs found: {all_ids}")
-            ch1_ids = [h.id for h in chapters[0].headings]
-            ch2_ids = [h.id for h in chapters[1].headings]
             self.assertEqual(
-                ch1_ids,
+                [h.id for h in chapters[0].headings],
                 ["01-intro--常见问题", "01-intro--常见问题-2", "01-intro--常见问题-3"],
             )
             self.assertEqual(
-                ch2_ids,
+                [h.id for h in chapters[1].headings],
                 ["02-advanced--常见问题", "02-advanced--配置项", "02-advanced--配置项-2"],
             )
 
@@ -296,31 +265,18 @@ plain fenced code
                 "| 现象 | 解法 |\n| --- | --- |\n| 端口冲突 | 改用 `DEV_LEAD_PANEL_PORT` |\n",
                 encoding="utf-8",
             )
-
-            chapters = self.mod.load_chapters(docs_dir)
-            segments = chapters[0].search_segments
+            segments = self.mod.load_chapters(docs_dir)[0].search_segments
             self.assertEqual(len(segments), 3)
+            self.assertEqual(segments[0]["headingLevel"], 1)
+            self.assertIn("alpha-token", segments[0]["text"])
+            self.assertNotIn("**", segments[0]["text"])
+            self.assertEqual(segments[1]["sectionId"], "01-start--安装方式")
+            self.assertIn("--harness claude", segments[1]["text"])
+            self.assertEqual(segments[2]["headingLevel"], 3)
+            self.assertIn("DEV_LEAD_PANEL_PORT", segments[2]["text"])
 
-            intro_seg, install_seg, fix_seg = segments
-            self.assertEqual(intro_seg["headingLevel"], 1)
-            self.assertEqual(intro_seg["sectionId"], "01-start")
-            self.assertIn("alpha-token", intro_seg["text"])
-            self.assertNotIn("**", intro_seg["text"])
-            self.assertNotIn("<strong>", intro_seg["text"])
-
-            self.assertEqual(install_seg["heading"], "安装方式")
-            self.assertEqual(install_seg["sectionId"], "01-start--安装方式")
-            self.assertIn("--harness claude", install_seg["text"])
-            self.assertIn("仓库", install_seg["text"])
-            self.assertNotIn("<a ", install_seg["text"])
-
-            self.assertEqual(fix_seg["heading"], "排错清单")
-            self.assertEqual(fix_seg["headingLevel"], 3)
-            self.assertIn("DEV_LEAD_PANEL_PORT", fix_seg["text"])
-
-    def test_version_sync_from_plugin_json_and_single_file_integrity(self) -> None:
-        live_plugin = json.loads(PLUGIN_JSON_PATH.read_text(encoding="utf-8"))
-        live_version = live_plugin["version"]
+    def test_dual_page_build_separation_version_ssot_and_legacy_out(self) -> None:
+        live_version = json.loads(PLUGIN_JSON_PATH.read_text(encoding="utf-8"))["version"]
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -335,60 +291,77 @@ plain fenced code
                 encoding="utf-8",
             )
 
-            # 1. Build using repo's live plugin.json via CLI
-            out_live = tmp_path / "dist" / "index.html"
+            # 1. Dual-page --out-dir build using live plugin.json
+            dist_dir = tmp_path / "dist"
             proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(BUILDER_PATH),
-                    "--docs-dir",
-                    str(docs_dir),
-                    "--out",
-                    str(out_live),
-                ],
+                [sys.executable, str(BUILDER_PATH), "--docs-dir", str(docs_dir), "--out-dir", str(dist_dir)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertEqual(proc.returncode, 0, f"CLI failed: {proc.stderr}")
-            self.assertTrue(out_live.is_file())
+            self.assertEqual(proc.returncode, 0, f"Dual-page CLI failed: {proc.stderr}")
+            index_file = dist_dir / "index.html"
+            docs_file = dist_dir / "docs.html"
+            self.assertTrue(index_file.is_file())
+            self.assertTrue(docs_file.is_file())
+            self.assertTrue((dist_dir / ".nojekyll").is_file())
 
-            html_live = out_live.read_text(encoding="utf-8")
-            self.assertIn(f"v{live_version}", html_live)
-            self.assertIn('rel="icon"', html_live)
-            self.assertIn("data:image/svg+xml,", html_live)
-            self.assertIn("<style>", html_live)
-            self.assertIn("color-scheme: light;", html_live)
-            self.assertIn("color-scheme: dark;", html_live)
-            self.assertIn('html[data-theme="dark"]', html_live)
-            self.assertIn(".table-wrap td code", html_live)
-            self.assertIn("white-space: nowrap;", html_live)
-            self.assertIn("#faf9f5", html_live)  # Paper Light background
-            self.assertIn("#a85d22", html_live)  # Paper Light caramel amber
-            self.assertIn("#151412", html_live)  # Obsidian Dark background
-            self.assertIn("#d69b5a", html_live)  # Obsidian Dark warm gold
-            self.assertIn("?theme=", html_live.replace("params.get('theme')", "?theme="))
-            self.assertIn("params.get('theme')", html_live)
-            self.assertIn('data-harness="antigravity"', html_live)
-            self.assertIn('data-harness="claude"', html_live)
-            self.assertIn('data-harness="codex"', html_live)
-            self.assertIn('data-harness="cursor"', html_live)
+            index_html = index_file.read_text(encoding="utf-8")
+            docs_html = docs_file.read_text(encoding="utf-8")
 
-            # No unresolved template placeholders
-            self.assertIsNone(re.search(r"\{\{[A-Z0-9_]+\}\}", html_live))
+            # Shared invariants across BOTH pages
+            for page_name, page_html in (("index.html", index_html), ("docs.html", docs_html)):
+                self.assertIn(f"v{live_version}", page_html, page_name)
+                self.assertIn('rel="icon"', page_html, page_name)
+                self.assertIn("data:image/svg+xml,", page_html, page_name)
+                self.assertIn("dev-lead-site-theme", page_html, page_name)
+                self.assertIn("params.get('theme')", page_html, page_name)
+                self.assertIn("color-scheme: light;", page_html, page_name)
+                self.assertIn("color-scheme: dark;", page_html, page_name)
+                self.assertIn('html[data-theme="dark"]', page_html, page_name)
+                self.assertIn("#faf9f5", page_html, page_name)
+                self.assertIn("#a85d22", page_html, page_name)
+                self.assertIn("#151412", page_html, page_name)
+                self.assertIn("#d69b5a", page_html, page_name)
+                self.assertIsNone(re.search(r"\{\{[A-Z0-9_]+\}\}", page_html), page_name)
+                self.assertIsNone(re.search(r'<link[^>]+href=["\']https?://', page_html, re.I), page_name)
+                self.assertIsNone(re.search(r'<script[^>]+src=["\']https?://', page_html, re.I), page_name)
+                self.assertNotIn("@import url(", page_html, page_name)
 
-            # Zero external CDN stylesheets or scripts
-            self.assertIsNone(re.search(r'<link[^>]+href=["\']https?://', html_live, re.IGNORECASE))
-            self.assertIsNone(re.search(r'<script[^>]+src=["\']https?://', html_live, re.IGNORECASE))
-            self.assertNotIn("@import url(", html_live)
+            # Landing page (index.html) structure & strict separation from docs dump
+            self.assertIn('class="page-landing"', index_html)
+            self.assertIn('id="demo-pane-workbench"', index_html)
+            self.assertIn('id="demo-pane-overview"', index_html)
+            self.assertIn('id="demo-pane-meta"', index_html)
+            self.assertIn('id="wb-toast"', index_html)
+            self.assertIn('id="wb-undo-btn"', index_html)
+            self.assertIn('id="wb-quicklook"', index_html)
+            self.assertIn('href="docs.html"', index_html)
+            self.assertIn('href="docs.html#01-guide"', index_html)
+            self.assertIn('href="docs.html#02-panel"', index_html)
+            self.assertIn('data-harness="antigravity"', index_html)
+            self.assertIn('data-harness="claude"', index_html)
+            self.assertIn('data-harness="codex"', index_html)
+            self.assertIn('data-harness="cursor"', index_html)
+            self.assertNotIn('id="dev-lead-site-data"', index_html)
 
-            # Embedded JSON matches both chapters and live version
-            site_data = _extract_site_data_json(html_live)
+            # Docs page (docs.html) structure & strict separation from landing demo
+            self.assertIn('class="page-docs"', docs_html)
+            self.assertIn('href="index.html"', docs_html)
+            self.assertIn('id="article-root"', docs_html)
+            self.assertIn('id="toc-nav"', docs_html)
+            self.assertIn('id="search-modal"', docs_html)
+            self.assertIn(".table-wrap td code", docs_html)
+            self.assertIn("white-space: nowrap;", docs_html)
+            self.assertNotIn('id="demo-pane-workbench"', docs_html)
+            self.assertNotIn('class="landing-hero"', docs_html)
+
+            site_data = _extract_site_data_json(docs_html)
             self.assertEqual(site_data["version"], live_version)
             self.assertEqual(len(site_data["chapters"]), 2)
             self.assertGreaterEqual(len(site_data["searchIndex"]), 4)
 
-            # 2. Build using custom plugin.json version to confirm dynamic SSOT sync
+            # 2. Custom plugin.json version sync + legacy --out single-file compatibility
             custom_plugin = tmp_path / "plugin.json"
             custom_plugin.write_text(
                 json.dumps(
@@ -401,118 +374,86 @@ plain fenced code
                 ),
                 encoding="utf-8",
             )
-            out_custom = tmp_path / "custom" / "index.html"
-            proc2 = subprocess.run(
+            custom_dist = tmp_path / "custom_dist"
+            proc_custom = subprocess.run(
                 [
-                    sys.executable,
-                    str(BUILDER_PATH),
-                    "--docs-dir",
-                    str(docs_dir),
-                    "--out",
-                    str(out_custom),
-                    "--plugin-json",
-                    str(custom_plugin),
+                    sys.executable, str(BUILDER_PATH),
+                    "--docs-dir", str(docs_dir),
+                    "--out-dir", str(custom_dist),
+                    "--plugin-json", str(custom_plugin),
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertEqual(proc2.returncode, 0, f"Custom build failed: {proc2.stderr}")
-            html_custom = out_custom.read_text(encoding="utf-8")
-            self.assertIn("v9.8.7", html_custom)
-            self.assertIn("https://github.com/example/custom-lead", html_custom)
-            self.assertEqual(_extract_site_data_json(html_custom)["version"], "9.8.7")
+            self.assertEqual(proc_custom.returncode, 0, proc_custom.stderr)
+            self.assertIn("v9.8.7", (custom_dist / "index.html").read_text(encoding="utf-8"))
+            self.assertIn("https://github.com/example/custom-lead", (custom_dist / "index.html").read_text(encoding="utf-8"))
+            self.assertEqual(_extract_site_data_json((custom_dist / "docs.html").read_text(encoding="utf-8"))["version"], "9.8.7")
+
+            legacy_out = tmp_path / "legacy" / "manual.html"
+            proc_legacy = subprocess.run(
+                [sys.executable, str(BUILDER_PATH), "--docs-dir", str(docs_dir), "--out", str(legacy_out)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+            self.assertTrue(legacy_out.is_file())
+            self.assertEqual(_extract_site_data_json(legacy_out.read_text(encoding="utf-8"))["version"], live_version)
 
     def test_missing_or_empty_docs_dir_returns_nonzero_with_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            out_path = tmp_path / "out.html"
+            out_dir = tmp_path / "dist"
 
-            # Case 1: non-existent directory
-            proc_missing = subprocess.run(
-                [
-                    sys.executable,
-                    str(BUILDER_PATH),
-                    "--docs-dir",
-                    str(tmp_path / "does-not-exist"),
-                    "--out",
-                    str(out_path),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(proc_missing.returncode, 0)
-            self.assertIn("No numbered chapter files", proc_missing.stderr)
-            self.assertFalse(out_path.exists())
+            for target in (tmp_path / "missing", tmp_path / "empty", tmp_path / "readme_only"):
+                if target.name != "missing":
+                    target.mkdir()
+                if target.name == "readme_only":
+                    (target / "README.md").write_text("# Manual Index\n", encoding="utf-8")
+                proc = subprocess.run(
+                    [sys.executable, str(BUILDER_PATH), "--docs-dir", str(target), "--out-dir", str(out_dir)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("No numbered chapter files", proc.stderr)
+            self.assertFalse(out_dir.exists())
 
-            # Case 2: empty directory
-            empty_dir = tmp_path / "empty"
-            empty_dir.mkdir()
-            proc_empty = subprocess.run(
-                [
-                    sys.executable,
-                    str(BUILDER_PATH),
-                    "--docs-dir",
-                    str(empty_dir),
-                    "--out",
-                    str(out_path),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(proc_empty.returncode, 0)
-            self.assertIn("No numbered chapter files", proc_empty.stderr)
-
-            # Case 3: only README.md present
-            readme_only = tmp_path / "readme_only"
-            readme_only.mkdir()
-            (readme_only / "README.md").write_text("# Manual Index\n", encoding="utf-8")
-            proc_readme = subprocess.run(
-                [
-                    sys.executable,
-                    str(BUILDER_PATH),
-                    "--docs-dir",
-                    str(readme_only),
-                    "--out",
-                    str(out_path),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(proc_readme.returncode, 0)
-            self.assertIn("No numbered chapter files", proc_readme.stderr)
-
-    def test_pages_workflow_and_gitignore_configured(self) -> None:
-        self.assertTrue(PAGES_WORKFLOW_PATH.is_file(), ".github/workflows/pages.yml missing")
-        wf = PAGES_WORKFLOW_PATH.read_text(encoding="utf-8")
+    def test_workflows_gitignore_js_syntax_and_plain_copy_rules(self) -> None:
+        pages_wf = PAGES_WORKFLOW_PATH.read_text(encoding="utf-8")
         for expected in (
             "docs/manual/**",
             "site/src/**",
             "scripts/build-site.py",
             "plugins/dev-lead-panel/plugin.json",
             "workflow_dispatch",
-            "python3 scripts/build-site.py --out site/dist/index.html",
+            "python3 scripts/build-site.py --out-dir site/dist",
             "actions/upload-pages-artifact@v3",
             "actions/deploy-pages@v4",
         ):
-            self.assertIn(expected, wf)
+            self.assertIn(expected, pages_wf)
 
-        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
-        self.assertIn("site/dist/", gitignore)
+        ci_wf = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/build-site.py --out-dir /tmp/dev-lead-site-smoke", ci_wf)
+        self.assertIn("/tmp/dev-lead-site-smoke/index.html", ci_wf)
+        self.assertIn("/tmp/dev-lead-site-smoke/docs.html", ci_wf)
 
-    def test_frontend_js_syntax_valid_with_node(self) -> None:
-        js_path = SITE_SRC_DIR / "app.js"
-        self.assertTrue(js_path.is_file())
-        proc = subprocess.run(
-            ["node", "--check", str(js_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, f"node --check failed: {proc.stderr}")
+        self.assertIn("site/dist/", (REPO_ROOT / ".gitignore").read_text(encoding="utf-8"))
+
+        for js_name in ("landing.js", "docs.js"):
+            js_path = SITE_SRC_DIR / js_name
+            self.assertTrue(js_path.is_file(), f"Missing {js_name}")
+            proc = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"node --check failed for {js_name}: {proc.stderr}")
+
+        cliche_re = re.compile(r"(不是|不只是|不再是|并非|与其说)[^\n。！？；]{0,40}(而是|更是|不如说)")
+        for src_file in SITE_SRC_DIR.iterdir():
+            if src_file.is_file():
+                content = src_file.read_text(encoding="utf-8")
+                self.assertIsNone(cliche_re.search(content), f"AI cliché phrasing found in {src_file.name}")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="{{SITE_DESCRIPTION}}">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%3E%3Crect%20x%3D%274%27%20y%3D%274%27%20width%3D%2756%27%20height%3D%2756%27%20rx%3D%2714%27%20fill%3D%27%231c1915%27%20stroke%3D%27%23d69b5a%27%20stroke-width%3D%273%27%2F%3E%3Cpath%20d%3D%27M17%2026%20L23%2015%20L29%2023%20H35%20L41%2015%20L47%2026%20V39%20C47%2046%2040%2050%2032%2050%20C24%2050%2017%2046%2017%2039%20Z%27%20fill%3D%27%23d69b5a%27%2F%3E%3Ccircle%20cx%3D%2726%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3Ccircle%20cx%3D%2738%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3C%2Fsvg%3E">
-  <title>dev-lead v{{VERSION}} — 研发大管家产品说明书</title>
+  <title>产品说明书 — dev-lead v{{VERSION}}</title>
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search);
@@ -30,7 +30,7 @@
 {{INLINE_CSS}}
   </style>
 </head>
-<body>
+<body class="page-docs">
   <a class="skip-link" href="#article-main">跳至正文内容</a>
 
   <header class="site-header" role="banner">
@@ -51,11 +51,16 @@
           </svg>
         </button>
 
-        <a class="brand" href="#top" id="brand-home">
+        <a class="brand" href="index.html">
           <span class="brand-emoji" aria-hidden="true">🐱</span>
           <span class="brand-name">dev-lead</span>
           <span class="version-tag" title="当前文档版本">v{{VERSION}}</span>
         </a>
+
+        <nav class="header-nav docs-nav" aria-label="站点导航">
+          <a class="header-nav-link" href="index.html">官网首页</a>
+          <a class="header-nav-link active" href="docs.html" aria-current="page">产品说明书</a>
+        </nav>
       </div>
 
       <div class="header-right">
@@ -118,96 +123,29 @@
   <div class="drawer-backdrop hidden" id="drawer-backdrop" aria-hidden="true"></div>
   <nav class="mobile-drawer hidden" id="mobile-drawer" aria-label="移动端章节目录">
     <div class="mobile-drawer-header">
-      <span class="drawer-title">说明书章节</span>
-      <span class="drawer-count">{{CHAPTER_COUNT}} 章</span>
+      <a class="drawer-home-link" href="index.html">← 返回官网首页</a>
+      <span class="drawer-count">共 {{CHAPTER_COUNT}} 章</span>
     </div>
     <ol class="chapter-list mobile-chapter-list" id="mobile-chapter-list">
 {{INITIAL_NAV_HTML}}
     </ol>
   </nav>
 
-  <!-- Compact Editorial Hero -->
-  <section class="hero" id="top" aria-labelledby="hero-title">
-    <div class="hero-inner">
-      <div class="hero-top">
-        <div class="hero-copy">
-          <p class="hero-kicker">PRODUCT MANUAL · v{{VERSION}}</p>
-          <h1 class="hero-title" id="hero-title">主对话只管拍板，重活全外包执行</h1>
-          <p class="hero-lead">
-            <code>dev-lead</code> 是面向多客户端的研发大管家工作流：以纯 Markdown 活状态、抗压缩生命周期 Hook 与零依赖决策工作台，让你在 Antigravity、Claude Code、Codex 与 Cursor 间无缝接管多条并行研发线。
-          </p>
-          <div class="hero-actions">
-            <a class="btn-primary" href="#manual" id="start-reading-btn">
-              <span>开始阅读说明书</span>
-              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="8" y1="3" x2="8" y2="12.5"></line>
-                <polyline points="4.2 8.8 8 12.6 11.8 8.8"></polyline>
-              </svg>
-            </a>
-            <a class="btn-quiet" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">
-              源码仓库 ↗
-            </a>
-          </div>
-        </div>
-
-        <div class="install-box" aria-label="四端快速安装">
-          <div class="install-tabs" role="tablist" aria-label="选择客户端">
-            <button type="button" class="install-tab active" role="tab" aria-selected="true" data-harness="antigravity">Antigravity</button>
-            <button type="button" class="install-tab" role="tab" aria-selected="false" data-harness="claude">Claude Code</button>
-            <button type="button" class="install-tab" role="tab" aria-selected="false" data-harness="codex">Codex</button>
-            <button type="button" class="install-tab" role="tab" aria-selected="false" data-harness="cursor">Cursor</button>
-          </div>
-          <div class="install-body">
-            <div class="install-cmd-bar">
-              <span class="install-shell-label" id="install-shell-label">bash · Antigravity</span>
-              <button type="button" class="copy-btn" id="install-copy-btn" aria-label="复制安装命令">
-                <span class="copy-label">复制</span>
-              </button>
-            </div>
-            <pre class="install-pre"><code id="install-code">git clone {{REPO_URL}}.git &amp;&amp; cd dev-lead
-./install.sh --harness antigravity</code></pre>
-            <p class="install-note" id="install-note">安装 Skill、~/.gemini/config/hooks.json 与侧边栏决策面板插件，对话内输入 /dev-lead 即可启程。</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="principles" aria-label="核心设计原则">
-        <div class="principle">
-          <div class="principle-head">
-            <span class="principle-num">01</span>
-            <h2 class="principle-title">纯 Markdown 活状态 SSOT</h2>
-          </div>
-          <p class="principle-desc">进度、简报与待拍板统一落盘 <code>~/.local/share/dev-lead/</code>，随时可读可手改，压缩与换窗零失忆。</p>
-        </div>
-        <div class="principle">
-          <div class="principle-head">
-            <span class="principle-num">02</span>
-            <h2 class="principle-title">四端互通与独立工作台</h2>
-          </div>
-          <p class="principle-desc">共用同一份归属锁与收件箱；脱离桌面端也能一键启动浏览器决策面板，集中拍板并巡检在途健康。</p>
-        </div>
-        <div class="principle">
-          <div class="principle-head">
-            <span class="principle-num">03</span>
-            <h2 class="principle-title">零依赖、Fail-Open 工程克制</h2>
-          </div>
-          <p class="principle-desc">仅依赖 Python 标准库与 Node 内置模块，无外部运行时包，Hook 永不阻塞正常对话，不侵入业务代码。</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 3-Column Documentation Workbench -->
+  <!-- 3-Column Documentation Reading Workbench -->
   <div class="workbench" id="manual">
     <div class="workbench-grid">
       <aside class="sidebar-nav" aria-label="说明书章节导航">
         <div class="aside-heading">
-          <span>说明书章节</span>
+          <span>产品说明书</span>
           <span class="aside-count">{{CHAPTER_COUNT}} 章</span>
         </div>
         <ol class="chapter-list" id="desktop-chapter-list">
 {{INITIAL_NAV_HTML}}
         </ol>
+        <div class="sidebar-footer-links">
+          <a class="sidebar-back-link" href="index.html">← 返回产品官网</a>
+          <a class="sidebar-back-link" href="index.html#demo">打开交互演示台</a>
+        </div>
       </aside>
 
       <main class="article-col" id="article-main" tabindex="-1">
@@ -228,9 +166,13 @@
   </div>
 
   <footer class="site-footer" role="contentinfo">
-    <div class="footer-inner">
-      <span>dev-lead v{{VERSION}} · 单一说明书源自动编译生成（零外部 CDN 依赖）</span>
-      <a href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    <div class="footer-inner docs-footer-inner">
+      <span>dev-lead v{{VERSION}} 产品说明书 · 单一 Markdown 源自动编译</span>
+      <nav class="footer-links" aria-label="页脚链接">
+        <a href="index.html">返回官网首页</a>
+        <a href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        <a href="{{REPO_URL}}/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a>
+      </nav>
     </div>
   </footer>
 

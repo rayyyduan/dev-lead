@@ -44,8 +44,12 @@ jobs:
           python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
           python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
 
-      - name: Build docs site (smoke check)
-        run: python3 scripts/build-site.py --out /tmp/dev-lead-site-smoke.html
+      - name: Build product site & docs (smoke check)
+        run: |
+          python3 scripts/build-site.py --out-dir /tmp/dev-lead-site-smoke
+          test -s /tmp/dev-lead-site-smoke/index.html
+          test -s /tmp/dev-lead-site-smoke/docs.html
+          test -f /tmp/dev-lead-site-smoke/.nojekyll
 
       - name: Run Python test suite (Hook + Sidecar compat + Sandbox Installer + Standards)
         run: python3 -m unittest discover -s tests -v

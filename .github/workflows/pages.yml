@@ -35,10 +35,12 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Build single-file manual site
+      - name: Build product website & manual site
         run: |
-          python3 scripts/build-site.py --out site/dist/index.html
-          touch site/dist/.nojekyll
+          python3 scripts/build-site.py --out-dir site/dist
+          test -s site/dist/index.html
+          test -s site/dist/docs.html
+          test -f site/dist/.nojekyll
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
