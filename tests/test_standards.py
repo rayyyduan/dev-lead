@@ -377,7 +377,7 @@ class TestVersionsTagAndSSOT(unittest.TestCase):
         res_ver = self.mod.check_versions(REPO_ROOT)
         self.assertTrue(res_ver.ok, res_ver.errors)
 
-        res_tag = self.mod.check_tag("v0.4.0", REPO_ROOT)
+        res_tag = self.mod.check_tag("v0.5.0", REPO_ROOT)
         self.assertTrue(res_tag.ok, res_tag.errors)
 
         res_ssot = self.mod.check_ssot(REPO_ROOT)
@@ -565,7 +565,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
 
     def test_cli_flags_all_tag_and_staged_files_on_live_repo(self) -> None:
         proc_all = subprocess.run(
-            [sys.executable, str(CHECKER_PATH), "--all", "--tag", "v0.4.0"],
+            [sys.executable, str(CHECKER_PATH), "--all", "--tag", "v0.5.0"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -573,7 +573,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         )
         self.assertEqual(proc_all.returncode, 0, proc_all.stderr)
         self.assertIn("[PASS] versions", proc_all.stdout)
-        self.assertIn("[PASS] tag (v0.4.0)", proc_all.stdout)
+        self.assertIn("[PASS] tag (v0.5.0)", proc_all.stdout)
         self.assertIn("[PASS] ssot", proc_all.stdout)
         self.assertIn("[PASS] file-size", proc_all.stdout)
 
@@ -767,7 +767,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
             [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
             cwd=str(REPO_ROOT),
             env=base_env,
-            input=f"refs/tags/v0.4.0 {head_sha} refs/tags/v0.4.0 {zero_sha}\n",
+            input=f"refs/tags/v0.5.0 {head_sha} refs/tags/v0.5.0 {zero_sha}\n",
             capture_output=True,
             text=True,
             check=False,
@@ -810,10 +810,19 @@ class TestFileSizeRatchet(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x = 1\n" * count, encoding="utf-8")
 
+    def test_legacy_line_limits_registry_is_empty(self) -> None:
+        self.assertEqual(
+            self.mod.LEGACY_LINE_LIMITS,
+            {},
+            "v0.5.0 must keep LEGACY_LINE_LIMITS empty with zero legacy exemptions",
+        )
+
     def test_new_files_within_500_lines_pass_and_excluded_dirs_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            self._write_lines(root / "core" / "ok_core.py", 480)
             self._write_lines(root / "hooks" / "ok_hook.py", 500)
+            self._write_lines(root / "plugins" / "harnesses" / "ok_harness.py", 220)
             self._write_lines(root / "scripts" / "ok_script.py", 120)
             self._write_lines(
                 root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "lib" / "ok.mjs",
@@ -831,14 +840,17 @@ class TestFileSizeRatchet(unittest.TestCase):
             self._write_lines(root / "tests" / "huge_test.py", 1500)
             self._write_lines(root / "site" / "dist" / "bundle.js", 2500)
 
-            res = self.mod.check_file_sizes(root, legacy_limits={})
+            res = self.mod.check_file_sizes(root)
             self.assertTrue(res.ok, res.errors)
-            self.assertIn("5 source file(s) checked", res.detail)
+            self.assertIn("7 source file(s) checked", res.detail)
+            self.assertIn("0 legacy baseline(s) intact", res.detail)
 
     def test_new_file_over_500_lines_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            self._write_lines(root / "core" / "bloated_core.py", 501)
             self._write_lines(root / "hooks" / "bloated.py", 501)
+            self._write_lines(root / "plugins" / "harnesses" / "bloated_harness.py", 505)
             self._write_lines(
                 root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "public" / "big.js",
                 502,
@@ -846,9 +858,11 @@ class TestFileSizeRatchet(unittest.TestCase):
 
             res = self.mod.check_file_sizes(root, legacy_limits={})
             self.assertFalse(res.ok)
-            self.assertEqual(len(res.errors), 2)
+            self.assertEqual(len(res.errors), 4)
             joined = "\n".join(res.errors)
+            self.assertIn("core/bloated_core.py: 501 lines exceeds hard limit of 500", joined)
             self.assertIn("hooks/bloated.py: 501 lines exceeds hard limit of 500", joined)
+            self.assertIn("plugins/harnesses/bloated_harness.py: 505 lines exceeds hard limit of 500", joined)
             self.assertIn("public/big.js: 502 lines exceeds hard limit of 500", joined)
             self.assertIn("split into layered/pluggable modules", joined)
 
@@ -916,6 +930,7 @@ class TestFileSizeRatchet(unittest.TestCase):
         )
         self.assertEqual(live_proc.returncode, 0, live_proc.stderr)
         self.assertIn("[PASS] file-size", live_proc.stdout)
+        self.assertIn("0 legacy baseline(s) intact", live_proc.stdout)
 
 
 if __name__ == "__main__":
