@@ -707,3 +707,249 @@ describe('server.mjs — /api/update/status, /api/update/apply & SSE update_avai
     }
   });
 });
+
+describe('server.mjs — Phase 4 plugin proxy (/api/plugins, /api/plugins/:id/action) & 4-slot pluginSlots E2E', () => {
+  test('enforces auth, proxies plugin list & allowlisted actions, rejects undeclared actions (403), and serves 4-slot pluginSlots', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'dev-lead-panel-plugins-e2e-'));
+    const devLeadHome = join(tmpRoot, 'dev-lead');
+    const mockRepo = join(tmpRoot, 'sample-repo');
+    mkdirSync(devLeadHome, { recursive: true });
+    mkdirSync(mockRepo, { recursive: true });
+    writeFileSync(join(mockRepo, 'README.md'), '# Clean Repo\n', 'utf-8');
+
+    const apiToken = 'plugin-e2e-token-006';
+    let started = null;
+    try {
+      runKernelCli(devLeadHome, ['plugin', 'sync']);
+      runKernelCli(devLeadHome, ['instance', 'upsert', '--name=fe', `--workspace=${mockRepo}`]);
+      runKernelCli(devLeadHome, ['instance', 'claim-owner', '--name=fe', '--session-id=conv-fe-01', '--harness=antigravity']);
+      runKernelCli(devLeadHome, ['decision', 'create', '--lead=fe', '--decision-id=P1', '--title=是否合并 PR #42？']);
+
+      // Seed all 4 slots + a tripped plugin + a future unknown-kind (`chart_v2`) card directly in SQLite
+      const seedPy = `
+import sys
+sys.path.insert(0, ${JSON.stringify(REPO_ROOT)})
+from core.schema import open_db
+from core.plugins.store_state import put_plugin_ui_state, record_plugin_failure
+conn = open_db(${JSON.stringify(devLeadHome)})
+try:
+    put_plugin_ui_state(
+        conn, 'builtin.protected-device-guard', 'topbar_badge', 'guard-pill',
+        kind='badge', title='真机保护已启用', fallback_text='真机保护规则正在生效',
+        payload={'label': '真机保护 ON'}, severity='ready',
+    )
+    put_plugin_ui_state(
+        conn, 'builtin.github-intake', 'decision_meta_row', 'fe::P1',
+        kind='key_value', title='PR #42', fallback_text='PR #42 · CI 通过',
+        payload={'decisionKey': 'fe::P1', 'entries': [{'key': 'CI', 'value': '全部通过'}, {'key': '链接', 'value': '#42', 'url': 'https://github.com/rayyyduan/dev-lead/pull/42'}]},
+        severity='ready',
+    )
+    put_plugin_ui_state(
+        conn, 'builtin.github-intake', 'overview_card', 'future-chart-v2',
+        kind='chart_v2', title='PR 吞吐趋势（未来样式）',
+        fallback_text='近 7 日 PR 合并率 94%（测试未知组件降级展示）',
+        payload={'series': [91, 94]}, severity='info',
+    )
+    put_plugin_ui_state(
+        conn, 'builtin.repo-health-patrol', 'drawer_tab', 'patrol-notes',
+        kind='markdown_card', title='巡检摘要', fallback_text='巡检完成',
+        payload={'markdown': '**状态良好** · [查看](https://example.com/report)'}, severity='info',
+    )
+    # Trip webhook-notifier 3 times to verify synthesized tripped pill in topbarBadges
+    for i in range(3):
+        record_plugin_failure(conn, 'builtin.webhook-notifier', f'timeout-{i}')
+finally:
+    conn.close()
+`;
+      execFileSync('python3', ['-c', seedPy], { encoding: 'utf-8' });
+
+      started = startServer({
+        devLeadHome,
+        uiToken: apiToken,
+        port: 0,
+        registerSignals: false,
+        exitOnShutdown: false,
+        enableAutoUpdate: false,
+      });
+      await new Promise((r) => (started.server.listening ? r() : started.server.once('listening', r)));
+      const urlBase = `http://127.0.0.1:${started.server.address().port}`;
+      const auth = { 'X-Sidecar-Token': apiToken };
+
+      // 1. Static assets for plugin slots are served with 200
+      const cssRes = await reqJson(urlBase, '/styles/plugin-slots.css');
+      assert.equal(cssRes.status, 200);
+      assert.ok(cssRes.text.includes('.ps-overview-grid'));
+      const jsRes = await reqJson(urlBase, '/client/render-plugin-slots.js');
+      assert.equal(jsRes.status, 200);
+      assert.ok(jsRes.text.includes('renderPluginCardHtml'));
+
+      // 2. GET /api/plugins requires token (401 without, 200 with)
+      const unauthList = await reqJson(urlBase, '/api/plugins');
+      assert.equal(unauthList.status, 401);
+      const listRes = await reqJson(urlBase, '/api/plugins', { headers: auth });
+      assert.equal(listRes.status, 200);
+      assert.equal(listRes.json.ok, true);
+      assert.ok(listRes.json.plugins.some((p) => p.id === 'builtin.repo-health-patrol'));
+      assert.ok(listRes.json.plugins.some((p) => p.id === 'builtin.github-intake'));
+
+      // 3. Snapshots expose 4-slot pluginSlots (including synthesized tripped pill & unknown chart_v2 fallbackText)
+      const decRes = await reqJson(urlBase, '/api/decisions?scope=all', { headers: auth });
+      assert.equal(decRes.status, 200);
+      const slots = decRes.json.pluginSlots;
+      assert.ok(slots.topbarBadges.some((b) => b.cardId === 'guard-pill'));
+      assert.ok(slots.topbarBadges.some((b) => b.cardId === 'tripped:builtin.webhook-notifier'));
+      assert.equal(slots.decisionMetaByKey['fe::P1'].length, 1);
+      assert.equal(slots.drawerTabs.length, 1);
+      const chartCard = slots.overviewCards.find((c) => c.cardId === 'future-chart-v2');
+      assert.equal(chartCard.kind, 'chart_v2');
+      assert.equal(chartCard.fallbackText, '近 7 日 PR 合并率 94%（测试未知组件降级展示）');
+
+      // 4. POST /api/plugins/:id/action enforces auth, input validation, and kernel allowedActions allowlist
+      const unauthAct = await reqJson(urlBase, '/api/plugins/builtin.repo-health-patrol/action', {
+        method: 'POST', body: { action: 'run_now' },
+      });
+      assert.equal(unauthAct.status, 401);
+
+      const badId = await reqJson(urlBase, '/api/plugins/bad..id/action', {
+        method: 'POST', headers: auth, body: { action: 'run_now' },
+      });
+      assert.equal(badId.status, 400);
+
+      const deniedAct = await reqJson(urlBase, '/api/plugins/builtin.repo-health-patrol/action', {
+        method: 'POST', headers: auth, body: { action: 'unauthorized_wipe' },
+      });
+      assert.equal(deniedAct.status, 403);
+      assert.equal(deniedAct.json.ok, false);
+      assert.ok(String(deniedAct.json.error).includes('allowedActions'));
+
+      // 5. Allowlisted action (`run_now`) executes cleanly, updates plugin_ui_state, and appears in /api/overview
+      const okAct = await reqJson(urlBase, '/api/plugins/builtin.repo-health-patrol/action', {
+        method: 'POST', headers: auth, body: { action: 'run_now', payload: { repo: mockRepo } },
+      });
+      assert.equal(okAct.status, 200, okAct.text);
+      assert.equal(okAct.json.ok, true);
+      assert.equal(okAct.json.action, 'run_now');
+
+      const ovRes = await reqJson(urlBase, '/api/overview?scope=all', { headers: auth });
+      assert.equal(ovRes.status, 200);
+      const patrolCard = ovRes.json.pluginSlots.overviewCards.find((c) => c.cardId === 'repo-health-patrol');
+      assert.ok(patrolCard, 'Action should persist fresh repo-health-patrol card into overview pluginSlots');
+      assert.deepEqual(patrolCard.allowedActions, ['run_now']);
+    } finally {
+      started?.shutdown();
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('routes 5th harness plugin via POST /api/decide into inbox_queued without washing back to antigravity', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'dev-lead-panel-5th-decide-'));
+    const devLeadHome = join(tmpRoot, 'dev-lead');
+    const wsDir = join(devLeadHome, 'plugins', 'harness-windsurf');
+    mkdirSync(wsDir, { recursive: true });
+    writeFileSync(
+      join(wsDir, 'dev-lead-plugin.json'),
+      JSON.stringify(
+        {
+          manifestVersion: 1,
+          id: 'local.harness-windsurf',
+          name: 'Windsurf Harness',
+          version: '1.0.0',
+          compatibility: { pluginApiVersion: '>=1.0 <2.0', requiredCapabilities: ['harness.v1'] },
+          runtime: { mode: 'declarative' },
+          contributes: {
+            harnesses: [
+              {
+                harnessId: 'windsurf',
+                aliases: ['codeium'],
+                detectPriority: 15,
+                badge: { id: 'windsurf', label: 'Windsurf', tone: 'windsurf', show: true },
+                transportSpec: {
+                  mode: 'inbox_queued',
+                  defaultDelivery: 'inbox_queued',
+                  requiresConversationId: false,
+                },
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      'utf-8',
+    );
+
+    const apiToken = 'fifth-client-decide-token';
+    let started = null;
+    try {
+      const cliEnv = { ...process.env, DEV_LEAD_HOME: devLeadHome };
+      const cli = (args) =>
+        JSON.parse(execFileSync('python3', [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8', env: cliEnv }));
+
+      cli(['plugin', 'sync']);
+      cli(['instance', 'upsert', '--name=ws-lead']);
+      // Short non-Antigravity session id `ws` (would fail isValidConvId if washed back to antigravity!) + alias `codeium` -> owner harness `windsurf`.
+      cli(['instance', 'claim-owner', '--name=ws-lead', '--session-id=ws', '--harness=codeium']);
+      cli(['decision', 'create', '--lead=ws-lead', '--decision-id=P1', '--title=是否发布第 5 客户端？']);
+
+      started = startServer({
+        devLeadHome,
+        uiToken: apiToken,
+        port: 0,
+        registerSignals: false,
+        exitOnShutdown: false,
+        enableAutoUpdate: false,
+      });
+      await new Promise((r) => (started.server.listening ? r() : started.server.once('listening', r)));
+      const urlBase = `http://127.0.0.1:${started.server.address().port}`;
+      const auth = { 'X-Sidecar-Token': apiToken };
+
+      // 1. POST /api/decide with spoofed body.harness='antigravity' & empty conversationId MUST preserve owner harness `windsurf`!
+      const decideRes = await reqJson(urlBase, '/api/decide', {
+        method: 'POST',
+        headers: auth,
+        body: {
+          leadName: 'ws-lead',
+          decisionId: 'P1',
+          title: '是否发布第 5 客户端？',
+          selectedOption: '立即发布',
+          harness: 'antigravity',
+          conversationId: '',
+        },
+      });
+      assert.equal(decideRes.status, 200, decideRes.text);
+      assert.equal(decideRes.json.ok, true);
+      assert.equal(decideRes.json.harness, 'windsurf');
+      assert.equal(decideRes.json.delivery, 'inbox_queued');
+      assert.equal(decideRes.json.result.queued, true);
+
+      // Verify SQLite inbox received the exact decision atomically
+      const drained = cli(['inbox-drain', '--lead=ws-lead']);
+      assert.equal(drained.ok, true);
+      assert.equal(drained.count, 1);
+      assert.equal(drained.items[0].message, '[拍板 P1 · 是否发布第 5 客户端？] 立即发布');
+
+      // 2. Also verify alias `codeium` in body.harness on an unbound instance (exercises body.harness normalization + requiresConversationId=false)
+      cli(['instance', 'upsert', '--name=ws-unbound']);
+      const aliasRes = await reqJson(urlBase, '/api/decide', {
+        method: 'POST',
+        headers: auth,
+        body: {
+          leadName: 'ws-unbound',
+          decisionId: 'P2',
+          title: '别名直传测试',
+          selectedOption: '确认',
+          harness: 'codeium',
+        },
+      });
+      assert.equal(aliasRes.status, 200, aliasRes.text);
+      assert.equal(aliasRes.json.harness, 'windsurf');
+      assert.equal(aliasRes.json.delivery, 'inbox_queued');
+      const drainedUnbound = cli(['inbox-drain', '--lead=ws-unbound']);
+      assert.equal(drainedUnbound.count, 1);
+    } finally {
+      started?.shutdown();
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+

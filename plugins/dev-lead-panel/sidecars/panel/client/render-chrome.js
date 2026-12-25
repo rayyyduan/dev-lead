@@ -3,6 +3,11 @@
  */
 
 import { escHtml, formatUndoSummary, formatUpdateMenuDescriptor } from './format.js';
+import {
+  bindPluginSlotInteractions,
+  renderDrawerTabsHtml,
+  renderTopbarBadgesHtml,
+} from './render-plugin-slots.js';
 import { renderHarnessBadgeHtml, renderRoleBadgeHtml } from './render-shared.js';
 import { SLOW_CONFIRM_MS, formatThemePreferenceLabel } from './store.js';
 
@@ -76,6 +81,13 @@ export function createChromeRenderer({ $, store, isInHost, callbacks }) {
     }
     if (alertDot) alertDot.classList.toggle('hidden', !(state.totalAlerts > 0));
 
+    const badgeSlot = $('topbar-plugin-badges');
+    if (badgeSlot) {
+      const html = renderTopbarBadgesHtml(state.pluginSlots?.topbarBadges || []);
+      badgeSlot.innerHTML = html;
+      badgeSlot.classList.toggle('hidden', !html);
+    }
+
     const inFlightList = store.getCombinedInFlight();
     const inflightAnchor = $('inflight-anchor');
     if (inFlightList.length > 0) {
@@ -84,6 +96,27 @@ export function createChromeRenderer({ $, store, isInHost, callbacks }) {
     } else {
       inflightAnchor.classList.add('hidden');
       $('inflight-popover').classList.add('hidden');
+    }
+  }
+
+  function renderPluginDrawer() {
+    const drawerEl = $('plugin-drawer-wrap');
+    if (!drawerEl) return;
+    const html = renderDrawerTabsHtml(state.pluginSlots?.drawerTabs || [], {
+      activeIndex: state.pluginDrawerTabIndex,
+      expanded: state.pluginDrawerExpanded,
+      busyKey: state.pluginActionBusyKey,
+    });
+    drawerEl.innerHTML = html;
+    drawerEl.classList.toggle('hidden', !html);
+    if (html) {
+      bindPluginSlotInteractions(drawerEl, {
+        isInHost,
+        onRunPluginAction: callbacks.onRunPluginAction,
+        onOpenExternalUrl: callbacks.onOpenExternalUrl,
+        onSelectDrawerTab: callbacks.onSelectPluginDrawerTab,
+        onToggleDrawer: callbacks.onTogglePluginDrawer,
+      });
     }
   }
 
@@ -358,6 +391,7 @@ export function createChromeRenderer({ $, store, isInHost, callbacks }) {
 
   return {
     renderTopbar,
+    renderPluginDrawer,
     renderScopeMenu,
     renderInflightPopover,
     renderUndoBar,

@@ -209,6 +209,33 @@ export function createPanelApi({ isInHost }) {
     return data;
   }
 
+  async function fetchPlugins({ status = '', layer = '' } = {}) {
+    const q = new URLSearchParams();
+    if (status) q.set('status', status);
+    if (layer) q.set('layer', layer);
+    const qs = q.toString();
+    const res = await sidecarFetch(qs ? `/api/plugins?${qs}` : '/api/plugins', { method: 'GET' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  async function runPluginAction(pluginId, actionId, payload = {}) {
+    const res = await sidecarFetch(`/api/plugins/${encodeURIComponent(pluginId)}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action: actionId, payload: payload || {} }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
   async function checkHealth() {
     const res = await fetch('/health', { method: 'GET', cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -282,6 +309,8 @@ export function createPanelApi({ isInHost }) {
     fetchTextFile,
     fetchUpdateStatus,
     applyUpdate,
+    fetchPlugins,
+    runPluginAction,
     checkHealth,
     createSseController,
   };

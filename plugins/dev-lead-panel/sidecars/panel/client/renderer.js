@@ -16,10 +16,11 @@ export function createRenderer({ $, store, api, isInHost, callbacks }) {
   const chrome = createChromeRenderer({ $, store, isInHost, callbacks });
   const queue = createQueueRenderer({ $, store, callbacks });
   const decision = createDecisionRenderer({ $, store, api, isInHost, callbacks });
-  const overview = createOverviewRenderer({ $, store, callbacks });
+  const overview = createOverviewRenderer({ $, store, isInHost, callbacks });
 
   function renderAll() {
     chrome.renderTopbar();
+    chrome.renderPluginDrawer();
     chrome.renderUndoBar();
     queue.renderQueueRail();
     queue.renderQueueStrip();

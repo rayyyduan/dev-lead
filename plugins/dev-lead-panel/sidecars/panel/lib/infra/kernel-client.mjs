@@ -70,9 +70,30 @@ export function hasLegacyStateFiles(devLeadHome) {
 
 function inferStatusCode(message, timedOut) {
   if (timedOut) return 504;
-  const lower = String(message || '').toLowerCase();
-  if (lower.includes('not found')) return 404;
-  if (lower.includes('invalid') || lower.includes('must not be empty') || lower.includes('missing') || lower.includes('foreign key')) {
+  const raw = String(message || '');
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('allowedactions') ||
+    lower.includes('permission') ||
+    lower.includes('forbidden') ||
+    lower.includes('untrusted') ||
+    raw.includes('白名单') ||
+    raw.includes('无权') ||
+    raw.includes('未信任') ||
+    raw.includes('无法执行面板动作')
+  ) {
+    return 403;
+  }
+  if (lower.includes('not found') || raw.includes('未找到')) return 404;
+  if (
+    lower.includes('invalid') ||
+    lower.includes('must not be empty') ||
+    lower.includes('missing') ||
+    lower.includes('foreign key') ||
+    raw.includes('不能为空') ||
+    raw.includes('必须是') ||
+    raw.includes('缺少必填参数')
+  ) {
     return 400;
   }
   return 500;
@@ -238,6 +259,21 @@ export function createKernelClient({
 
   const drainInbox = (lead) => execKernel(['inbox-drain', `--lead=${lead}`]);
 
+  function listPlugins({ status = '', layer = '' } = {}) {
+    const args = ['plugin', 'list'];
+    pushArg(args, '--status', status);
+    pushArg(args, '--layer', layer);
+    return execKernel(args);
+  }
+
+  function runPluginAction(pluginId, actionId, payload = {}) {
+    const args = ['plugin', 'action', `--id=${pluginId}`, `--action=${actionId}`];
+    if (payload && typeof payload === 'object' && Object.keys(payload).length > 0) {
+      args.push(`--payload=${JSON.stringify(payload)}`);
+    }
+    return execKernel(args, { timeout: 20_000 });
+  }
+
   return {
     devLeadHome,
     execKernel,
@@ -253,5 +289,7 @@ export function createKernelClient({
     appendEvent,
     listEvents,
     drainInbox,
+    listPlugins,
+    runPluginAction,
   };
 }

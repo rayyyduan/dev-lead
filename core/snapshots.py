@@ -11,9 +11,18 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .plugins.ui_slots import build_plugin_slots
 from .schema import open_db
 from .store import get_session_binding, list_decisions, list_events, list_instances, list_tasks
-from .utils import DEFAULT_HARNESS, db_path_for, is_valid_instance_name, ms_to_iso, now_ms, resolve_home
+from .utils import (
+    DEFAULT_HARNESS,
+    collect_harness_specs,
+    db_path_for,
+    is_valid_instance_name,
+    ms_to_iso,
+    now_ms,
+    resolve_home,
+)
 from .watchdog import evaluate_instance_health, read_recent_summaries
 
 
@@ -62,18 +71,62 @@ def _matches_lead(lead_name: str, scope: str, active_filter: str | None, lead_pa
     return True
 
 
-def _format_decision_item(dec: dict[str, Any], inst: dict[str, Any], ref_ms: int) -> dict[str, Any]:
+def _build_harness_specs(conn: sqlite3.Connection | None, home_path: Path) -> dict[str, dict[str, Any]]:
+    """Read-only declarative harness metadata (`badge`, `transportSpec`, `aliases`) for panel & transport."""
+    raw_specs = collect_harness_specs(home=home_path, conn=conn)
+    out: dict[str, dict[str, Any]] = {}
+    for hid, meta in raw_specs.items():
+        out[hid] = {
+            "harnessId": hid,
+            "aliases": list(meta.get("aliases") or []),
+            "detectPriority": int(meta.get("detectPriority", 50)),
+            "badge": dict(meta.get("badge") or {}),
+            "transportSpec": dict(meta.get("transportSpec") or {}),
+        }
+    return out
+
+
+def _badge_for_harness(harness: str, harness_specs: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    key = str(harness or "").strip().lower()
+    if not key:
+        return None
+    meta = harness_specs.get(key)
+    if not isinstance(meta, dict):
+        return None
+    badge = meta.get("badge")
+    if not isinstance(badge, dict):
+        return None
+    if badge.get("show") is False:
+        return None
+    label = str(badge.get("label") or "").strip()
+    if not label:
+        return None
+    return {
+        "id": str(badge.get("id") or key).strip().lower(),
+        "label": label,
+        "tone": str(badge.get("tone") or "custom").strip() or "custom",
+    }
+
+
+def _format_decision_item(
+    dec: dict[str, Any],
+    inst: dict[str, Any],
+    ref_ms: int,
+    harness_specs: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     snooze_until = dec.get("snoozed_until_ms")
     is_snoozed = isinstance(snooze_until, int) and snooze_until > ref_ms
     raw_ack = dec.get("pending_ack")
     is_in_flight = isinstance(raw_ack, dict) and isinstance(raw_ack.get("expiresAtMs"), (int, float)) and raw_ack["expiresAtMs"] > ref_ms
     issue = {"id": dec["issue_id"], "url": dec["issue_url"] or None} if dec.get("issue_id") else None
+    harness = inst["owner_harness"] or DEFAULT_HARNESS
     return {
         "id": dec["id"],
         "key": dec["key"],
         "leadName": dec["lead_name"],
         "owner": inst["owner_session"] or "",
-        "harness": inst["owner_harness"] or DEFAULT_HARNESS,
+        "harness": harness,
+        "harnessBadge": _badge_for_harness(harness, harness_specs or {}),
         "decisionId": dec["decision_id"],
         "title": dec["title"],
         "body": dec["body"],
@@ -96,12 +149,17 @@ def _format_decision_item(dec: dict[str, Any], inst: dict[str, Any], ref_ms: int
     }
 
 
-def _count_buckets(inst: dict[str, Any], decisions: list[dict[str, Any]], ref_ms: int) -> dict[str, Any]:
+def _count_buckets(
+    inst: dict[str, Any],
+    decisions: list[dict[str, Any]],
+    ref_ms: int,
+    harness_specs: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     pending_count = snoozed_count = in_flight_count = 0
     oldest_since: int | None = None
     enriched: list[dict[str, Any]] = []
     for dec in decisions:
-        item = _format_decision_item(dec, inst, ref_ms)
+        item = _format_decision_item(dec, inst, ref_ms, harness_specs)
         enriched.append(item)
         if item["pendingAck"]:
             in_flight_count += 1
@@ -141,6 +199,7 @@ def build_decisions_snapshot(
     conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
     try:
         instances = list_instances(conn) if conn is not None else []
+        harness_specs = _build_harness_specs(conn, home_path)
         current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
         scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
 
@@ -149,9 +208,10 @@ def build_decisions_snapshot(
 
         for inst in instances:
             name = inst["name"]
+            harness = inst["owner_harness"] or DEFAULT_HARNESS
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
             active_tasks = list_tasks(conn, name, status="active") if conn is not None else []
-            counts = _count_buckets(inst, pending_rows, ref_ms)
+            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs)
             all_decisions.extend(counts["enriched"])
 
             health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if (conn is not None and active_tasks) else None
@@ -160,7 +220,8 @@ def build_decisions_snapshot(
             instances_meta.append({
                 "name": name,
                 "owner": inst["owner_session"],
-                "harness": inst["owner_harness"] or DEFAULT_HARNESS,
+                "harness": harness,
+                "harnessBadge": _badge_for_harness(harness, harness_specs),
                 "header": inst["header"],
                 "updatedAt": inst["updated_at_text"],
                 "scope": inst["scope"],
@@ -223,13 +284,16 @@ def build_decisions_snapshot(
             "scope": scope,
             "activeLeadFilter": active_filter,
             "panelUrl": panel_url or None,
+            "harnesses": harness_specs,
+            "pluginSlots": build_plugin_slots(conn, now_ms_val=ref_ms),
             "instances": instances_meta,
             "decisions": visible,
             "snoozedCount": len(snoozed_scope),
             "snoozedItems": [
                 {
                     "key": d["key"], "leadName": d["leadName"], "decisionId": d["decisionId"],
-                    "title": d["title"], "harness": d["harness"], "sinceMs": d["sinceMs"], "untilMs": d["snoozedUntilMs"],
+                    "title": d["title"], "harness": d["harness"], "harnessBadge": d["harnessBadge"],
+                    "sinceMs": d["sinceMs"], "untilMs": d["snoozedUntilMs"],
                 }
                 for d in snoozed_scope
             ],
@@ -239,6 +303,7 @@ def build_decisions_snapshot(
                 {
                     "key": d["key"], "leadName": d["leadName"], "decisionId": d["decisionId"],
                     "title": d["title"], "owner": d["owner"], "harness": d["harness"],
+                    "harnessBadge": d["harnessBadge"],
                     "delivery": d["pendingAck"]["delivery"], "sentAtMs": d["pendingAck"]["sentAtMs"],
                     "expiresAtMs": d["pendingAck"]["expiresAtMs"],
                     "selectedOption": d["pendingAck"]["selectedOption"], "note": d["pendingAck"]["note"],
@@ -271,6 +336,7 @@ def build_overview_snapshot(
     conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
     try:
         instances = list_instances(conn) if conn is not None else []
+        harness_specs = _build_harness_specs(conn, home_path)
         current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
         scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
 
@@ -279,6 +345,7 @@ def build_overview_snapshot(
 
         for inst in instances:
             name = inst["name"]
+            harness = inst["owner_harness"] or DEFAULT_HARNESS
             health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if conn is not None else {
                 "tasks": [], "readyToCollectCount": 0, "stalledCount": 0, "blockedCount": 0,
                 "nextReadyCount": 0, "activeCount": 0, "needsAttention": False, "alerts": [], "alertCount": 0,
@@ -297,11 +364,12 @@ def build_overview_snapshot(
             tot_al += al_count
 
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
-            counts = _count_buckets(inst, pending_rows, ref_ms)
+            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs)
             scoped_instances.append({
                 "name": name,
                 "owner": inst["owner_session"],
-                "harness": inst["owner_harness"] or DEFAULT_HARNESS,
+                "harness": harness,
+                "harnessBadge": _badge_for_harness(harness, harness_specs),
                 "header": inst["header"],
                 "updatedAt": inst["updated_at_text"],
                 "scope": inst["scope"],
@@ -336,6 +404,8 @@ def build_overview_snapshot(
             "matchSource": match_source,
             "scope": scope,
             "activeLeadFilter": active_filter,
+            "harnesses": harness_specs,
+            "pluginSlots": build_plugin_slots(conn, now_ms_val=ref_ms),
             "instances": scoped_instances,
             "totalInProgress": tot_ip,
             "totalInProgressAll": tot_ip_all,

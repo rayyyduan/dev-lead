@@ -1,0 +1,286 @@
+/* ---------- Controlled SDUI Plugin Slots (Paper Light / Obsidian Dark via tokens.css) ---------- */
+.ps-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--accent); }
+.is-info > .ps-dot, .is-info .ps-card-title-wrap > .ps-dot { background: var(--accent); }
+.is-ready > .ps-dot, .is-ready .ps-card-title-wrap > .ps-dot { background: var(--ready); }
+.is-warn > .ps-dot, .is-warn .ps-card-title-wrap > .ps-dot { background: var(--amber); }
+.is-danger > .ps-dot, .is-danger .ps-card-title-wrap > .ps-dot { background: var(--danger); }
+.is-muted > .ps-dot, .is-muted .ps-card-title-wrap > .ps-dot { background: var(--fg-muted); }
+
+/* 1. Topbar Badges Slot */
+.topbar-plugin-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  margin-right: 4px;
+}
+
+.ps-topbar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 152px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-topbar-pill.is-ready, .ps-pill.is-ready { background: var(--ready-soft); border-color: var(--ready-border); color: var(--ready); }
+.ps-topbar-pill.is-warn, .ps-pill.is-warn { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+.ps-topbar-pill.is-danger, .ps-pill.is-danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+
+@media (max-width: 639px) {
+  .topbar-plugin-badges { max-width: 120px; }
+  .ps-topbar-pill:nth-child(n + 2) { display: none; }
+}
+
+/* 2. Decision Meta Row Slot */
+.decision-plugin-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+
+.ps-decision-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+
+.ps-decision-row.is-warn { border-color: var(--amber-border); background: var(--amber-soft); }
+.ps-decision-row.is-danger { border-color: var(--danger-border); background: var(--danger-soft); }
+.ps-decision-row.is-ready { border-color: var(--ready-border); background: var(--ready-soft); }
+.ps-decision-title { font-weight: 600; color: var(--fg); }
+.ps-decision-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--fg); }
+.ps-decision-k { color: var(--fg-muted); }
+.ps-decision-text { color: var(--fg-secondary); }
+.ps-decision-note { font-size: 11px; color: var(--fg-muted); }
+
+.ps-decision-link {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--accent-border);
+  text-underline-offset: 2px;
+}
+
+.ps-decision-link:hover { color: var(--accent-text-hover); }
+
+/* 3. Overview Cards Slot */
+.ps-overview-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+
+.ps-overview-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.ps-overview-heading {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+
+.ps-overview-count {
+  font-size: 11px;
+  color: var(--fg-muted);
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+.ps-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.ps-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.ps-card.is-warn { border-color: var(--amber-border); }
+.ps-card.is-danger { border-color: var(--danger-border); }
+.ps-card.is-ready { border-color: var(--ready-border); }
+
+.ps-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ps-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ps-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ps-action-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ps-action-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.ps-action-btn:disabled { opacity: 0.55; cursor: default; }
+.ps-card-content { font-size: 12.5px; color: var(--fg-secondary); min-width: 0; }
+.ps-plain-text { color: var(--fg-secondary); line-height: 1.5; }
+
+/* Primitives */
+.ps-badge-body { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+.ps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-elevated);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.ps-badge-detail { font-size: 12px; color: var(--fg-muted); }
+
+.ps-stat-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 8px;
+}
+
+.ps-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--bg);
+}
+
+.ps-stat-label, .ps-stat-meta { font-size: 11px; color: var(--fg-muted); }
+.ps-stat-value { font-size: 15px; font-weight: 600; color: var(--fg); }
+
+.ps-alert-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-alert-item { display: flex; align-items: baseline; gap: 7px; line-height: 1.45; min-width: 0; }
+.ps-alert-label, .ps-alert-link { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
+.ps-alert-link:hover { color: var(--accent); text-decoration: underline; }
+.ps-alert-meta { margin-left: auto; flex-shrink: 0; font-size: 11px; color: var(--fg-muted); white-space: nowrap; }
+
+.ps-kv-list { display: flex; flex-direction: column; gap: 5px; }
+.ps-kv-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ps-kv-key { color: var(--fg-muted); font-size: 12px; flex-shrink: 0; }
+.ps-kv-val { color: var(--fg); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.ps-kv-link { color: var(--accent); font-size: 12px; text-decoration: underline; }
+
+.ps-link-body { display: flex; flex-direction: column; gap: 4px; }
+.ps-card-link { color: var(--accent); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.ps-card-link.is-blocked { color: var(--fg-secondary); text-decoration: none; }
+.ps-link-desc { font-size: 12px; color: var(--fg-muted); }
+
+/* Forward-compatible Unknown Kind Fallback */
+.ps-fallback-body { display: flex; flex-direction: column; gap: 5px; }
+.ps-fallback-text { color: var(--fg); line-height: 1.5; }
+.ps-fallback-note { font-size: 11px; color: var(--fg-muted); }
+
+/* 4. Collapsible Drawer Tab Slot */
+.plugin-drawer-wrap {
+  flex-shrink: 0;
+  border-top: 1px solid var(--hairline);
+  background: var(--rail-bg);
+  padding: 6px 16px;
+}
+
+.ps-drawer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ps-drawer-tabs { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
+
+.ps-drawer-tab, .ps-drawer-toggle {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ps-drawer-tab.is-active { background: var(--surface); border-color: var(--hairline); color: var(--fg); }
+.ps-drawer-toggle:hover, .ps-drawer-tab:hover { background: var(--hover); color: var(--fg); }
+.ps-drawer-body { margin-top: 8px; max-height: 200px; overflow-y: auto; }

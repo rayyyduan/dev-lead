@@ -56,18 +56,85 @@ export function formatRelativeTime(ms, nowMs = Date.now()) {
   return `${totalDays}d 前`;
 }
 
-const HARNESS_LABELS = {
+// Safe compatibility fallback ONLY for legacy snapshots produced before declarative `snapshot.harnesses`.
+const LEGACY_SNAPSHOT_BADGES = Object.freeze({
   claude: 'Claude',
   codex: 'Codex',
   cursor: 'Cursor',
-};
+});
 
-export function formatHarnessBadge(harness) {
-  const key = String(harness ?? '').trim().toLowerCase();
-  if (!key || key === 'antigravity') return null;
-  const label = HARNESS_LABELS[key];
+let activeHarnessIndex = null;
+
+function normalizeBadgeObject(raw, fallbackId = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.show === false) return null;
+  const label = typeof raw.label === 'string' ? raw.label.trim() : '';
   if (!label) return null;
-  return { id: key, label };
+  const id = String(raw.id || fallbackId).trim().toLowerCase();
+  if (!id) return null;
+  const tone = typeof raw.tone === 'string' && raw.tone.trim() ? raw.tone.trim() : '';
+  return tone ? { id, label, tone } : { id, label };
+}
+
+function buildHarnessBadgeIndex(rawRegistry) {
+  if (!rawRegistry || typeof rawRegistry !== 'object') return null;
+  const entries = Array.isArray(rawRegistry)
+    ? rawRegistry
+    : Object.entries(rawRegistry).map(([k, v]) => (v && typeof v === 'object' ? { harnessId: k, ...v } : null));
+  const byId = new Map();
+  const aliasToId = new Map();
+  for (const item of entries) {
+    if (!item || typeof item !== 'object') continue;
+    const hid = String(item.harnessId || item.id || '').trim().toLowerCase();
+    if (!hid) continue;
+    const rawBadge = item.badge && typeof item.badge === 'object' ? item.badge : item;
+    byId.set(hid, normalizeBadgeObject(rawBadge, hid));
+    aliasToId.set(hid, hid);
+    if (Array.isArray(item.aliases)) {
+      for (const alias of item.aliases) {
+        const ak = String(alias || '').trim().toLowerCase();
+        if (ak && !aliasToId.has(ak)) aliasToId.set(ak, hid);
+      }
+    }
+  }
+  return { byId, aliasToId };
+}
+
+export function setHarnessMetadata(harnesses) {
+  activeHarnessIndex = harnesses ? buildHarnessBadgeIndex(harnesses) : null;
+  return activeHarnessIndex !== null;
+}
+
+export function resetHarnessMetadata() {
+  activeHarnessIndex = null;
+}
+
+export function formatHarnessBadge(harness, harnessRegistry = null) {
+  if (harness && typeof harness === 'object') {
+    if ('harnessBadge' in harness) {
+      if (harness.harnessBadge === null) return null;
+      if (harness.harnessBadge && typeof harness.harnessBadge === 'object') {
+        return normalizeBadgeObject(harness.harnessBadge, harness.harness || '');
+      }
+      return formatHarnessBadge(harness.harness, harnessRegistry);
+    }
+    return normalizeBadgeObject(harness);
+  }
+
+  const key = String(harness ?? '').trim().toLowerCase();
+  if (!key) return null;
+
+  const index = harnessRegistry ? buildHarnessBadgeIndex(harnessRegistry) : activeHarnessIndex;
+  if (index) {
+    const canonical = index.aliasToId.get(key);
+    if (!canonical) return null;
+    return index.byId.get(canonical) || null;
+  }
+
+  if (key === 'antigravity') return null;
+  const legacyLabel = LEGACY_SNAPSHOT_BADGES[key];
+  if (!legacyLabel) return null;
+  return { id: key, label: legacyLabel };
 }
 
 export function formatElapsedCompact(ms) {

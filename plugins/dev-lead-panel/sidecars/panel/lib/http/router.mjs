@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveAutoUpdateMode } from '../infra/updater-bridge.mjs';
 import { createApiHandlers } from './api-handlers.mjs';
+import { createPluginHandlers } from './plugin-handlers.mjs';
 import {
   buildAuthCookieHeader,
   resolveAllowedMediaFile,
@@ -38,6 +39,7 @@ const STYLE_MODULES = [
   'feedback.css',
   'overview.css',
   'overview-details.css',
+  'plugin-slots.css',
 ];
 
 const CLIENT_MODULES = [
@@ -48,6 +50,7 @@ const CLIENT_MODULES = [
   'api.js',
   'quicklook.js',
   'render-shared.js',
+  'render-plugin-slots.js',
   'render-chrome.js',
   'render-queue.js',
   'render-decision.js',
@@ -132,6 +135,7 @@ export function createRequestHandler({
     supervised,
     broadcastStateChanged,
   });
+  const pluginApi = createPluginHandlers({ kernelClient, broadcastStateChanged });
 
   return async function handleRequest(req, res) {
     try {
@@ -256,6 +260,7 @@ export function createRequestHandler({
       if (req.method === 'GET' && pathname === '/api/overview') return await api.handleGetOverview(req, res, url);
       if (req.method === 'GET' && pathname === '/api/state') return await api.handleGetState(req, res, url);
       if (req.method === 'GET' && pathname === '/api/update/status') return await api.handleUpdateStatus(req, res, url);
+      if (req.method === 'GET' && pathname === '/api/plugins') return await pluginApi.handleGetPlugins(req, res, url);
 
       if (req.method === 'POST' && (pathname === '/api/decide' || pathname === '/api/decision')) {
         return await api.handleDecisionSubmit(req, res);
@@ -264,6 +269,14 @@ export function createRequestHandler({
       if (req.method === 'POST' && pathname === '/api/unsnooze') return await api.handleUnsnooze(req, res);
       if (req.method === 'POST' && pathname === '/api/pending-ack/clear') return await api.handleClearPendingAck(req, res);
       if (req.method === 'POST' && pathname === '/api/update/apply') return await api.handleUpdateApply(req, res);
+      if (req.method === 'POST' && pathname.startsWith('/api/plugins/') && pathname.endsWith('/action')) {
+        const match = pathname.match(/^\/api\/plugins\/([^/]+)\/action$/);
+        if (match) {
+          let pluginId = match[1];
+          try { pluginId = decodeURIComponent(pluginId); } catch { /* validated in handler */ }
+          return await pluginApi.handlePluginAction(req, res, pluginId);
+        }
+      }
       if (req.method === 'POST' && pathname === '/_sidecar/get-conversation-metadata') {
         return await api.handleSidecarMetadata(req, res);
       }

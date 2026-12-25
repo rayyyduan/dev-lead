@@ -150,8 +150,34 @@ const renderer = createRenderer({
     onToggleSummary(sumKey) { store.toggleSummaryExpanded(sumKey); renderer.renderOverview(); },
     onToggleEvents(leadName) { store.toggleEventsExpanded(leadName); renderer.renderOverview(); },
     onOpenOverviewReport(opts) { quickLook.openReport(opts); },
+    onRunPluginAction(opts) { runPluginSlotAction(opts); },
+    onTogglePluginDrawer() { store.togglePluginDrawer(); renderer.renderPluginDrawer(); },
+    onSelectPluginDrawerTab(idx) { store.selectPluginDrawerTab(idx); renderer.renderPluginDrawer(); },
   },
 });
+
+async function runPluginSlotAction({ pluginId, actionId, cardId = '' } = {}) {
+  if (!pluginId || !actionId || state.pluginActionBusyKey) return;
+  const busyKey = `${pluginId}::${actionId}`;
+  store.setPluginActionBusy(busyKey);
+  renderer.renderPluginDrawer();
+  if (state.viewMode === 'overview') renderer.renderOverview();
+  try {
+    const res = await api.runPluginAction(pluginId, actionId, cardId ? { cardId } : {});
+    const summary = typeof res?.result?.summary === 'string' && res.result.summary.trim()
+      ? res.result.summary.trim()
+      : '插件动作已执行';
+    renderer.showInfoToast(summary);
+    await fetchDecisions({ silent: true });
+    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+  } catch (err) {
+    renderer.showErrorToast(`插件动作失败：${err.message || err}`, null);
+  } finally {
+    store.setPluginActionBusy('');
+    renderer.renderPluginDrawer();
+    if (state.viewMode === 'overview') renderer.renderOverview();
+  }
+}
 
 const updateCtrl = createUpdateController({
   $,

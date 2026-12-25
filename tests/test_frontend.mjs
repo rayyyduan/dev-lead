@@ -23,6 +23,17 @@ import {
 } from '../plugins/dev-lead-panel/sidecars/panel/client/format.js';
 import { findPreviewableEvidenceIndex } from '../plugins/dev-lead-panel/sidecars/panel/client/quicklook.js';
 import {
+  UNKNOWN_KIND_FALLBACK_NOTE,
+  getDecisionMetaCards,
+  normalizePluginSlots,
+  renderDecisionMetaRowsHtml,
+  renderDrawerTabsHtml,
+  renderOverviewPluginCardsHtml,
+  renderPluginCardHtml,
+  renderTopbarBadgesHtml,
+  sanitizePluginUrl,
+} from '../plugins/dev-lead-panel/sidecars/panel/client/render-plugin-slots.js';
+import {
   createPanelStore,
   createScopeStorage,
   createThemeStorage,
@@ -688,5 +699,154 @@ describe('Modular frontend ESM/CSS integrity, zero broken links & strict <= 450 
     }
   });
 });
+
+describe('Phase 4 controlled SDUI plugin slots — 6 primitives, 4 slots, unknown chart_v2 fallback & URL/XSS defense', () => {
+  test('sanitizePluginUrl allows only http(s) and blocks javascript:/data:/vbscript:', () => {
+    assert.equal(sanitizePluginUrl('https://github.com/rayyyduan/dev-lead/pull/42'), 'https://github.com/rayyyduan/dev-lead/pull/42');
+    assert.equal(sanitizePluginUrl('http://127.0.0.1:8080/report'), 'http://127.0.0.1:8080/report');
+    assert.equal(sanitizePluginUrl('javascript:alert(1)'), null);
+    assert.equal(sanitizePluginUrl('  JAVASCRIPT:alert(1) '), null);
+    assert.equal(sanitizePluginUrl('data:text/html,<script>alert(1)</script>'), null);
+    assert.equal(sanitizePluginUrl('vbscript:msgbox(1)'), null);
+    assert.equal(sanitizePluginUrl('file:///etc/passwd'), null);
+    assert.equal(sanitizePluginUrl(''), null);
+  });
+
+  test('normalizePluginSlots and store stay backward compatible with old snapshots lacking pluginSlots', () => {
+    assert.deepEqual(normalizePluginSlots(null), {
+      topbarBadges: [],
+      overviewCards: [],
+      decisionMetaByKey: {},
+      drawerTabs: [],
+    });
+    assert.equal(renderTopbarBadgesHtml([]), '');
+    assert.equal(renderOverviewPluginCardsHtml([]), '');
+    assert.equal(renderDecisionMetaRowsHtml([]), '');
+    assert.equal(renderDrawerTabsHtml([]), '');
+
+    const store = createPanelStore({ isInHost: false });
+    store.applyServerDecisions({ instances: [], decisions: [], inFlightItems: [] });
+    assert.deepEqual(store.state.pluginSlots.overviewCards, []);
+
+    store.applyServerOverview({
+      ok: true,
+      instances: [],
+      pluginSlots: {
+        topbarBadges: [{ pluginId: 'builtin.protected-device-guard', cardId: 'g1', kind: 'badge', title: '真机保护', payload: { label: '真机保护 ON' } }],
+        overviewCards: [],
+        decisionMetaByKey: {},
+        drawerTabs: [],
+      },
+    });
+    assert.equal(store.state.pluginSlots.topbarBadges.length, 1);
+  });
+
+  test('renders all 6 v1 primitives safely, neutralizes XSS/javascript: URLs, and degrades unknown kind chart_v2 cleanly', () => {
+    // 1. alert_list with allowlisted action button & safe/unsafe URLs
+    const alertHtml = renderOverviewPluginCardsHtml(
+      [
+        {
+          pluginId: 'builtin.github-intake',
+          cardId: 'github-stale-prs',
+          kind: 'alert_list',
+          title: 'GitHub 滞留 PR (1)',
+          fallbackText: 'PR #42 已滞留 36h',
+          severity: 'warn',
+          allowedActions: ['refresh_now'],
+          payload: {
+            items: [
+              { label: 'PR #42 修复登录态', meta: '已滞留 36h', url: 'https://github.com/org/repo/pull/42', severity: 'warn' },
+              { label: '恶意链接测试', url: 'javascript:alert(99)', severity: 'danger' },
+            ],
+          },
+        },
+      ],
+      { busyKey: '' },
+    );
+    assert.ok(alertHtml.includes('data-plugin-action="refresh_now"'));
+    assert.ok(alertHtml.includes('立即刷新'));
+    assert.ok(alertHtml.includes('href="https://github.com/org/repo/pull/42"'));
+    assert.ok(!alertHtml.includes('javascript:alert(99)'));
+
+    // 2. link card blocks javascript: URL cleanly
+    const badLinkHtml = renderPluginCardHtml({
+      pluginId: 'local.demo',
+      cardId: 'bad-link',
+      kind: 'link',
+      title: '外链测试',
+      fallbackText: '跳转',
+      payload: { label: '点我', url: 'javascript:alert(1)' },
+    });
+    assert.ok(!badLinkHtml.includes('href='));
+    assert.ok(badLinkHtml.includes('is-blocked'));
+
+    // 3. markdown_card reuses XSS-safe markdown renderer
+    const mdHtml = renderPluginCardHtml({
+      pluginId: 'local.demo',
+      cardId: 'md-1',
+      kind: 'markdown_card',
+      title: '巡检说明',
+      payload: { markdown: '**安全加粗** <script>evil()</script> [坏链](javascript:x)' },
+    });
+    assert.ok(mdHtml.includes('<strong>安全加粗</strong>'));
+    assert.ok(!mdHtml.includes('<script>'));
+    assert.ok(!mdHtml.includes('href="javascript:'));
+
+    // 4. stat_row, key_value, badge, decision_meta_row & drawer_tab
+    const statHtml = renderPluginCardHtml({
+      pluginId: 'local.demo',
+      cardId: 'st-1',
+      kind: 'stat_row',
+      title: '构建指标',
+      payload: { stats: [{ label: '通过率', value: '98%' }] },
+    });
+    assert.ok(statHtml.includes('98%'));
+
+    const metaCards = getDecisionMetaCards(
+      {
+        decisionMetaByKey: {
+          'fe::P1': [
+            {
+              pluginId: 'builtin.github-intake',
+              cardId: 'fe::P1',
+              kind: 'key_value',
+              title: 'GitHub PR #42',
+              severity: 'ready',
+              payload: { entries: [{ key: '状态', value: 'CI 通过', url: 'https://github.com/org/repo/pull/42' }] },
+            },
+          ],
+        },
+      },
+      'fe::P1',
+    );
+    const metaHtml = renderDecisionMetaRowsHtml(metaCards);
+    assert.ok(metaHtml.includes('GitHub PR #42'));
+    assert.ok(metaHtml.includes('https://github.com/org/repo/pull/42'));
+
+    const drawerHtml = renderDrawerTabsHtml(
+      [{ pluginId: 'local.demo', cardId: 'tab-1', kind: 'badge', title: '状态页', payload: { label: '在线' } }],
+      { activeIndex: 0, expanded: true },
+    );
+    assert.ok(drawerHtml.includes('状态页'));
+    assert.ok(drawerHtml.includes('在线'));
+
+    // 5. Mandatory forward-compatible fallback for unknown future `kind: "chart_v2"`
+    const futureHtml = renderPluginCardHtml({
+      pluginId: 'future.metrics',
+      cardId: 'future-chart-v2',
+      kind: 'chart_v2',
+      title: 'PR 合并趋势 <img src=x onerror=alert(1)>',
+      fallbackText: '近 7 日 PR 合并率 94%（测试未知组件降级展示）',
+      severity: 'info',
+      payload: { series: [90, 94] },
+    });
+    assert.ok(futureHtml.includes('data-fallback-kind="chart_v2"'));
+    assert.ok(futureHtml.includes('近 7 日 PR 合并率 94%（测试未知组件降级展示）'));
+    assert.ok(futureHtml.includes(UNKNOWN_KIND_FALLBACK_NOTE));
+    assert.ok(!futureHtml.includes('<img '));
+    assert.ok(futureHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  });
+});
+
 
 

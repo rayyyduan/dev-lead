@@ -10,13 +10,14 @@ import {
   formatHealthBadge,
   formatRelativeTime,
 } from './format.js';
+import { bindPluginSlotInteractions, renderOverviewPluginCardsHtml } from './render-plugin-slots.js';
 
 const CHEV_SVG =
   '<svg class="ov-summary-chev" viewBox="0 0 12 12" aria-hidden="true">' +
   '<path d="M4.5 3L7.5 6L4.5 9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>';
 
-export function createOverviewRenderer({ $, store, callbacks }) {
+export function createOverviewRenderer({ $, store, isInHost = false, callbacks }) {
   const { state } = store;
 
   function renderInstanceHeader(inst, nowMs) {
@@ -368,7 +369,8 @@ export function createOverviewRenderer({ $, store, callbacks }) {
     const container = document.createElement('div');
     container.className = 'overview-container';
 
-    if (instances.length === 0) {
+    const pluginCards = state.pluginSlots?.overviewCards || [];
+    if (instances.length === 0 && pluginCards.length === 0) {
       container.innerHTML = '<div class="ov-empty">当前范围下暂无活跃大管家实例</div>';
       scrollEl.appendChild(container);
       return;
@@ -404,6 +406,19 @@ export function createOverviewRenderer({ $, store, callbacks }) {
         sec.appendChild(quietEl);
       }
       container.appendChild(sec);
+    }
+
+    const pluginHtml = renderOverviewPluginCardsHtml(pluginCards, { busyKey: state.pluginActionBusyKey });
+    if (pluginHtml) {
+      const pluginWrap = document.createElement('div');
+      pluginWrap.id = 'overview-plugin-slots';
+      pluginWrap.innerHTML = pluginHtml;
+      bindPluginSlotInteractions(pluginWrap, {
+        isInHost,
+        onRunPluginAction: callbacks.onRunPluginAction,
+        onOpenExternalUrl: callbacks.onOpenExternalUrl,
+      });
+      container.appendChild(pluginWrap);
     }
 
     scrollEl.appendChild(container);

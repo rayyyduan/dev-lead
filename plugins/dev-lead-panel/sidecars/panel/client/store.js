@@ -15,6 +15,9 @@ export {
   resolveEffectiveTheme,
 } from './theme.js';
 
+import { setHarnessMetadata } from './format.js';
+import { normalizePluginSlots } from './render-plugin-slots.js';
+
 export const UNDO_WINDOW_MS = 5000;
 export const SLOW_CONFIRM_MS = 30_000;
 
@@ -41,6 +44,10 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     totalAlerts: 0,
     totalAlertsAll: 0,
     overviewData: null,
+    pluginSlots: normalizePluginSlots(null),
+    pluginActionBusyKey: '',
+    pluginDrawerExpanded: false,
+    pluginDrawerTabIndex: 0,
     expandedSummaries: new Set(),
     expandedEvents: new Set(),
     updateStatus: null,
@@ -194,6 +201,8 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
   function applyServerDecisions(data) {
     state.currentLead = data.currentLead || null;
     state.panelUrl = data.panelUrl || '';
+    if (data.harnesses && typeof data.harnesses === 'object') setHarnessMetadata(data.harnesses);
+    if (data.pluginSlots !== undefined) state.pluginSlots = normalizePluginSlots(data.pluginSlots);
     state.instances = data.instances || [];
     state.rawDecisions = data.decisions || [];
     state.snoozedCount = data.snoozedCount || 0;
@@ -229,11 +238,28 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
       return;
     }
     state.overviewData = data;
+    if (data.harnesses && typeof data.harnesses === 'object') setHarnessMetadata(data.harnesses);
+    if (data.pluginSlots !== undefined) state.pluginSlots = normalizePluginSlots(data.pluginSlots);
     if (typeof data.totalInProgress === 'number') state.totalInProgress = data.totalInProgress;
     if (typeof data.totalInProgressAll === 'number') state.totalInProgressAll = data.totalInProgressAll;
     if (typeof data.totalAlerts === 'number') state.totalAlerts = data.totalAlerts;
     if (typeof data.totalAlertsAll === 'number') state.totalAlertsAll = data.totalAlertsAll;
     if (data.currentLead !== undefined) state.currentLead = data.currentLead || null;
+  }
+
+  function setPluginActionBusy(key = '') {
+    state.pluginActionBusyKey = String(key || '');
+  }
+
+  function togglePluginDrawer() {
+    state.pluginDrawerExpanded = !state.pluginDrawerExpanded;
+    return state.pluginDrawerExpanded;
+  }
+
+  function selectPluginDrawerTab(index) {
+    state.pluginDrawerTabIndex = Math.max(0, Number(index) || 0);
+    state.pluginDrawerExpanded = true;
+    return state.pluginDrawerTabIndex;
   }
 
   function enqueuePendingUndo(item, { selectedOption, note, nowMs = Date.now(), undoWindowMs = UNDO_WINDOW_MS } = {}) {
@@ -306,6 +332,9 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     setLocalInFlightDelivery,
     applyServerDecisions,
     applyServerOverview,
+    setPluginActionBusy,
+    togglePluginDrawer,
+    selectPluginDrawerTab,
     enqueuePendingUndo,
     popLatestPendingUndo,
     beginCommitUndo,

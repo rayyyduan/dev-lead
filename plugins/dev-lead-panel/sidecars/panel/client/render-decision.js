@@ -4,6 +4,11 @@
 
 import { escHtml, formatWait } from './format.js';
 import {
+  bindPluginSlotInteractions,
+  getDecisionMetaCards,
+  renderDecisionMetaRowsHtml,
+} from './render-plugin-slots.js';
+import {
   autoGrowTextarea,
   evidenceIconSvg,
   evidenceKindLabel,
@@ -318,6 +323,21 @@ export function createDecisionRenderer({ $, store, api, isInHost, callbacks }) {
     }
 
     renderWaitTime(item);
+
+    const pluginMetaEl = $('decision-plugin-meta');
+    if (pluginMetaEl) {
+      const metaHtml = renderDecisionMetaRowsHtml(getDecisionMetaCards(state.pluginSlots, item.key));
+      pluginMetaEl.innerHTML = metaHtml;
+      pluginMetaEl.classList.toggle('hidden', !metaHtml);
+      if (metaHtml) {
+        bindPluginSlotInteractions(pluginMetaEl, {
+          isInHost,
+          onRunPluginAction: callbacks.onRunPluginAction,
+          onOpenExternalUrl: callbacks.onOpenExternalUrl,
+        });
+      }
+    }
+
     $('decision-title').textContent = item.title;
 
     const draft = store.getDraft(item.key);
