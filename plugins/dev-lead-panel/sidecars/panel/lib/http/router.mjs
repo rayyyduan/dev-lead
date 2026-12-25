@@ -13,7 +13,6 @@ import { createApiHandlers } from './api-handlers.mjs';
 import { createPluginHandlers } from './plugin-handlers.mjs';
 import {
   buildAuthCookieHeader,
-  resolveAllowedMediaFile,
   resolveWhitelistedLeadFile,
   safeTokenEqual,
   sendJson,
@@ -239,20 +238,6 @@ export function createRequestHandler({
           return;
         }
         serveFileWithRange(req, res, resolved.path, resolved.size);
-        return;
-      }
-
-      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/media') {
-        const media = resolveAllowedMediaFile(
-          devLeadHome,
-          url.searchParams.get('path') || '',
-          url.searchParams.get('conversationId') || '',
-        );
-        if (!media) {
-          sendJson(res, 404, { ok: false, error: 'Media file not found or outside allowed directory' });
-          return;
-        }
-        serveFileWithRange(req, res, media.path, media.size);
         return;
       }
 

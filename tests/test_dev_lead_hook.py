@@ -339,63 +339,70 @@ class DevLeadHookE2ETest(unittest.TestCase):
             if old_style is not None:
                 os.environ["DEV_LEAD_STYLE"] = old_style
 
-    def test_watchdog_alerts_inbox_atomic_consumption_and_legacy_auto_migration(self) -> None:
-        # Build a realistic legacy v0.4.0 directory (NO dev-lead.db yet!) with state.md, .owner, .owner.json, inbox.jsonl.
-        leg = self.home / "legacy-ops"
-        (leg / "reports").mkdir(parents=True, exist_ok=True)
+    def test_watchdog_alerts_and_inbox_atomic_consumption(self) -> None:
+        # Seed instance, tasks (one ready_to_collect, one stalled), pending decision, and unread inbox directly in SQLite.
+        ops = self.home / "watchdog-ops"
+        (ops / "reports").mkdir(parents=True, exist_ok=True)
         (self.home / "preferences.md").write_text("# prefs\n", encoding="utf-8")
-        old_started = (datetime.now() - timedelta(minutes=45)).strftime("%Y-%m-%d %H:%M")
-        (leg / "state.md").write_text(
-            "# legacy-ops\n\n"
-            "负责范围：老数据自动迁移与 Watchdog 验证\n"
-            "关键词：迁移, watchdog\n\n"
-            "## 待拍板\n"
-            "- **P1 · 迁移后切换 SQLite？** `since:2026-12-24 10:00`\n"
-            "  - 选项：★ 立即切换 | 暂缓\n\n"
-            "## 进行中\n"
-            "- T10-1：收菜任务 | `agent=ag-1` | `reports/T10-1.summary.md`\n"
-            f"- T11-1：超时停滞任务 | `agent=ag-2` | `started:{old_started}`\n",
-            encoding="utf-8",
-        )
-        (leg / "reports" / "T10-1.summary.md").write_text("结论：已修复\n", encoding="utf-8")
-        (leg / ".owner").write_text("stale-owner-from-dot-owner\n", encoding="utf-8")
-        (leg / ".owner.json").write_text(
-            json.dumps({"conversationId": "conv-legacy-real", "harness": "claude", "cwd": "/repo/leg"}),
-            encoding="utf-8",
-        )
-        _append_jsonl(leg / "inbox.jsonl", {"id": "inb-1", "decisionId": "P1", "message": "[拍板 P1] 立即切换"})
+        old_started_ms = int((datetime.now() - timedelta(minutes=45)).timestamp() * 1000)
+        (ops / "reports" / "T10-1.summary.md").write_text("结论：已修复\n", encoding="utf-8")
 
-        # First Hook call auto-migrates everything losslessly into dev-lead.db!
+        conn = core.open_db(self.home)
+        try:
+            core.upsert_instance(
+                conn, self.home, "watchdog-ops",
+                scope="SQLite 状态与 Watchdog 验证",
+                keywords=["sqlite", "watchdog"],
+            )
+            core.claim_owner(conn, self.home, "watchdog-ops", "conv-watchdog-real", harness="claude", cwd="/repo/ops")
+            core.create_decision(
+                conn, self.home, "watchdog-ops", "确认启用新监控策略？",
+                decision_id="P1",
+                options=[{"label": "立即切换", "recommended": True}, {"label": "暂缓", "recommended": False}],
+            )
+            core.create_task(
+                conn, self.home, "watchdog-ops", "收菜任务",
+                code="T10-1", agent_id="ag-1", summary_path="reports/T10-1.summary.md",
+            )
+            core.create_task(
+                conn, self.home, "watchdog-ops", "超时停滞任务",
+                code="T11-1", agent_id="ag-2", started_at_ms=old_started_ms,
+            )
+            core.enqueue_inbox(
+                conn, self.home, "watchdog-ops", "[拍板 P1] 立即切换",
+                source="panel", decision_id="P1", entry_id="inb-1",
+            )
+        finally:
+            conn.close()
+
+        # Hook call injects Watchdog alerts before 核心规则 and atomically drains unread inbox once.
         res = self.mod.process_hook_payload(
-            {"hook_event_name": "UserPromptSubmit", "session_id": "conv-legacy-real", "prompt": "/dev-lead legacy-ops"},
+            {"hook_event_name": "UserPromptSubmit", "session_id": "conv-watchdog-real", "prompt": "/dev-lead watchdog-ops"},
             home=self.home,
         )
         self.assertTrue((self.home / core.DB_FILENAME).is_file())
         ctx = res["hookSpecificOutput"]["additionalContext"]
-        # Watchdog alerts injected before 核心规则：
         self.assertIn("[任务对账告警]", ctx)
         self.assertLess(ctx.index("[任务对账告警]"), ctx.index("核心规则："))
         self.assertIn("T10-1", ctx)
         self.assertIn("T11-1", ctx)
-        # Legacy unread inbox atomically consumed & delivered once!
         self.assertIn("[dev-lead 面板待执行拍板]", ctx)
         self.assertIn("[拍板 P1] 立即切换", ctx)
 
         # Next turn does NOT replay consumed inbox!
         self.assertEqual(
             self.mod.process_hook_payload(
-                {"hook_event_name": "UserPromptSubmit", "session_id": "conv-legacy-real", "prompt": "下一步"},
+                {"hook_event_name": "UserPromptSubmit", "session_id": "conv-watchdog-real", "prompt": "下一步"},
                 home=self.home,
             ),
             {},
         )
 
-        # Verify SQLite is single owner source of truth and legacy .owner cannot split-brain it!
+        # Verify SQLite keeps exact owner source of truth.
         conn = core.open_db(self.home)
         try:
-            self.assertEqual(core.get_meta(conn, "migrated_v04"), "1")
-            owner = core.get_owner(conn, "legacy-ops")
-            self.assertEqual((owner["owner_session"], owner["owner_harness"]), ("conv-legacy-real", "claude"))
+            owner = core.get_owner(conn, "watchdog-ops")
+            self.assertEqual((owner["owner_session"], owner["owner_harness"]), ("conv-watchdog-real", "claude"))
         finally:
             conn.close()
 

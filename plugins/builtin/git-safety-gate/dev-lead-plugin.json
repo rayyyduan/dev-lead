@@ -8,7 +8,7 @@
   "dataSchemaVersion": 1,
   "compatibility": {
     "pluginApiVersion": ">=1.0 <2.0",
-    "minKernelVersion": "0.5.0",
+    "minKernelVersion": "0.0.1",
     "requiredCapabilities": ["gate.v1"],
     "optionalCapabilities": []
   },

@@ -37,9 +37,11 @@ def _load_checker_module():
 def _write_version_fixture(
     root: Path,
     *,
-    plugin_ver: str = "0.4.0",
-    package_ver: str = "0.4.0",
-    server_ver: str | None = "0.4.0",
+    plugin_ver: str = "0.0.1",
+    package_ver: str = "0.0.1",
+    server_ver: str | None = "0.0.1",
+    kernel_ver: str | None = None,
+    include_core_dir: bool = False,
 ) -> None:
     plugin_dir = root / "plugins" / "dev-lead-panel"
     panel_dir = plugin_dir / "sidecars" / "panel"
@@ -63,6 +65,13 @@ def _write_version_fixture(
             "// missing SERVICE_VERSION\n",
             encoding="utf-8",
         )
+    if kernel_ver is not None or include_core_dir:
+        core_dir = root / "core"
+        core_dir.mkdir(parents=True, exist_ok=True)
+        if kernel_ver is not None:
+            (core_dir / "utils.py").write_text(f'KERNEL_VERSION = "{kernel_ver}"\n', encoding="utf-8")
+        else:
+            (core_dir / "utils.py").write_text("# missing KERNEL_VERSION\n", encoding="utf-8")
 
 
 def _write_ssot_fixture(
@@ -318,6 +327,40 @@ class TestVersionsTagAndSSOT(unittest.TestCase):
             res_bad = self.mod.check_versions(root)
             self.assertFalse(res_bad.ok)
             self.assertTrue(any("invalid semver" in e for e in res_bad.errors))
+
+            # 4-way sync with core/utils.py KERNEL_VERSION and plugin minKernelVersion check
+            _write_version_fixture(root, plugin_ver="0.0.1", package_ver="0.0.1", server_ver="0.0.1", kernel_ver="0.0.1")
+            p_dir = root / "plugins" / "builtin" / "sample"
+            p_dir.mkdir(parents=True, exist_ok=True)
+            (p_dir / "dev-lead-plugin.json").write_text(
+                json.dumps({"id": "builtin.sample", "compatibility": {"minKernelVersion": "0.0.1"}}) + "\n",
+                encoding="utf-8",
+            )
+            res_four = self.mod.check_versions(root)
+            self.assertTrue(res_four.ok, res_four.errors)
+            self.assertIn("core/utils.py", res_four.detail)
+
+            # KERNEL_VERSION drift rejected
+            _write_version_fixture(root, plugin_ver="0.0.1", package_ver="0.0.1", server_ver="0.0.1", kernel_ver="0.0.2")
+            res_k_drift = self.mod.check_versions(root)
+            self.assertFalse(res_k_drift.ok)
+            self.assertTrue(any("version mismatch" in e for e in res_k_drift.errors))
+
+            # Missing KERNEL_VERSION constant rejected
+            _write_version_fixture(root, plugin_ver="0.0.1", package_ver="0.0.1", server_ver="0.0.1", kernel_ver=None, include_core_dir=True)
+            res_k_missing = self.mod.check_versions(root)
+            self.assertFalse(res_k_missing.ok)
+            self.assertTrue(any("KERNEL_VERSION" in e for e in res_k_missing.errors))
+
+            # Plugin minKernelVersion > KERNEL_VERSION rejected
+            _write_version_fixture(root, plugin_ver="0.0.1", package_ver="0.0.1", server_ver="0.0.1", kernel_ver="0.0.1")
+            (p_dir / "dev-lead-plugin.json").write_text(
+                json.dumps({"id": "builtin.sample", "compatibility": {"minKernelVersion": "0.5.0"}}) + "\n",
+                encoding="utf-8",
+            )
+            res_min_k = self.mod.check_versions(root)
+            self.assertFalse(res_min_k.ok)
+            self.assertTrue(any("minKernelVersion" in e for e in res_min_k.errors))
 
     def test_tag_validation_matches_and_rejects_mismatches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

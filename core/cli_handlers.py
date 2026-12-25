@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from .gate import evaluate_pre_tool_use
-from .migration import ensure_migrated
 from .router import dispatch_to_lead, handoff, intake
 from .schema import open_db
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
@@ -246,8 +245,6 @@ def _cmd_events(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     cmd = args.subcmd
-    if cmd == "migrate":
-        return ensure_migrated(home, force=args.force)
     if cmd == "decisions-snapshot":
         return build_decisions_snapshot(
             home, conversation_id=args.conversation_id, scope_param=args.scope, lead_param=args.lead,

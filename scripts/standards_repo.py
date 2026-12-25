@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from standards_git import CheckResult
+from standards_plugins import check_plugin_min_kernel_versions
 
 MAX_STAGED_FILE_BYTES = 1024 * 1024  # 1 MiB
 
@@ -23,6 +24,10 @@ TAG_SEMVER_RE = re.compile(
 )
 SERVICE_VERSION_RE = re.compile(
     r"""^\s*(?:export\s+)?const\s+SERVICE_VERSION\s*=\s*(['"])([^'"]+)\1\s*;?\s*$""",
+    re.MULTILINE,
+)
+KERNEL_VERSION_RE = re.compile(
+    r"""^\s*KERNEL_VERSION\s*=\s*(['"])([^'"]+)\1\s*(?:#.*)?$""",
     re.MULTILINE,
 )
 RECOVERY_RULES_BLOCK_RE = re.compile(
@@ -66,12 +71,9 @@ FORBIDDEN_STAGED_SUFFIXES: tuple[str, ...] = (
 
 def _extract_repo_versions(repo_root: Path) -> tuple[dict[str, str], list[str]]:
     plugin_json = repo_root / "plugins" / "dev-lead-panel" / "plugin.json"
-    package_json = (
-        repo_root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "package.json"
-    )
-    server_mjs = (
-        repo_root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "server.mjs"
-    )
+    package_json = repo_root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "package.json"
+    server_mjs = repo_root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "server.mjs"
+    core_utils = repo_root / "core" / "utils.py"
 
     extracted: dict[str, str] = {}
     errors: list[str] = []
@@ -105,23 +107,35 @@ def _extract_repo_versions(repo_root: Path) -> tuple[dict[str, str], list[str]]:
         else:
             match = SERVICE_VERSION_RE.search(server_text)
             if not match:
-                errors.append(
-                    f"could not find SERVICE_VERSION constant in {server_label}"
-                )
+                errors.append(f"could not find SERVICE_VERSION constant in {server_label}")
             else:
                 extracted[server_label] = match.group(2).strip()
 
+    include_kernel = core_utils.is_file() or (repo_root / "core").is_dir()
+    if include_kernel:
+        kernel_label = "core/utils.py"
+        if not core_utils.is_file():
+            errors.append(f"missing version file: {kernel_label}")
+        else:
+            try:
+                kernel_text = core_utils.read_text(encoding="utf-8")
+            except OSError as exc:
+                errors.append(f"failed to read {kernel_label}: {exc}")
+            else:
+                match = KERNEL_VERSION_RE.search(kernel_text)
+                if not match:
+                    errors.append(f"could not find KERNEL_VERSION constant in {kernel_label}")
+                else:
+                    extracted[kernel_label] = match.group(2).strip()
+
     for label, version in extracted.items():
         if not SEMVER_RE.match(version):
-            errors.append(
-                f"invalid semver version {version!r} in {label} (expected X.Y.Z)"
-            )
+            errors.append(f"invalid semver version {version!r} in {label} (expected X.Y.Z)")
 
-    if len(extracted) == 3:
-        unique_versions = set(extracted.values())
-        if len(unique_versions) != 1:
-            summary = ", ".join(f"{k}={v}" for k, v in extracted.items())
-            errors.append(f"version mismatch across manifests: {summary}")
+    expected_count = 4 if include_kernel else 3
+    if len(extracted) == expected_count and len(set(extracted.values())) != 1:
+        summary = ", ".join(f"{k}={v}" for k, v in extracted.items())
+        errors.append(f"version mismatch across manifests: {summary}")
 
     return extracted, errors
 
@@ -130,11 +144,14 @@ def check_versions(repo_root: Path) -> CheckResult:
     result = CheckResult(name="versions")
     extracted, errors = _extract_repo_versions(repo_root)
     result.errors.extend(errors)
-    if result.ok and len(extracted) == 3:
+    if result.ok and extracted:
         version = next(iter(extracted.values()))
-        result.detail = (
-            f"{version} synced across plugin.json, package.json, and server.mjs"
-        )
+        checked_plugins, plugin_errors = check_plugin_min_kernel_versions(repo_root, version)
+        result.errors.extend(plugin_errors)
+        if result.ok:
+            sources = "core/utils.py, plugin.json, package.json, and server.mjs" if "core/utils.py" in extracted else "plugin.json, package.json, and server.mjs"
+            suffix = f" ({checked_plugins} plugin manifest minKernelVersion ok)" if checked_plugins else ""
+            result.detail = f"{version} synced across {sources}{suffix}"
     return result
 
 
@@ -143,9 +160,7 @@ def check_tag(tag_name: str, repo_root: Path) -> CheckResult:
     raw_tag = (tag_name or "").strip()
     match = TAG_SEMVER_RE.match(raw_tag)
     if not match:
-        result.errors.append(
-            f"invalid release tag {raw_tag!r}; expected SemVer tag 'vX.Y.Z' (e.g. v0.5.0)"
-        )
+        result.errors.append(f"invalid release tag {raw_tag!r}; expected SemVer tag 'vX.Y.Z' (e.g. v0.0.1)")
         return result
 
     expected_version = match.group(1)
@@ -163,9 +178,8 @@ def check_tag(tag_name: str, repo_root: Path) -> CheckResult:
         )
         return result
 
-    result.detail = (
-        f"{raw_tag} matches plugin.json, package.json, and server.mjs ({repo_version})"
-    )
+    sources = "core/utils.py, plugin.json, package.json, and server.mjs" if "core/utils.py" in extracted else "plugin.json, package.json, and server.mjs"
+    result.detail = f"{raw_tag} matches {sources} ({repo_version})"
     return result
 
 

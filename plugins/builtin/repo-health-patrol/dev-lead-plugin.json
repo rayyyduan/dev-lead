@@ -8,7 +8,7 @@
   "dataSchemaVersion": 1,
   "compatibility": {
     "pluginApiVersion": ">=1.0 <2.0",
-    "minKernelVersion": "0.5.0",
+    "minKernelVersion": "0.0.1",
     "requiredCapabilities": ["patrol.v1", "ui_state.v1"],
     "optionalCapabilities": ["cli.command.v1", "kv.v1", "panel.slot.v1"]
   },

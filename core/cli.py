@@ -30,9 +30,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--home", default=None, help="Override DEV_LEAD_HOME directory.")
     sub = parser.add_subparsers(dest="subcmd", required=True)
 
-    p = sub.add_parser("migrate", parents=[home_parent])
-    p.add_argument("--force", action="store_true")
-
     p = sub.add_parser("decisions-snapshot", parents=[home_parent])
     p.add_argument("--conversation-id", default="")
     p.add_argument("--scope", default="")

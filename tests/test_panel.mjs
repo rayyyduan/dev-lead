@@ -1,6 +1,6 @@
 /**
  * End-to-end Node test suite for the ultra-thin SQLite-backed dev-lead-panel gateway:
- *   - kernel-client.mjs (pure read-only GETs never mutate disk, legacy v0.4.0 migration)
+ *   - kernel-client.mjs (pure read-only GETs never mutate disk, SQLite WAL RPC)
  *   - rev-watcher.mjs (single-file .rev + preferences.md watcher, zero echo)
  *   - server.mjs + router.mjs + api-handlers.mjs + security.mjs (all API routes,
  *     /api/decide & /api/decision, /api/snooze & /api/unsnooze, /api/pending-ack/clear,
@@ -30,7 +30,7 @@ import { dirname, join, resolve } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createKernelClient, hasLegacyStateFiles } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/kernel-client.mjs';
+import { createKernelClient } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/kernel-client.mjs';
 import { createRevWatcher } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/rev-watcher.mjs';
 import { computeSnoozeUntilMs, formatDecisionMessage, startServer } from '../plugins/dev-lead-panel/sidecars/panel/server.mjs';
 
@@ -113,7 +113,6 @@ describe('runtime-utils & kernel-client.mjs — formatting, pure read-only GETs,
     const tmp = mkdtempSync(join(tmpdir(), 'dev-lead-ro-get-'));
     try {
       const client = createKernelClient({ devLeadHome: tmp });
-      assert.equal(hasLegacyStateFiles(tmp), false);
 
       const decSnap = await client.getDecisionsSnapshot({ scope: 'all' });
       assert.equal(decSnap.ok, true);
@@ -170,7 +169,7 @@ describe('rev-watcher.mjs — single-file .rev + preferences.md watcher without 
   });
 });
 
-describe('server.mjs — full HTTP, SQLite WAL migration, SSE .rev, Snooze, Decide & File Whitelist integration', () => {
+describe('server.mjs — full HTTP, SQLite WAL snapshots, SSE .rev, Snooze, Decide & File Whitelist integration', () => {
   let tmpDir;
   let devLeadHome;
   let outsideDir;
@@ -196,10 +195,9 @@ describe('server.mjs — full HTTP, SQLite WAL migration, SSE .rev, Snooze, Deci
     writeFileSync(linkedVideoFile, videoBytes);
     writeFileSync(unlinkedSecretFile, 'TOP SECRET SHOULD NOT BE READ');
 
-    // Seed legacy v0.4.0 fixture (state.md + .owner + reports) to verify automatic migration on startup!
+    // Seed instances, owners, tasks, and pending decisions directly via core/cli.py (SQLite WAL).
     const instA = join(devLeadHome, 'frontend');
     mkdirSync(join(instA, 'reports'), { recursive: true });
-    writeFileSync(join(instA, '.owner'), 'conv-frontend-001\n', 'utf-8');
     writeFileSync(join(instA, 'reports', 'T3-1.md'), '# 详细报告\n\n- 根因已定位\n', 'utf-8');
     const summarySpecs = [
       ['T1-1.summary.md', '结论：早期简报 1\n', new Date('2026-12-24T08:00:00Z')],
@@ -220,57 +218,55 @@ describe('server.mjs — full HTTP, SQLite WAL migration, SSE .rev, Snooze, Deci
     } catch {
       if (process.platform !== 'win32') throw new Error('Failed to create symlink on POSIX');
     }
-    writeFileSync(
-      join(instA, 'state.md'),
-      [
-        '# frontend',
-        '',
-        '专属前缀：> 🐱：前端测试猫语',
-        '角色：meta',
-        '负责范围：前端工作台与总控调度',
-        '更新时间：2026-12-24 12:05',
-        '',
-        '## 环境与监听',
-        '- 工作目录：/workspace/frontend（分支 `feat/panel`）',
-        '- 当前监听：PR #1042 CI 构建状态',
-        '',
-        '## 待拍板',
-        `- **P1 · 修复大文件转存超限提示？** \`since:2026-12-24 10:00\` \`#1042\``,
-        '  - 背景：转存入口漏校验会报错。',
-        `  - 证据：[录屏 0:18](${linkedVideoFile}) | [详报](reports/T3-1.md) | [#1042](https://example.com/issues/1042)`,
-        '  - 选项：★ 修复并重发 PR | 暂不修改',
-        '- **P2 · 是否升级图标库版本？** `since:2026-12-24 12:00`',
-        '  - 选项：升级 | 暂缓',
-        '',
-        '## 进行中',
-        '- **T3-1 · 修复大文件校验提示**：`agent=fe-agent-1` | 简报 `reports/T3-1.summary.md`',
-        '- T3-2 补充图标回归单测 `agent=fe-agent-2` [flash]',
-      ].join('\n'),
-      'utf-8',
-    );
+
+    runKernelCli(devLeadHome, [
+      'instance', 'upsert', '--name=frontend', '--role=meta',
+      '--scope=前端工作台与总控调度', '--header=> 🐱：前端测试猫语',
+      '--workspace=/workspace/frontend（分支 `feat/panel`）',
+      '--monitor=PR #1042 CI 构建状态',
+    ]);
+    runKernelCli(devLeadHome, ['instance', 'claim-owner', '--name=frontend', '--session-id=conv-frontend-001', '--harness=antigravity']);
+    runKernelCli(devLeadHome, [
+      'decision', 'create', '--lead=frontend', '--decision-id=P1',
+      '--title=修复大文件转存超限提示？', '--body=转存入口漏校验会报错。',
+      '--issue-id=#1042', '--issue-url=https://example.com/issues/1042',
+      `--since-ms=${Date.parse('2026-12-24T10:00:00Z')}`,
+      `--options-json=${JSON.stringify([{ label: '修复并重发 PR', recommended: true }, { label: '暂不修改', recommended: false }])}`,
+      `--evidences-json=${JSON.stringify([
+        { type: 'video', label: '录屏 0:18', path: linkedVideoFile },
+        { type: 'report', label: '详报', path: 'reports/T3-1.md' },
+        { type: 'link', label: '#1042', url: 'https://example.com/issues/1042' },
+      ])}`,
+    ]);
+    runKernelCli(devLeadHome, [
+      'decision', 'create', '--lead=frontend', '--decision-id=P2',
+      '--title=是否升级图标库版本？',
+      `--since-ms=${Date.parse('2026-12-24T12:00:00Z')}`,
+      `--options-json=${JSON.stringify([{ label: '升级', recommended: false }, { label: '暂缓', recommended: false }])}`,
+    ]);
+    runKernelCli(devLeadHome, [
+      'task', 'create', '--lead=frontend', '--code=T3-1', '--title=修复大文件校验提示',
+      '--agent-id=fe-agent-1', '--summary-path=reports/T3-1.summary.md',
+    ]);
+    runKernelCli(devLeadHome, [
+      'task', 'create', '--lead=frontend', '--code=T3-2', '--title=补充图标回归单测',
+      '--agent-id=fe-agent-2', '--model-tier=flash',
+    ]);
 
     const instB = join(devLeadHome, 'backend');
     mkdirSync(join(instB, 'reports'), { recursive: true });
-    writeFileSync(join(instB, '.owner'), 'conv-backend-002\n', 'utf-8');
-    writeFileSync(
-      join(instB, 'state.md'),
-      [
-        '# backend',
-        '',
-        '## 环境与监听',
-        '- 工作目录：/workspace/backend',
-        '- 当前监听：（无）',
-        '',
-        '## 待拍板',
-        '- **P1 · 数据库连接池上限调整？** `since:2026-12-24 11:00`',
-        '  - 背景：高峰期偶发排队。',
-        '  - 选项：★ 调大到 50 | 维持现状',
-        '',
-        '## 进行中',
-        '- T9 · 连接池压测评估 `agent=be-agent-1` [flash]',
-      ].join('\n'),
-      'utf-8',
-    );
+    runKernelCli(devLeadHome, ['instance', 'upsert', '--name=backend', '--workspace=/workspace/backend']);
+    runKernelCli(devLeadHome, ['instance', 'claim-owner', '--name=backend', '--session-id=conv-backend-002', '--harness=antigravity']);
+    runKernelCli(devLeadHome, [
+      'decision', 'create', '--lead=backend', '--decision-id=P1',
+      '--title=数据库连接池上限调整？', '--body=高峰期偶发排队。',
+      `--since-ms=${Date.parse('2026-12-24T11:00:00Z')}`,
+      `--options-json=${JSON.stringify([{ label: '调大到 50', recommended: true }, { label: '维持现状', recommended: false }])}`,
+    ]);
+    runKernelCli(devLeadHome, [
+      'task', 'create', '--lead=backend', '--code=T9', '--title=连接池压测评估',
+      '--agent-id=be-agent-1', '--model-tier=flash',
+    ]);
 
     // Mock ANTIGRAVITY_AGENTAPI_EXE
     mockLogFile = join(tmpDir, 'mock-agentapi.jsonl');
@@ -341,8 +337,8 @@ process.exit(1);
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  test('auto-migrates legacy v0.4.0 state.md to SQLite WAL and serves all modular static CSS/JS assets', async () => {
-    assert.equal(existsSync(join(devLeadHome, 'dev-lead.db')), true, 'dev-lead.db should be auto-migrated on startup');
+  test('serves SQLite WAL database and all modular static CSS/JS assets', async () => {
+    assert.equal(existsSync(join(devLeadHome, 'dev-lead.db')), true, 'dev-lead.db should exist');
     if (process.platform !== 'win32') {
       assert.equal(statSync(join(devLeadHome, '.panel-url')).mode & 0o777, 0o600);
     }
@@ -431,7 +427,7 @@ process.exit(1);
     assert.equal((await reqJson(baseUrl, '/api/overview?scope=all', { headers: { Cookie: cookiePair } })).status, 200);
   });
 
-  test('GET /api/decisions, /api/overview, and /api/state serve SQLite snapshots with 100% v0.4.0 compatibility', async () => {
+  test('GET /api/decisions, /api/overview, and /api/state serve SQLite snapshots', async () => {
     const auth = { 'X-Sidecar-Token': token };
 
     const allDec = await reqJson(baseUrl, '/api/decisions?conversationId=conv-frontend-001&scope=all', { headers: auth });

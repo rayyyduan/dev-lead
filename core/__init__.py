@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from .gate import evaluate_pre_tool_use
-from .migration import ensure_migrated
 from .projection import is_readonly_projection_file, render_state_markdown, render_state_md
 from .router import (
     dispatch_to_lead,
@@ -87,7 +86,7 @@ __all__ = [
     "bind_session", "build_decisions_snapshot",
     "build_overview_snapshot", "bump_rev", "claim_owner", "clear_pending_ack", "complete_task",
     "create_decision", "create_task", "delete_decision", "delete_instance", "delete_task",
-    "dispatch_to_lead", "drain_inbox", "enqueue_inbox", "ensure_migrated",
+    "dispatch_to_lead", "drain_inbox", "enqueue_inbox",
     "evaluate_instance_health", "evaluate_pre_tool_use", "export_snapshot",
     "export_snapshot_to_file", "format_compact_directory",
     "format_meta_directory", "get_active_task_by_ext_ref", "get_decision", "get_instance",

@@ -4,8 +4,8 @@
 Checks:
   - Conventional Commit messages (--commit-msg / --commit-text / --commit-range)
   - Branch naming conventions (--branch; allows main, master, dev, HEAD, <type>/<topic>)
-  - Version consistency across plugin.json, package.json, and server.mjs (--versions)
-  - Release tag SemVer & 3-way version consistency (--tag vX.Y.Z)
+  - Version consistency across core/utils.py, plugin.json, package.json, and server.mjs (--versions)
+  - Release tag SemVer & 4-way version consistency (--tag vX.Y.Z)
   - SSOT sync between skills/dev-lead/SKILL.md and hooks/dev-lead-hook.py (--ssot)
   - Staged file hygiene for pre-commit (--staged / --staged-files)
   - Source file line-count hard cap (--file-size; <= 500 lines, zero legacy exemptions)
@@ -46,6 +46,7 @@ from standards_repo import (  # noqa: E402
     ALLOWED_ENV_TEMPLATES,
     FORBIDDEN_STAGED_BASENAMES,
     FORBIDDEN_STAGED_SUFFIXES,
+    KERNEL_VERSION_RE,
     MAX_STAGED_FILE_BYTES,
     SEMVER_RE,
     SERVICE_VERSION_RE,
@@ -69,6 +70,7 @@ __all__ = [
     "FORBIDDEN_STAGED_BASENAMES",
     "FORBIDDEN_STAGED_SUFFIXES",
     "HARD_SUBJECT_MAX_LEN",
+    "KERNEL_VERSION_RE",
     "LEGACY_LINE_LIMITS",
     "MAX_STAGED_FILE_BYTES",
     "PLACEHOLDER_SUBJECTS",
@@ -125,7 +127,7 @@ FILE_SIZE_EXCLUDED_PARTS: frozenset[str] = frozenset(
     }
 )
 
-# Zero historical exemptions as of v0.5.0: every scanned source file must stay <= 500 lines.
+# Zero historical exemptions: every scanned source file must stay <= 500 lines.
 LEGACY_LINE_LIMITS: dict[str, int] = {}
 
 
@@ -249,7 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--tag",
         type=str,
         default=None,
-        help="Validate a SemVer release tag (vX.Y.Z) against plugin.json, package.json, and server.mjs",
+        help="Validate a SemVer release tag (vX.Y.Z) against core/utils.py, plugin.json, package.json, and server.mjs",
     )
     parser.add_argument(
         "--staged",
@@ -265,7 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--versions",
         action="store_true",
-        help="Verify plugin.json, package.json, and server.mjs versions match",
+        help="Verify core/utils.py, plugin.json, package.json, server.mjs, and plugin minKernelVersion match",
     )
     parser.add_argument(
         "--ssot",

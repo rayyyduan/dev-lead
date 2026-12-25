@@ -23,7 +23,7 @@ export { computeSnoozeUntilMs, formatDecisionMessage };
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BIND_HOST = '127.0.0.1';
 const SERVICE_NAME = 'dev-lead-panel';
-const SERVICE_VERSION = '0.7.0';
+const SERVICE_VERSION = '0.0.1';
 const START_TIME = Date.now();
 
 export function startServer(options = {}) {
@@ -97,8 +97,7 @@ export function startServer(options = {}) {
     });
   }
 
-  void kernelClient.ensureMigratedIfLegacy().catch(() => {}).finally(() => {
-    if (shuttingDown) return;
+  if (!shuttingDown) {
     server.listen(requestedPort, BIND_HOST, () => {
       const addr = server.address();
       actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
@@ -107,7 +106,7 @@ export function startServer(options = {}) {
       try { panelUrlFile = writePanelUrlAtomic(devLeadHome, panelUrl); } catch (e) { console.error(`[${SERVICE_NAME}] .panel-url error: ${e.message}`); }
       console.log(`[${SERVICE_NAME}] listening on ${baseUrl}`);
     });
-  });
+  }
 
   if (options.registerSignals !== false) { process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); }
   return { server, shutdown, getPanelUrl: () => panelUrl, updateScheduler, kernelClient };

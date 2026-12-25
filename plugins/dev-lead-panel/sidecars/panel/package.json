@@ -1,6 +1,6 @@
 {
   "name": "dev-lead-panel-sidecar",
-  "version": "0.7.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "description": "Zero-dependency Antigravity Sidecar Web UI for dev-lead."

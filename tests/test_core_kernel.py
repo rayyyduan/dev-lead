@@ -2,10 +2,9 @@
 """Comprehensive tests for Layer 1 SQLite WAL kernel (`core/`).
 
 Covers schema/WAL/0600/`.rev`, CRUD & one-way readonly projection, pure-read
-no-disk-write guarantee, v0.4.0 lossless idempotent migration, 5-state Watchdog
-(including `after:` no-false-stall), real 8-process `intake` race, multi-process
-concurrent `enqueue_inbox`+`drain_inbox` stress test, 4 `PreToolUse` hard gates,
-and end-to-end `core/cli.py` JSON snapshot compatibility.
+no-disk-write guarantee, 5-state Watchdog (including `after:` no-false-stall),
+real 8-process `intake` race, multi-process concurrent `enqueue_inbox`+`drain_inbox`
+stress test, 4 `PreToolUse` hard gates, and end-to-end `core/cli.py` JSON snapshot compatibility.
 """
 
 from __future__ import annotations
@@ -41,7 +40,6 @@ from core import (  # noqa: E402
     dispatch_to_lead,
     drain_inbox,
     enqueue_inbox,
-    ensure_migrated,
     evaluate_instance_health,
     evaluate_pre_tool_use,
     format_compact_directory,
@@ -263,116 +261,13 @@ class TestSchemaAndProjection(unittest.TestCase):
             conn.close()
 
 
-class TestMigrationAndWatchdog(unittest.TestCase):
+class TestWatchdog(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.home = Path(self._tmp.name)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
-
-    def test_v04_lossless_migration_and_idempotency(self) -> None:
-        lead_dir = self.home / "web"
-        (lead_dir / "reports").mkdir(parents=True)
-        now_val = int(time.time() * 1000)
-        future_ms = now_val + 3_600_000
-
-        state_md = """# web
-
-专属前缀：> 🐱：小橘看着呢
-负责范围：前端面板与状态流转
-适用仓库：/repo/web
-关键词：panel, css, sse
-更新时间：2026-12-25 06:00
-
-## 环境与监听
-- 工作目录：/repo/web
-- 当前监听：PR #42 CI
-
-## 待拍板
-- **P1 · 确认发布节奏** [#42](https://github.com/org/web/issues/42) `since:2026-12-25 05:00`
-  - 背景：测试已全绿，是否今晚发布
-  - 证据：[详报](reports/T1.md)
-  - 选项：★ 今晚发布 | 明早发布
-- **P2 · 是否开启深色默认** `since:2026-12-25 05:10`
-  - 选项：深色 | 跟随系统
-
-## 进行中
-- **T1** 修复深色主题闪屏（`agent=sub-1 [flash]` | `started:2026-12-25 05:30` | `reports/T1.summary.md` | https://github.com/org/web/issues/42）
-- **T2** 补齐截图验收（`after:T1` | 排期中）
-
-## 关键决策
-- 坚持原生 ESM 零构建
-"""
-        (lead_dir / "state.md").write_text(state_md, encoding="utf-8")
-        (lead_dir / ".owner").write_text("conv-legacy-1\n", encoding="utf-8")
-        (lead_dir / ".owner.json").write_text(
-            json.dumps({"conversationId": "conv-legacy-1", "harness": "claude", "cwd": "/repo/web"}),
-            encoding="utf-8",
-        )
-        (lead_dir / "events.jsonl").write_text(
-            json.dumps({"ts": now_val - 60_000, "iso": "2026-12-25T05:59:00Z", "type": "decision_sent", "decisionId": "P1"}) + "\n"
-            + json.dumps({"ts": "2026-12-25T06:00:00Z", "type": "meta_dispatched", "sender": "boss", "title": "跨端任务"}) + "\n",
-            encoding="utf-8",
-        )
-        (lead_dir / "inbox.jsonl").write_text(
-            json.dumps({"id": "inb-1", "source": "panel", "message": "[拍板 P1] 今晚发布", "decisionId": "P1", "ts": now_val}) + "\n"
-            + json.dumps({"id": "inb-old", "source": "panel", "message": "already read", "consumed": True}) + "\n",
-            encoding="utf-8",
-        )
-        (self.home / ".snooze.json").write_text(
-            json.dumps({"web::P2": {"untilMs": future_ms, "duration": "1h", "leadName": "web", "decisionId": "P2"}}),
-            encoding="utf-8",
-        )
-        (self.home / ".pending-ack.json").write_text(
-            json.dumps({"web::P1": {"sentAtMs": now_val - 5000, "expiresAtMs": future_ms, "delivery": "inbox_queued", "selectedOption": "今晚发布"}}),
-            encoding="utf-8",
-        )
-        sess_dir = self.home / ".sessions" / "claude" / "conv-legacy-1"
-        sess_dir.mkdir(parents=True)
-        (sess_dir / ".dev-lead").write_text("web\n", encoding="utf-8")
-        (sess_dir / ".dev-lead-hook.json").write_text(json.dumps({"renamed_lead": "web"}), encoding="utf-8")
-
-        res1 = ensure_migrated(self.home)
-        self.assertTrue(res1["ok"] and res1["migrated"] and not res1["already_migrated"])
-        self.assertEqual(res1["instances"], 1)
-        self.assertEqual(res1["tasks"], 2)
-        self.assertEqual(res1["decisions"], 2)
-        self.assertEqual(res1["snoozes"], 1)
-        self.assertEqual(res1["pending_acks"], 1)
-        self.assertEqual(res1["events"], 2)
-        self.assertEqual(res1["inbox"], 1)
-        self.assertEqual(res1["sessions"], 1)
-
-        # Original files MUST remain intact (lossless non-destructive migration).
-        self.assertEqual((lead_dir / "state.md").read_text(encoding="utf-8"), state_md)
-        self.assertTrue((lead_dir / ".owner.json").is_file())
-        self.assertTrue((self.home / ".snooze.json").is_file())
-        self.assertTrue((self.home / ".pending-ack.json").is_file())
-
-        # Second call MUST be idempotent no-op.
-        res2 = ensure_migrated(self.home)
-        self.assertTrue(res2["ok"] and res2["already_migrated"] and not res2["migrated"])
-
-        conn = open_db(self.home)
-        try:
-            self.assertEqual(get_meta(conn, "migrated_v04"), "1")
-            inst = get_instance(conn, "web")
-            self.assertEqual(inst["owner_harness"], "claude")
-            self.assertEqual(inst["owner_session"], "conv-legacy-1")
-            self.assertEqual(inst["keywords"], ["panel", "css", "sse"])
-            self.assertEqual(len(list_tasks(conn, "web", status="active")), 2)
-            self.assertEqual(len(list_decisions(conn, "web", status="pending")), 2)
-            self.assertEqual(len(list_inbox(conn, "web", unread_only=True)), 1)
-            # Both numeric and ISO string events migrated with valid integer ms timestamps (never 1970!).
-            evs = list_events(conn, "web", limit=10)
-            self.assertEqual(len(evs), 2)
-            for ev in evs:
-                self.assertIsInstance(ev["ts"], int)
-                self.assertGreater(ev["ts"], 1_700_000_000_000)
-            self.assertEqual(get_session_binding(conn, "conv-legacy-1", harness="claude")["renamed_for"], "web")
-        finally:
-            conn.close()
 
     def test_watchdog_5_states_and_after_never_false_stalls(self) -> None:
         conn = open_db(self.home)
@@ -803,7 +698,6 @@ class TestCliEndToEnd(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_cli_full_rpc_workflow_and_snapshot_contracts(self) -> None:
-        self.assertTrue(self._run_cli("migrate")["ok"])
         self.assertTrue(
             self._run_cli(
                 "instance", "upsert", "--name", "web", "--scope", "前端工作台",

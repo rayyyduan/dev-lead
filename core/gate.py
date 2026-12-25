@@ -20,7 +20,7 @@ from typing import Any
 
 from .projection import is_readonly_projection_file
 from .schema import open_db
-from .store import get_instance, get_meta, get_owner, get_session_binding, list_tasks
+from .store import get_instance, get_owner, get_session_binding, list_tasks
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
@@ -60,7 +60,7 @@ _SHELL_WRITE_RE = re.compile(
     r"|set-content|add-content|out-file|remove-item|move-item|copy-item|clear-content)\b)",
     re.IGNORECASE,
 )
-_CORE_CLI_CONTROL_RE = re.compile(r"core[/\\]cli\.py\b.*\b(?:handoff|intake|gate|migrate)\b", re.IGNORECASE)
+_CORE_CLI_CONTROL_RE = re.compile(r"core[/\\]cli\.py\b.*\b(?:handoff|intake|gate)\b", re.IGNORECASE)
 _TOKEN_PATH_RE = re.compile(r"""(?:["']([^"'\n]+)["']|([^\s"'`|&;<>()]+))""")
 
 
@@ -196,8 +196,6 @@ def _is_db_managed_state(conn: sqlite3.Connection | None, target: Path, lead_nam
         return True
     if conn is None:
         return False
-    if get_meta(conn, "migrated_v04") == "1":
-        return True
     return get_instance(conn, lead_name) is not None
 
 

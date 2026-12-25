@@ -655,7 +655,7 @@ class TestCloudSyncManifests(unittest.TestCase):
             self.assertEqual(manifest.manifest_version, 1)
             self.assertEqual(manifest.id, expected_id)
             self.assertEqual(manifest.plugin_api_version, ">=1.0 <2.0")
-            self.assertEqual(manifest.min_kernel_version, "0.6.0")
+            self.assertEqual(manifest.min_kernel_version, "0.0.1")
             self.assertEqual(manifest.required_capabilities, ("sync.v1",))
             self.assertEqual(manifest.optional_capabilities, ("ui_state.v1", "panel.slot.v1"))
             self.assertEqual(manifest.runtime_mode, "subprocess_stdio")

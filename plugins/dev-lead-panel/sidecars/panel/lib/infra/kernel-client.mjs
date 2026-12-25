@@ -7,7 +7,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDevLeadHome, isValidInstanceName, normalizeHarness } from './runtime-utils.mjs';
@@ -49,27 +49,6 @@ export function resolveCoreCliPath({ coreCliPath = '', devLeadHome = '', env = p
     if (existsSync(cand)) return safeRealpath(cand);
   }
   return candidates[0];
-}
-
-export function hasLegacyStateFiles(devLeadHome) {
-  if (!devLeadHome || !existsSync(devLeadHome) || existsSync(join(devLeadHome, 'dev-lead.db'))) return false;
-  if (
-    existsSync(join(devLeadHome, '.snooze.json')) ||
-    existsSync(join(devLeadHome, '.pending-ack.json')) ||
-    existsSync(join(devLeadHome, '.sessions'))
-  ) {
-    return true;
-  }
-  try {
-    for (const entry of readdirSync(devLeadHome, { withFileTypes: true })) {
-      if (entry.isDirectory() && !entry.name.startsWith('.') && isValidInstanceName(entry.name)) {
-        if (existsSync(join(devLeadHome, entry.name, 'state.md'))) return true;
-      }
-    }
-  } catch {
-    return false;
-  }
-  return false;
 }
 
 function inferStatusCode(message, timedOut) {
@@ -122,7 +101,6 @@ export function createKernelClient({
   const devLeadHome = getDevLeadHome(rawHome);
   const defaultPyBin = process.platform === 'win32' ? 'python' : 'python3';
   const pyBin = (pythonBin || env?.DEV_LEAD_PYTHON || defaultPyBin).trim() || defaultPyBin;
-  let migrationPromise = null;
 
   function execKernel(subArgs, { timeout = timeoutMs } = {}) {
     return new Promise((resolve, reject) => {
@@ -170,16 +148,6 @@ export function createKernelClient({
         },
       );
     });
-  }
-
-  const migrate = ({ force = false } = {}) => execKernel(force ? ['migrate', '--force'] : ['migrate']);
-
-  function ensureMigratedIfLegacy() {
-    if (!hasLegacyStateFiles(devLeadHome)) return Promise.resolve({ ok: true, migrated: false, already_migrated: true });
-    if (!migrationPromise) {
-      migrationPromise = migrate({ force: false }).finally(() => { migrationPromise = null; });
-    }
-    return migrationPromise;
   }
 
   function getDecisionsSnapshot({ conversationId, scope, lead, includeSnoozed, includeInFlight, panelUrl, nowMs } = {}) {
@@ -288,8 +256,6 @@ export function createKernelClient({
   return {
     devLeadHome,
     execKernel,
-    migrate,
-    ensureMigratedIfLegacy,
     getDecisionsSnapshot,
     getOverviewSnapshot,
     getOwner,

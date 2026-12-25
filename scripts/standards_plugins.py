@@ -20,6 +20,7 @@ PLUGIN_MANIFEST_SCAN_GLOBS: tuple[str, ...] = (
 
 _EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules", ".staging", ".backup"})
 _SYNC_BACKEND_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 
 def _load_manifest_parser():
@@ -133,4 +134,42 @@ def check_plugin_manifests(repo_root: Path) -> CheckResult:
     return result
 
 
-__all__ = ["PLUGIN_MANIFEST_SCAN_GLOBS", "check_plugin_manifests"]
+def _parse_semver_core(raw: str) -> tuple[int, int, int] | None:
+    match = _SEMVER_CORE_RE.match(str(raw or "").strip())
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def check_plugin_min_kernel_versions(repo_root: Path, kernel_version: str) -> tuple[int, list[str]]:
+    """Verify every builtin/example plugin manifest declares minKernelVersion <= kernel_version."""
+    cur_tuple = _parse_semver_core(kernel_version)
+    if cur_tuple is None:
+        return 0, []
+    checked = 0
+    errors: list[str] = []
+    for rel_posix, abs_path in _iter_plugin_manifests(repo_root):
+        if not rel_posix.startswith(("plugins/builtin/", "plugins/examples/")):
+            continue
+        try:
+            raw = json.loads(abs_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        compat = raw.get("compatibility")
+        if not isinstance(compat, dict):
+            continue
+        min_k = str(compat.get("minKernelVersion") or "").strip()
+        if not min_k:
+            continue
+        checked += 1
+        min_tuple = _parse_semver_core(min_k)
+        if min_tuple is None:
+            errors.append(f"{rel_posix}: invalid compatibility.minKernelVersion {min_k!r}")
+        elif min_tuple > cur_tuple:
+            errors.append(
+                f"{rel_posix}: compatibility.minKernelVersion ({min_k}) exceeds KERNEL_VERSION ({kernel_version})"
+            )
+    return checked, errors
+
+
+__all__ = ["PLUGIN_MANIFEST_SCAN_GLOBS", "check_plugin_manifests", "check_plugin_min_kernel_versions"]

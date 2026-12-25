@@ -178,7 +178,7 @@ def _write_custom_sync_plugin(
         "dataSchemaVersion": 1,
         "compatibility": {
             "pluginApiVersion": ">=1.0 <2.0",
-            "minKernelVersion": "0.6.0",
+            "minKernelVersion": "0.0.1",
             "requiredCapabilities": ["sync.v1"],
             "optionalCapabilities": ["ui_state.v1", "panel.slot.v1"],
         },

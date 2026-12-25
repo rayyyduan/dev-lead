@@ -20,6 +20,9 @@ import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+import core  # noqa: E402
 SERVER_PATH = REPO_ROOT / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "server.mjs"
 HOOK_SRC = REPO_ROOT / "hooks" / "dev-lead-hook.py"
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -59,24 +62,25 @@ class SidecarServerTest(unittest.TestCase):
         self.dev_lead_home = self.root / "dev-lead-home"
         self.token = "poc-test-secret-token-12345"
 
-        # Seed a mock dev-lead instance with state.md, .owner, summary, and media payload.
+        # Seed a mock dev-lead instance directly in SQLite WAL plus summary and media payload.
         inst = self.dev_lead_home / "daily-bugs"
         (inst / "reports").mkdir(parents=True, exist_ok=True)
-        (inst / ".owner").write_text("conv-demo-0001\n", encoding="utf-8")
-        (inst / "state.md").write_text(
-            "# daily-bugs\n\n"
-            "专属前缀：> 🐱：测试猫语\n"
-            "更新时间：2026-12-24 12:00\n\n"
-            "## 环境与监听\n"
-            "- 工作目录：/tmp/demo\n\n"
-            "## 待拍板\n"
-            "- P1：方案 A vs 方案 B（推荐 A）\n\n"
-            "## 进行中\n"
-            "- T1：修复边界空指针\n\n"
-            "## 关键决策\n"
-            "- 采用最小改动方案\n",
-            encoding="utf-8",
-        )
+        conn = core.open_db(self.dev_lead_home)
+        try:
+            core.upsert_instance(
+                conn, self.dev_lead_home, "daily-bugs",
+                header="> 🐱：测试猫语",
+                workspace="/tmp/demo",
+                key_decisions=["采用最小改动方案"],
+            )
+            core.claim_owner(conn, self.dev_lead_home, "daily-bugs", "conv-demo-0001", harness="antigravity", cwd="/tmp/demo")
+            core.create_decision(
+                conn, self.dev_lead_home, "daily-bugs", "方案 A vs 方案 B（推荐 A）",
+                decision_id="P1",
+            )
+            core.create_task(conn, self.dev_lead_home, "daily-bugs", "修复边界空指针", code="T1")
+        finally:
+            conn.close()
         (inst / "reports" / "T1-1.summary.md").write_text("结论：已验证通过\n", encoding="utf-8")
         self.media_bytes = bytes(range(256)) * 16  # 4096 bytes
         self.media_file = inst / "reports" / "demo-clip.mp4"
@@ -230,10 +234,10 @@ class SidecarServerTest(unittest.TestCase):
         self.assertEqual(calls[1]["args"], ["agentapi", "send-message", "--as-user", "conv-demo-0001", "选方案 A"])
         self.assertEqual(calls[1]["project_id"], "proj-mock-777")
 
-        # 7. GET /api/media with Range header returns 206 Partial Content
-        rel_media = "daily-bugs/reports/demo-clip.mp4"
+        # 7. GET /api/file with Range header returns 206 Partial Content
+        rel_media = "reports/demo-clip.mp4"
         status_206, hdrs_206, chunk = _http_request(
-            f"{base_url}/api/media?path={rel_media}&token={self.token}",
+            f"{base_url}/api/file?lead=daily-bugs&path={rel_media}&token={self.token}",
             headers={"Range": "bytes=100-199"},
         )
         self.assertEqual(status_206, 206)
@@ -245,19 +249,24 @@ class SidecarServerTest(unittest.TestCase):
 
         # 8. Out-of-bounds Range returns 416
         status_416, hdrs_416, _ = _http_request(
-            f"{base_url}/api/media?path={rel_media}",
+            f"{base_url}/api/file?lead=daily-bugs&path={rel_media}",
             headers={"X-Sidecar-Token": self.token, "Range": "bytes=99999-100000"},
         )
         self.assertEqual(status_416, 416)
         self.assertEqual(hdrs_416.get("content-range"), f"bytes */{len(self.media_bytes)}")
 
-        # 9. Path traversal, dotfiles (.panel-url/.owner), and non-media files (state.md) are blocked on /api/media
-        for blocked in ("../../etc/passwd", ".panel-url", "daily-bugs/.owner", "daily-bugs/state.md"):
+        # 9. Path traversal, dotfiles, and non-whitelisted files (state.md) are blocked on /api/file (403); legacy /api/media is gone (404)
+        for blocked in ("../../etc/passwd", "../.panel-url", "state.md"):
             status_blk, _, _ = _http_request(
-                f"{base_url}/api/media?path={blocked}",
+                f"{base_url}/api/file?lead=daily-bugs&path={blocked}",
                 headers={"X-Sidecar-Token": self.token},
             )
-            self.assertEqual(status_blk, 404, f"/api/media must block {blocked}")
+            self.assertEqual(status_blk, 403, f"/api/file must block {blocked}")
+        status_legacy, _, _ = _http_request(
+            f"{base_url}/api/media?path=daily-bugs/{rel_media}",
+            headers={"X-Sidecar-Token": self.token},
+        )
+        self.assertEqual(status_legacy, 404, "legacy /api/media endpoint should be removed")
 
         # 10. Graceful shutdown cleans up .panel-url (POSIX SIGTERM; Windows TerminateProcess cannot be caught)
         self.proc.terminate()

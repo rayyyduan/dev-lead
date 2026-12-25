@@ -109,7 +109,7 @@ def _base_manifest(
         "dataSchemaVersion": 1,
         "compatibility": {
             "pluginApiVersion": ">=1.0 <2.0",
-            "minKernelVersion": "0.5.0",
+            "minKernelVersion": "0.0.1",
             "requiredCapabilities": ["gate.v1"],
             "optionalCapabilities": [],
         },
@@ -656,7 +656,7 @@ class TestRealPluginsEndToEnd(unittest.TestCase):
         self.assertEqual(json.loads(x_lead.stdout)["result"]["activeTaskCount"], 1)
 
         # Reserved core commands are hard-locked against plugin override
-        for reserved in ("gate", "task", "plugin", "migrate", "intake", "x"):
+        for reserved in ("gate", "task", "plugin", "sync", "intake", "x"):
             with self.assertRaises(ValueError) as r_ctx:
                 run_cli_extension_command(self.home, reserved, [])
             self.assertIn("内核保留命令", str(r_ctx.exception))

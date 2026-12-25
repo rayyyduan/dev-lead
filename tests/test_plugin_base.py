@@ -96,7 +96,7 @@ def _make_manifest(
     version: str = "1.0.0",
     manifest_version: int = 1,
     api_version: str = ">=1.0 <2.0",
-    min_kernel: str | None = "0.5.0",
+    min_kernel: str | None = "0.0.1",
     data_schema_version: int = 1,
     req_caps: list[str] | None = None,
     opt_caps: list[str] | None = None,
@@ -808,7 +808,7 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
         future_pkg = _write_plugin_dir(
             self.root / "future_pkg",
             _make_manifest("local.future-pkg", version="2.0.0", min_kernel="0.9.0"),
-            versions_json={"2.0.0": "0.9.0", "1.1.0": "0.5.0"},
+            versions_json={"2.0.0": "0.9.0", "1.1.0": "0.0.1"},
         )
         with self.assertRaises(ValueError) as inc_ctx:
             install_plugin(self.home, future_pkg, approve_permissions=True, builtin_dir=self.builtin_dir)

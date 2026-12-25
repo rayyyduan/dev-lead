@@ -48,15 +48,7 @@ def load_recovery_rules(skill_path: Path | None = None) -> list[str]:
 
 
 def _has_existing_state(home: Path) -> bool:
-    if (home / core.DB_FILENAME).is_file():
-        return True
-    try:
-        return home.is_dir() and any(
-            e.is_dir() and not e.name.startswith(".") and (e / "state.md").is_file()
-            for e in home.iterdir()
-        )
-    except OSError:
-        return False
+    return (home / core.DB_FILENAME).is_file()
 
 
 def _is_new_command(user_input: str, scan: dict[str, Any], hs: dict[str, Any]) -> bool:
@@ -152,7 +144,6 @@ def _run_compact(
 def _handle_pre_tool(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> dict[str, Any]:
     if not ev.session_id or not _has_existing_state(home):
         return {}
-    core.ensure_migrated(home)
     if ev.artifact_dir:
         conn = core.open_db(home)
         try:
@@ -180,7 +171,6 @@ def _handle_pre_tool(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
 def _handle_post_compact(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> dict[str, Any]:
     if not ev.session_id or not _has_existing_state(home):
         return {}
-    core.ensure_migrated(home)
     conn = core.open_db(home)
     try:
         if not (binding := _resolve_binding(conn, home, ev)):
@@ -206,7 +196,6 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         return empty_out
     if not _has_existing_state(home) and not parse_dev_lead_command_with_role(ev.user_input)[0]:
         return empty_out
-    core.ensure_migrated(home)
     conn = core.open_db(home)
     try:
         names = {i["name"] for i in core.list_instances(conn)}

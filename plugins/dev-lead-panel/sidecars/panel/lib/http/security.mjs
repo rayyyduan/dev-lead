@@ -10,7 +10,7 @@ import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getAppDataDirs, isValidConvId, isValidInstanceName } from '../infra/runtime-utils.mjs';
+import { isValidInstanceName } from '../infra/runtime-utils.mjs';
 
 export const AUTH_COOKIE_NAME = 'dev_lead_sidecar_token';
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -34,8 +34,6 @@ export const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
 };
-
-const LEGACY_MEDIA_EXTS = new Set(['.mp4', '.mov', '.webm', '.m4v', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
 
 export function safeTokenEqual(expected, provided) {
   if (typeof expected !== 'string' || typeof provided !== 'string') return false;
@@ -266,58 +264,6 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
     return { status: 404, error: 'Not a regular file' };
   }
   return { status: 200, path: realTarget, size: st.size };
-}
-
-/**
- * Hardened legacy `/api/media` resolver: restricts access strictly to media
- * extensions (video/image) and blocks dotfiles/hidden metadata files.
- */
-export function resolveAllowedMediaFile(devLeadHome, rawPath, conversationId) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) return null;
-
-  const allowedRoots = [];
-  if (existsSync(devLeadHome)) {
-    try {
-      allowedRoots.push(canonicalRealpath(devLeadHome));
-    } catch {
-      // Ignore missing home.
-    }
-  }
-  if (isValidConvId(conversationId)) {
-    for (const appDir of getAppDataDirs()) {
-      const convDir = resolvePath(appDir, 'brain', ...conversationId.split('/'));
-      if (existsSync(convDir)) {
-        try {
-          allowedRoots.push(canonicalRealpath(convDir));
-        } catch {
-          // Ignore unreadable dir.
-        }
-      }
-    }
-  }
-  if (allowedRoots.length === 0) return null;
-
-  const candidate = isAbsolute(rawPath) ? resolvePath(rawPath) : resolvePath(devLeadHome, rawPath);
-  if (!existsSync(candidate)) return null;
-
-  let real;
-  let st;
-  try {
-    real = canonicalRealpath(candidate);
-    st = statSync(real);
-  } catch {
-    return null;
-  }
-  if (!st.isFile()) return null;
-
-  const ext = extname(real).toLowerCase();
-  if (!LEGACY_MEDIA_EXTS.has(ext)) return null;
-
-  const matchedRoot = allowedRoots.find((root) => isWithinDirectory(real, root));
-  if (!matchedRoot) return null;
-  if (hasHiddenRelativeSegment(real, matchedRoot)) return null;
-
-  return { path: real, size: st.size };
 }
 
 export function parseByteRange(rangeHeader, totalSize) {
