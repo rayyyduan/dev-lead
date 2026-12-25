@@ -8,7 +8,15 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,34 +33,35 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check repo standards (versions, SSOT, file size, branch & PR commits)
+      - name: Check repo standards (versions, SSOT, file size, plugin manifests, branch & PR commits)
+        shell: bash
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 scripts/check-standards.py --versions --ssot --file-size
+          python scripts/check-standards.py --versions --ssot --file-size --plugin-manifests
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
-            python3 scripts/check-standards.py \
+            python scripts/check-standards.py \
               --branch "${GITHUB_HEAD_REF}" \
               --commit-range "${PR_BASE_SHA}..${PR_HEAD_SHA}"
           fi
 
-      - name: Check shell scripts & JSON manifests
+      - name: Check shell scripts (POSIX) & JSON manifests
+        shell: bash
         run: |
-          bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
-          python3 -m json.tool plugins/dev-lead-panel/plugin.json >/dev/null
-          python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
-          python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
+          if [ "${RUNNER_OS:-}" != "Windows" ]; then
+            bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
+          fi
+          python -m json.tool plugins/dev-lead-panel/plugin.json >/dev/null
+          python -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
+          python -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
 
       - name: Build product site & docs (smoke check)
         run: |
-          python3 scripts/build-site.py --out-dir /tmp/dev-lead-site-smoke
-          test -s /tmp/dev-lead-site-smoke/index.html
-          test -s /tmp/dev-lead-site-smoke/docs.html
-          test -f /tmp/dev-lead-site-smoke/.nojekyll
+          python -c "import os, pathlib, subprocess, sys; out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dev-lead-site-smoke'; subprocess.run([sys.executable, 'scripts/build-site.py', '--out-dir', str(out)], check=True); assert (out / 'index.html').stat().st_size > 0 and (out / 'docs.html').stat().st_size > 0 and (out / '.nojekyll').is_file()"
 
-      - name: Run Python test suite (Hook + Sidecar compat + Sandbox Installer + Standards)
-        run: python3 -m unittest discover -s tests -v
+      - name: Run Python test suite (Core + Hook + 4-Client Matrix + Plugins + Cloud Sync + Sidecar + Standards)
+        run: python -m unittest discover -s tests -v
 
-      - name: Run Node test suite (Backend layers + Frontend pure modules)
+      - name: Run Node test suite (Panel Server + Transport + Updater + Frontend)
         run: node --test tests/*.mjs

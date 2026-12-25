@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import stat
 import subprocess
@@ -45,8 +46,9 @@ class SiteBuilderUnitTests(unittest.TestCase):
         cls.mod = _load_builder_module()
 
     def test_script_is_executable_and_within_line_limit(self) -> None:
-        mode = BUILDER_PATH.stat().st_mode
-        self.assertTrue(bool(mode & stat.S_IXUSR), "scripts/build-site.py must have +x")
+        if os.name != "nt":
+            mode = BUILDER_PATH.stat().st_mode
+            self.assertTrue(bool(mode & stat.S_IXUSR), "scripts/build-site.py must have +x")
         line_count = len(BUILDER_PATH.read_text(encoding="utf-8").splitlines())
         self.assertLessEqual(line_count, 450, f"scripts/build-site.py is {line_count} lines (limit <= 450)")
 
@@ -437,9 +439,17 @@ plain fenced code
             self.assertIn(expected, pages_wf)
 
         ci_wf = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
-        self.assertIn("python3 scripts/build-site.py --out-dir /tmp/dev-lead-site-smoke", ci_wf)
-        self.assertIn("/tmp/dev-lead-site-smoke/index.html", ci_wf)
-        self.assertIn("/tmp/dev-lead-site-smoke/docs.html", ci_wf)
+        for expected_ci in (
+            "ubuntu-latest",
+            "macos-latest",
+            "windows-latest",
+            "--plugin-manifests",
+            "scripts/build-site.py",
+            "index.html",
+            "docs.html",
+            ".nojekyll",
+        ):
+            self.assertIn(expected_ci, ci_wf)
 
         self.assertIn("site/dist/", (REPO_ROOT / ".gitignore").read_text(encoding="utf-8"))
 
