@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **主对话直做与子代理委派分流规则升级（`skills/dev-lead/SKILL.md`、`hooks/dev-lead-hook.py`、`README.md`、`docs/manual/`）**：
+  - 将原「查证据和工程操作全部委托子代理（无论命令多短）」调整为按上下文噪音与耗时分流：已有结论、状态查询（分支/`HEAD`/工作区/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）由主对话直接完成。
+  - 高噪音读取（跨文件检索、全仓摸底、翻大段日志、看视频、根因深挖）、耗时刷屏操作（构建、全量测试、打包、模拟器操控与录屏）、正式写码与多任务并行，以及独立代码审查与验收复核继续委托子代理，仍遵守双文件交付协议（详报 `reports/<id>.md` + ≤ 8 行简报 `reports/<id>.summary.md`，仅回传简报）。
+
 ### Added
 
 - **四维正交规则分层与实例专属角色规则（Schema v3，`core/layers.py`、`hooks/layer_sync.py`）**：

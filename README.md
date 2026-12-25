@@ -2,7 +2,7 @@
 
 Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and custom harness plugins) backed by a zero-dependency Python SQLite WAL microkernel, three-layer plugin architecture, multi-machine cloud state sync (`sync.v1`: GitHub / S3 / WebDAV + offline export/import), `PreToolUse` runtime hard gates, anti-loss Watchdog, and ultra-thin Controlled SDUI Decision Workbench panel.
 
-研发大管家（`v0.0.1`）：让你同时管多个并行任务时，主对话只负责接需求、拍板对齐、派发子代理和说人话汇报，所有重活全部外包执行。底层采用 **SQLite WAL 微内核 + 插件化架构**（Schema v3）：核心 7 表守住活状态、防撞单与硬闸门，支持 **四维规则分层**（全局 `preferences.md` / 本机 `local.md` / 仓库 `.dev-lead.md` 与 `.dev-lead.local.md` / 实例 `rules_md`），所有客户端适配、业务安全规则、多机云端状态同步、外部工单同步、异步通知与巡检能力均以独立插件形态运行，用户私有扩展放进 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰，跨压缩、换窗口、跨客户端与多台开发机无缝接管。
+研发大管家（`v0.0.1`）：让你同时管多个并行任务时，主对话专注需求对齐、拍板、轻量速查直办与说人话汇报，高噪音排查、耗时构建测试与正式写码外包给子代理隔离执行。底层采用 **SQLite WAL 微内核 + 插件化架构**（Schema v3）：核心 7 表守住活状态、防撞单与硬闸门，支持 **四维规则分层**（全局 `preferences.md` / 本机 `local.md` / 仓库 `.dev-lead.md` 与 `.dev-lead.local.md` / 实例 `rules_md`），所有客户端适配、业务安全规则、多机云端状态同步、外部工单同步、异步通知与巡检能力均以独立插件形态运行，用户私有扩展放进 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰，跨压缩、换窗口、跨客户端与多台开发机无缝接管。
 
 > **在线官网（GitHub Pages）**：[https://rayyyduan.github.io/dev-lead/](https://rayyyduan.github.io/dev-lead/) · **完整产品需求与功能说明书**：[docs/manual/README.md](./docs/manual/README.md) · **本地构建预览**：`python3 scripts/build-site.py --out-dir site/dist`（零外部依赖生成 `index.html` 官网首页 + `docs.html` 6 章说明书阅读器）
 
