@@ -39,7 +39,8 @@ const REPO_ROOT = resolve(__dirname, '..');
 const SERVER_PATH = join(REPO_ROOT, 'plugins', 'dev-lead-panel', 'sidecars', 'panel', 'server.mjs');
 const CORE_CLI = join(REPO_ROOT, 'core', 'cli.py');
 const PY_BIN = process.env.DEV_LEAD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+process.env.DEV_LEAD_DISABLE_ASYNC_PUMP = '1';
+const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', DEV_LEAD_DISABLE_ASYNC_PUMP: '1' };
 
 function makeNodeExecutable(dir, baseName, code) {
   const scriptPath = join(dir, `${baseName}.mjs`);

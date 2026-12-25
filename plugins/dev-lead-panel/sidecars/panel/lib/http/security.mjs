@@ -140,6 +140,7 @@ export function sendJson(res, status, obj, extraHeaders = {}) {
 }
 
 const normPathKey = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+const canonicalRealpath = (p) => (typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p));
 
 function isWithinDirectory(targetReal, dirReal) {
   const dirKey = normPathKey(dirReal);
@@ -167,7 +168,7 @@ async function loadEvidencePathSets(getEvidencePaths, leadName) {
       resolvedSet.add(normPathKey(absEv));
       try {
         if (existsSync(absEv)) {
-          realSet.add(normPathKey(realpathSync(absEv)));
+          realSet.add(normPathKey(canonicalRealpath(absEv)));
         }
       } catch {
         // Ignore broken symlink or unreadable evidence path.
@@ -218,7 +219,7 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
   let reportsReal = null;
   if (existsSync(reportsDir)) {
     try {
-      reportsReal = realpathSync(reportsDir);
+      reportsReal = canonicalRealpath(reportsDir);
     } catch {
       reportsReal = null;
     }
@@ -241,7 +242,7 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
   let realTarget;
   let st;
   try {
-    realTarget = realpathSync(candidate);
+    realTarget = canonicalRealpath(candidate);
     st = statSync(realTarget);
   } catch {
     return { status: 403, error: 'Access denied' };
@@ -277,7 +278,7 @@ export function resolveAllowedMediaFile(devLeadHome, rawPath, conversationId) {
   const allowedRoots = [];
   if (existsSync(devLeadHome)) {
     try {
-      allowedRoots.push(realpathSync(devLeadHome));
+      allowedRoots.push(canonicalRealpath(devLeadHome));
     } catch {
       // Ignore missing home.
     }
@@ -287,7 +288,7 @@ export function resolveAllowedMediaFile(devLeadHome, rawPath, conversationId) {
       const convDir = resolvePath(appDir, 'brain', ...conversationId.split('/'));
       if (existsSync(convDir)) {
         try {
-          allowedRoots.push(realpathSync(convDir));
+          allowedRoots.push(canonicalRealpath(convDir));
         } catch {
           // Ignore unreadable dir.
         }
@@ -302,7 +303,7 @@ export function resolveAllowedMediaFile(devLeadHome, rawPath, conversationId) {
   let real;
   let st;
   try {
-    real = realpathSync(candidate);
+    real = canonicalRealpath(candidate);
     st = statSync(real);
   } catch {
     return null;

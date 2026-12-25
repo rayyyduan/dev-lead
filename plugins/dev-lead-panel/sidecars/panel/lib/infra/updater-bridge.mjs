@@ -35,7 +35,7 @@ function readJsonObj(filePath) {
 }
 
 function safeRealpath(p) {
-  try { return realpathSync(p); } catch { return resolvePath(p); }
+  try { return typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p); } catch { return resolvePath(p); }
 }
 
 export function isSupervisedMode(env = process.env) {

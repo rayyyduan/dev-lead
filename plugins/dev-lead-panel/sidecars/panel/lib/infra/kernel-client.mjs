@@ -17,7 +17,11 @@ const DEFAULT_KERNEL_TIMEOUT_MS = 10_000;
 const MAX_KERNEL_BUFFER_BYTES = 8 * 1024 * 1024;
 
 function safeRealpath(targetPath) {
-  try { return realpathSync(targetPath); } catch { return resolvePath(targetPath); }
+  try {
+    return typeof realpathSync.native === 'function' ? realpathSync.native(targetPath) : realpathSync(targetPath);
+  } catch {
+    return resolvePath(targetPath);
+  }
 }
 
 function readMetaRepoDir(devLeadHome) {

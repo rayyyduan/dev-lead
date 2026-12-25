@@ -114,4 +114,6 @@ export function startServer(options = {}) {
 }
 
 const argv1 = process.argv[1] ? resolvePath(process.argv[1]) : '';
-if (argv1 && existsSync(argv1) && realpathSync(argv1) === realpathSync(fileURLToPath(import.meta.url))) startServer();
+const realpath = typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
+const normEntry = (p) => (process.platform === 'win32' ? realpath(p).toLowerCase() : realpath(p));
+if (argv1 && existsSync(argv1) && normEntry(argv1) === normEntry(fileURLToPath(import.meta.url))) startServer();
