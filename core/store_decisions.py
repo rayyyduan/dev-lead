@@ -9,6 +9,7 @@ from typing import Any
 
 from .projection import render_state_md
 from .schema import bump_rev, tx
+from .store_comms import record_sync_tombstone
 from .utils import (
     PENDING_ACK_TTL_MS,
     compute_snooze_until_ms,
@@ -201,7 +202,9 @@ def delete_decision(
         row = find_decision_row(conn, decision_ref, lead_name=lead_name)
         if row is None:
             return False
+        del_ts = max(now_ms(), int(row["updated_at_ms"] or 0))
         conn.execute("DELETE FROM decisions WHERE id = ?", (row["id"],))
+        record_sync_tombstone(conn, "decision", f"{row['lead_name']}::{row['decision_id']}", deleted_at_ms=del_ts)
         bump_rev(conn, home)
         if project:
             render_state_md(conn, home, row["lead_name"])

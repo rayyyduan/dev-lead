@@ -6,6 +6,7 @@ Zero external dependencies — Python 3.12 standard library only.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ PLUGIN_MANIFEST_SCAN_GLOBS: tuple[str, ...] = (
 )
 
 _EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules", ".staging", ".backup"})
+_SYNC_BACKEND_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 
 def _load_manifest_parser():
@@ -28,6 +30,38 @@ def _load_manifest_parser():
     from core.plugins.manifest import ManifestError, parse_manifest
 
     return ManifestError, parse_manifest
+
+
+def _validate_sync_backends(rel_posix: str, contributes: dict, errors: list[str]) -> None:
+    if "syncBackends" not in contributes:
+        return
+    raw_backends = contributes.get("syncBackends")
+    if not isinstance(raw_backends, list) or not raw_backends:
+        errors.append(f"{rel_posix}: contributes.syncBackends 必须是非空数组")
+        return
+    seen_backend_ids: set[str] = set()
+    for idx, item in enumerate(raw_backends):
+        prefix = f"{rel_posix}: contributes.syncBackends[{idx}]"
+        if not isinstance(item, dict):
+            errors.append(f"{prefix} 必须是 JSON 对象")
+            continue
+        bid = item.get("id")
+        if not isinstance(bid, str) or not _SYNC_BACKEND_ID_RE.match(bid.strip()):
+            errors.append(f"{prefix}.id ({bid!r}) 无效，必须为小写字母开头的标识符（如 github / s3 / webdav）")
+        else:
+            clean_id = bid.strip()
+            if clean_id in seen_backend_ids:
+                errors.append(f"{prefix}.id ({clean_id!r}) 在同一清单内重复声明")
+            seen_backend_ids.add(clean_id)
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            errors.append(f"{prefix}.label 必须为非空字符串")
+        for env_field in ("requiredEnvVars", "optionalEnvVars"):
+            raw_envs = item.get(env_field)
+            if raw_envs is not None and (
+                not isinstance(raw_envs, list) or not all(isinstance(v, str) and v.strip() for v in raw_envs)
+            ):
+                errors.append(f"{prefix}.{env_field} 必须是非空字符串数组")
 
 
 def _iter_plugin_manifests(repo_root: Path) -> list[tuple[str, Path]]:
@@ -91,6 +125,8 @@ def check_plugin_manifests(repo_root: Path) -> CheckResult:
                 result.errors.append(
                     f"{rel_posix}: runtime.entry {manifest.runtime_entry!r} does not exist inside {abs_path.parent.name}/"
                 )
+
+        _validate_sync_backends(rel_posix, manifest.contributes, result.errors)
 
     if result.ok:
         result.detail = f"{len(targets)} plugin manifest(s) validated"

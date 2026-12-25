@@ -32,12 +32,14 @@ from .store import (
 )
 
 MAX_REGEX_INPUT_CHARS = 8192
-MAX_STDOUT_BYTES = 1024 * 1024  # 1 MiB stdout cap
+MAX_STDOUT_BYTES = 1024 * 1024  # 1 MiB default stdout cap
+MAX_SYNC_STDOUT_BYTES = 4 * 1024 * 1024  # 4 MiB stdout cap for sync.v1 snapshots
 CORE_RESERVED_COMMANDS: frozenset[str] = frozenset({
     "migrate", "decisions-snapshot", "overview-snapshot", "decision-submit",
     "decision-snooze", "pending-ack-clear", "instance", "task", "decision",
-    "intake", "handoff", "dispatch", "inbox-drain", "events", "gate", "plugin", "x",
+    "intake", "handoff", "dispatch", "inbox-drain", "events", "gate", "plugin", "sync", "x",
 })
+RESERVED_CLI_COMMANDS = CORE_RESERVED_COMMANDS
 
 _REGEX_CACHE: dict[str, re.Pattern[str]] = {}
 _MODULE_CACHE: dict[tuple[str, str], Any] = {}
@@ -209,8 +211,9 @@ def run_inproc_python(
 def run_subprocess_stdio(
     conn: sqlite3.Connection, home: Path, record: dict[str, Any], *,
     operation: str, payload: dict[str, Any], apply_effects: bool = True,
+    max_stdout_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Mode 3 (`subprocess_stdio`): runtime trust check + JSON stdin->stdout + env scrub + 1 MiB cap."""
+    """Mode 3 (`subprocess_stdio`): runtime trust check + JSON stdin->stdout + env scrub + stdout cap."""
     verify_workspace_trust(conn, record)
     runtime = (record.get("manifest") or {}).get("runtime") or {}
     entry_rel = str(runtime.get("entry") or "").strip()
@@ -233,8 +236,14 @@ def run_subprocess_stdio(
         cmd, input=json.dumps(req, ensure_ascii=False).encode("utf-8"), capture_output=True,
         timeout=timeout_s, env=build_sanitized_env(home, record), cwd=str(root), check=False,
     )
-    if len(proc.stdout) > MAX_STDOUT_BYTES:
-        raise ValueError(f"插件 {record['id']} stdout 输出超过 1 MiB 上限")
+    cap_bytes = (
+        int(max_stdout_bytes)
+        if max_stdout_bytes is not None
+        else (MAX_SYNC_STDOUT_BYTES if operation.startswith("sync.") else MAX_STDOUT_BYTES)
+    )
+    if len(proc.stdout) > cap_bytes:
+        cap_mib = cap_bytes // (1024 * 1024) if cap_bytes % (1024 * 1024) == 0 else round(cap_bytes / (1024 * 1024), 2)
+        raise ValueError(f"插件 {record['id']} stdout 输出超过 {cap_mib} MiB 上限")
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip() or f"退出码 {proc.returncode}"
         raise RuntimeError(f"插件 {record['id']} 执行失败：{err[:400]}")
@@ -362,7 +371,8 @@ def run_cli_extension_command(home: str | Path, cmd_name: str, extra_args: list[
 
 __all__ = [
     "CORE_RESERVED_COMMANDS", "MAX_REGEX_INPUT_CHARS", "MAX_STDOUT_BYTES",
-    "PluginReadView", "SAFE_BASE_ENV_KEYS", "WorkspaceTrustError",
+    "MAX_SYNC_STDOUT_BYTES", "PluginReadView", "RESERVED_CLI_COMMANDS",
+    "SAFE_BASE_ENV_KEYS", "WorkspaceTrustError",
     "build_sanitized_env", "evaluate_declarative_rules", "evaluate_plugin_gates",
     "invoke_with_projected_kwargs", "matches_pre_tool_filter",
     "run_cli_extension_command", "run_inproc_python", "run_subprocess_stdio",

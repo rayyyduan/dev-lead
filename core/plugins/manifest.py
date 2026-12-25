@@ -26,8 +26,10 @@ KNOWN_TOP_LEVEL_FIELDS: frozenset[str] = frozenset({
     "activation", "contributes", "configSchema", "rules",
 })
 KNOWN_CONTRIBUTES_KEYS: frozenset[str] = frozenset({
-    "harnesses", "gateRules", "intakeSources", "notifiers", "patrols", "cliCommands", "panelSlots",
+    "harnesses", "gateRules", "intakeSources", "notifiers", "patrols", "cliCommands", "panelSlots", "syncBackends",
 })
+MAX_INPROC_TIMEOUT_MS = 5000
+MAX_SUBPROCESS_TIMEOUT_MS = 60000
 _HASH_IGNORED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", ".staging", ".backup"})
 _HASH_IGNORED_NAMES: frozenset[str] = frozenset({".DS_Store"})
 _HASH_IGNORED_SUFFIXES: tuple[str, ...] = (".pyc", ".pyo")
@@ -175,6 +177,9 @@ def _parse_runtime(raw: dict[str, Any], prefix: str) -> tuple[str, str, str, int
     timeout_ms = runtime.get("timeoutMs", 15000 if mode == "subprocess_stdio" else 50)
     if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms <= 0:
         raise ManifestError(f"{prefix}runtime.timeoutMs 必须是正整数")
+    max_timeout = MAX_SUBPROCESS_TIMEOUT_MS if mode == "subprocess_stdio" else MAX_INPROC_TIMEOUT_MS
+    if timeout_ms > max_timeout:
+        raise ManifestError(f"{prefix}runtime.timeoutMs ({timeout_ms}) 超过 {mode} 模式上限 {max_timeout}ms")
     policy = str(runtime.get("failurePolicy") or "fail_open").strip()
     if policy not in VALID_FAILURE_POLICIES:
         raise ManifestError(f"{prefix}runtime.failurePolicy ({policy!r}) 无效，可选值：fail_open / fail_closed")
@@ -356,6 +361,7 @@ def compute_plugin_tree_sha256(plugin_dir: str | Path) -> str:
 
 __all__ = [
     "KNOWN_CONTRIBUTES_KEYS", "KNOWN_TOP_LEVEL_FIELDS", "MANIFEST_FILENAME",
+    "MAX_INPROC_TIMEOUT_MS", "MAX_SUBPROCESS_TIMEOUT_MS",
     "ManifestError", "PLUGIN_ID_RE", "PluginManifest", "SEMVER_RE",
     "VALID_FAILURE_POLICIES", "VALID_RUNTIME_MODES", "compute_plugin_tree_sha256",
     "load_manifest", "parse_manifest", "validate_config", "validate_plugin_id",

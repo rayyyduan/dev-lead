@@ -18,6 +18,7 @@ if __package__ in (None, ""):
 
 from .cli_handlers import dispatch_cli_command
 from .cli_plugin_handlers import register_plugin_subparser
+from .cli_sync_handlers import register_sync_subparser
 from .utils import DEFAULT_HARNESS, resolve_home
 
 
@@ -165,6 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tool-input-json", default=None)
 
     register_plugin_subparser(sub, home_parent)
+    register_sync_subparser(sub, home_parent)
     return parser
 
 

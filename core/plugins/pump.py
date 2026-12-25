@@ -304,6 +304,18 @@ def run_plugin_action(
                 f"动作 {clean_action!r} 不在插件 {plugin_id} 声明的 allowedActions 白名单中（允许：{sorted(allowed)}）。"
             )
 
+        sync_backends = ((rec.get("manifest") or {}).get("contributes") or {}).get("syncBackends") or []
+        if clean_action == "sync_now" and sync_backends:
+            from .sync_runner import sync_now as run_sync_now
+
+            conn.close()
+            conn = None  # type: ignore[assignment]
+            sync_res = run_sync_now(home_path, backend_id=str(rec["id"]))
+            return {
+                "ok": True, "pluginId": plugin_id, "action": clean_action,
+                "result": sync_res, "effects": {"applied": {}, "denied": [], "ignored": []},
+            }
+
         ref_ms = now_ms()
         full_payload = _build_read_payload(conn, rec, {"action": clean_action, "payload": payload or {}})
         try:
@@ -323,7 +335,8 @@ def run_plugin_action(
             record_plugin_failure(conn, plugin_id, str(exc), now_ms_val=ref_ms)
             raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 __all__ = [

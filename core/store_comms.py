@@ -31,6 +31,11 @@ def _row_to_inbox(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+SYNC_TOMBSTONES_META_KEY = "sync.tombstones"
+SYNC_TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+_VALID_TOMBSTONE_KINDS = frozenset({"instance", "task", "decision"})
+
+
 def get_meta(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
     row = conn.execute("SELECT value FROM meta_kv WHERE key = ?", (key,)).fetchone()
     return str(row["value"]) if row is not None else default
@@ -44,6 +49,97 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
             (key, str(value), ts),
         )
+
+
+def prune_sync_tombstones(entries: Any, *, now_ms_val: int | None = None) -> list[dict[str, Any]]:
+    """Deduplicate tombstones by `(kind, key)` keeping newest `deletedAtMs` and drop entries > 90 days old."""
+    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
+    cutoff = ref_ms - SYNC_TOMBSTONE_TTL_MS
+    merged: dict[tuple[str, str], int] = {}
+    if isinstance(entries, list):
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "").strip().lower()
+            key = str(item.get("key") or "").strip()
+            raw_ts = item.get("deletedAtMs")
+            if raw_ts is None:
+                raw_ts = item.get("deleted_at_ms")
+            if kind not in _VALID_TOMBSTONE_KINDS or not key or isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)):
+                continue
+            ts = int(raw_ts)
+            if ts <= 0 or ts < cutoff:
+                continue
+            pair = (kind, key)
+            if ts > merged.get(pair, 0):
+                merged[pair] = ts
+    return [
+        {"kind": kind, "key": key, "deletedAtMs": ts}
+        for (kind, key), ts in sorted(merged.items())
+    ]
+
+
+def list_sync_tombstones(conn: sqlite3.Connection, *, now_ms_val: int | None = None) -> list[dict[str, Any]]:
+    """Pure read of pruned `meta_kv['sync.tombstones']` records."""
+    raw = get_meta(conn, SYNC_TOMBSTONES_META_KEY, "[]")
+    return prune_sync_tombstones(jloads(raw, []), now_ms_val=now_ms_val)
+
+
+def save_sync_tombstones(
+    conn: sqlite3.Connection,
+    entries: list[dict[str, Any]],
+    *,
+    now_ms_val: int | None = None,
+) -> list[dict[str, Any]]:
+    """Persist pruned tombstones to `meta_kv['sync.tombstones']` inside a write transaction."""
+    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
+    cleaned = prune_sync_tombstones(entries, now_ms_val=ref_ms)
+    with tx(conn):
+        conn.execute(
+            "INSERT INTO meta_kv(key, value, updated_at_ms) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+            (SYNC_TOMBSTONES_META_KEY, jdumps(cleaned), ref_ms),
+        )
+    return cleaned
+
+
+def record_sync_tombstones(
+    conn: sqlite3.Connection,
+    entries: list[tuple[str, str, int]],
+    *,
+    now_ms_val: int | None = None,
+) -> list[dict[str, Any]]:
+    """Batch-append `(kind, key, deleted_at_ms)` tombstones in one transaction with 90-day pruning."""
+    normalized: list[dict[str, Any]] = []
+    max_ts = now_ms() if now_ms_val is None else int(now_ms_val)
+    for kind, key, del_ts in entries:
+        clean_kind = str(kind or "").strip().lower()
+        clean_key = str(key or "").strip()
+        ts = int(del_ts)
+        if clean_kind not in _VALID_TOMBSTONE_KINDS or not clean_key or ts <= 0:
+            raise ValueError(f"Invalid tombstone target: kind={kind!r}, key={key!r}, ts={del_ts!r}")
+        if ts > max_ts:
+            max_ts = ts
+        normalized.append({"kind": clean_kind, "key": clean_key, "deletedAtMs": ts})
+    if not normalized:
+        return []
+    with tx(conn):
+        existing = list_sync_tombstones(conn, now_ms_val=max_ts)
+        existing.extend(normalized)
+        save_sync_tombstones(conn, existing, now_ms_val=max_ts)
+    return normalized
+
+
+def record_sync_tombstone(
+    conn: sqlite3.Connection,
+    kind: str,
+    key: str,
+    *,
+    deleted_at_ms: int | None = None,
+) -> dict[str, Any]:
+    """Append a deletion tombstone (`instance`/`task`/`decision`) with 90-day retention pruning."""
+    ts = now_ms() if deleted_at_ms is None else int(deleted_at_ms)
+    return record_sync_tombstones(conn, [(kind, key, ts)], now_ms_val=ts)[0]
 
 
 def enqueue_inbox(

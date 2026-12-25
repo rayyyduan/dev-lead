@@ -303,4 +303,7 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
     if cmd == "plugin":
         from .cli_plugin_handlers import handle_plugin_command
         return handle_plugin_command(home, args)
+    if cmd == "sync":
+        from .cli_sync_handlers import handle_sync_command
+        return handle_sync_command(home, args)
     raise ValueError(f"Unknown subcommand: {cmd}")

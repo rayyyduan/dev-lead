@@ -15,7 +15,8 @@ from .projection import render_state_md
 from .schema import bump_rev, tx
 from .store_comms import (
     append_event as _append_event_raw, bind_session, drain_inbox, enqueue_inbox, get_meta,
-    get_session_binding, list_events, list_inbox, mark_session_renamed, set_meta,
+    get_session_binding, list_events, list_inbox, list_sync_tombstones, mark_session_renamed,
+    record_sync_tombstone, record_sync_tombstones, set_meta,
 )
 from .store_decisions import (
     clear_pending_ack, create_decision, delete_decision, get_decision, list_decisions,
@@ -183,12 +184,31 @@ def list_instances(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def delete_instance(conn: sqlite3.Connection, home: str | Path, name: str) -> bool:
+    clean_name = str(name or "").strip()
     with tx(conn):
-        cur = conn.execute("DELETE FROM instances WHERE name = ?", (str(name or "").strip(),))
-        if cur.rowcount > 0:
-            bump_rev(conn, home)
-            return True
-    return False
+        inst_row = conn.execute("SELECT updated_at_ms FROM instances WHERE name = ?", (clean_name,)).fetchone()
+        if inst_row is None:
+            return False
+        base_now = now_ms()
+        task_rows = conn.execute("SELECT id, updated_at_ms FROM tasks WHERE lead_name = ?", (clean_name,)).fetchall()
+        dec_rows = conn.execute("SELECT decision_id, updated_at_ms FROM decisions WHERE lead_name = ?", (clean_name,)).fetchall()
+        inbox_max = conn.execute("SELECT COALESCE(MAX(created_at_ms), 0) FROM inbox WHERE lead_name = ?", (clean_name,)).fetchone()[0]
+        child_entries: list[tuple[str, str, int]] = [
+            ("task", str(r["id"]), max(base_now, int(r["updated_at_ms"] or 0))) for r in task_rows
+        ]
+        child_entries.extend(
+            ("decision", f"{clean_name}::{r['decision_id']}", max(base_now, int(r["updated_at_ms"] or 0))) for r in dec_rows
+        )
+        inst_ts = max(
+            base_now,
+            int(inst_row["updated_at_ms"] or 0),
+            int(inbox_max or 0),
+            *(ts for _, _, ts in child_entries),
+        )
+        conn.execute("DELETE FROM instances WHERE name = ?", (clean_name,))
+        record_sync_tombstones(conn, [("instance", clean_name, inst_ts), *child_entries], now_ms_val=inst_ts)
+        bump_rev(conn, home)
+        return True
 
 
 def claim_owner(
@@ -349,11 +369,14 @@ def complete_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, s
 
 
 def delete_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, project: bool = True) -> bool:
+    clean_id = str(task_id or "").strip()
     with tx(conn):
-        row = conn.execute("SELECT lead_name FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        row = conn.execute("SELECT lead_name, updated_at_ms FROM tasks WHERE id = ?", (clean_id,)).fetchone()
         if row is None:
             return False
-        conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        del_ts = max(now_ms(), int(row["updated_at_ms"] or 0))
+        conn.execute("DELETE FROM tasks WHERE id = ?", (clean_id,))
+        record_sync_tombstone(conn, "task", clean_id, deleted_at_ms=del_ts)
         bump_rev(conn, home)
         if project:
             render_state_md(conn, home, row["lead_name"])

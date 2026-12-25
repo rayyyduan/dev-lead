@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-KERNEL_VERSION = "0.6.0"
+KERNEL_VERSION = "0.7.0"
 SCHEMA_VERSION = 2
 MIN_READER_SCHEMA_VERSION = 1
 DB_FILENAME = "dev-lead.db"
