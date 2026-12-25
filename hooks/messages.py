@@ -240,7 +240,7 @@ def format_watchdog_alerts(health: dict[str, Any]) -> list[str]:
         "[任务对账告警] 检测到在途任务与磁盘简报/运行时长存在异常，必须先完成三方对账再派发新任务：",
     ]
     if ready:
-        lines.append("- 待收菜简报（简报已落盘但任务仍挂在 `## 进行中`）：")
+        lines.append("- 待验收简报（简报已落盘但任务仍挂在 `## 进行中`）：")
         for t in ready:
             ag = f" | agent={t['agentId']}" if t.get("agentId") else ""
             lines.append(f"  - `{t['taskId']}` -> `{t['readySummaryFile']}`{ag}（{t['title']}）")

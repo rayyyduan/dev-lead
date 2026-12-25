@@ -58,7 +58,7 @@ description: >-
 │   ├── state.md                # 自动单向只读投影（含 ## 专属角色与规则，首行含 readonly 标记，禁直接手改）
 │   └── reports/
 │       ├── <id>.md             # 子代理完整调查/验证报告（主对话禁读全文）
-│       └── <id>.summary.md     # ≤ 8 行简短结论（跨窗口可无缝收菜）
+│       └── <id>.summary.md     # ≤ 8 行简短结论（跨窗口可无缝核收结果）
 ```
 
 会话绑定与唯一主控归属统一落在 SQLite `session_bindings` 与 `instances.owner_session / owner_harness`（消除跨端 `.owner` / `.owner.json` 裂脑）；普通未绑定对话 Hook 零打扰、不建库。
@@ -99,7 +99,7 @@ description: >-
 4. **用户提出长期偏好、本机红线或单管家专属角色**：通用习惯写入全局 `preferences.md`（可云同步）；本机受保护设备 UDID、本地路径或本机覆写写入 `local.md`（永不云同步）；项目共享规范写入仓库根 `.dev-lead.md`（个人习惯放 `.dev-lead.local.md`，已 gitignore）；单大管家专属角色与审查规则通过 `python3 core/cli.py instance upsert --name <lead> --rules "..."`（或 `--rules-file`）写入内核并自动投影至 `state.md`。
 5. **后台监听变更**：通过 `python3 core/cli.py instance upsert --name <lead> --monitor "..."` 记入环境与监听（不搞系统常驻守护进程）；会话重启或换窗口时按此恢复。
 6. **完成交付**：确认合入、清理 worktree 并释放设备后，调用 `python3 core/cli.py task complete --task-id <id>` 关闭任务，保持只读投影 `state.md` 精炼清晰。
-7. **恢复 / 接管 / 长时间静默唤醒时的三方对账（强制）**：压缩恢复、换窗口接管、收到 Hook `[任务对账告警]` / `[dev-lead 待收菜提醒]` 或长时间静默后唤醒时，必须先完成「三方对账（SQLite / `state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）」再派发新任务：
+7. **恢复 / 接管 / 长时间静默唤醒时的三方对账（强制）**：压缩恢复、换窗口接管、收到 Hook `[任务对账告警]` / `[dev-lead 任务结果待验收]` 或长时间静默后唤醒时，必须先完成「三方对账（SQLite / `state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）」再派发新任务：
    - 核对在途任务与磁盘 `reports/*.summary.md`：若对应简报已落盘，立即只读 ≤ 8 行简报核收结论并通过 `core/cli.py task complete|update` 更新；
    - 核对 `manage_subagents(list)`：对无就绪简报且耗时已达停滞阈值（默认 25 分钟，可通过 `DEV_LEAD_STALL_MINUTES` 调整）的在途任务，确认子代理是否仍在运行、空闲还是已失联，及时追问、补救或重派，绝不让在途任务静默丢失。
 

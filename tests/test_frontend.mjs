@@ -523,7 +523,7 @@ describe('v0.4.0 presentation helpers — Undo summary, Watchdog health badges, 
 
     assert.deepEqual(
       formatHealthBadge({ healthStatus: 'ready_to_collect', readySummaryFile: 'reports/T1-1.summary.md' }),
-      { status: 'ready_to_collect', label: '待收菜', tone: 'ready', summaryFile: 'reports/T1-1.summary.md' },
+      { status: 'ready_to_collect', label: '待验收', tone: 'ready', summaryFile: 'reports/T1-1.summary.md' },
     );
     assert.deepEqual(
       formatHealthBadge({ healthStatus: 'stalled', elapsedMs: 42 * 60_000 }),

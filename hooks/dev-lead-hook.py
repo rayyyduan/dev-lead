@@ -213,7 +213,13 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             return empty_out
         hs = dict(binding["hook_state"]) if binding else {}
         orig_hs = json.dumps(hs, sort_keys=True, ensure_ascii=False)
+        prev_user_step = int(hs.get("seen_user_step", -1))
         scan = plugin.scan_transcript(ev.transcript_path, hs)
+        has_new_user_input = (
+            (not plugin.reuses_stale_user_input)
+            or (prev_user_step < 0)
+            or (scan["latest_user_step"] > prev_user_step)
+        )
         is_fresh = is_cmd and (_is_new_command(ev.user_input, scan, hs) if plugin.reuses_stale_user_input else True)
         msgs, notices = [], []
 
@@ -302,29 +308,30 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             msgs.append(_run_compact(conn, home, plugin, ev, bound, binding, hs, scan, manual_bind=manual_bind))
         else:
             msgs.extend(hls.diff_layer_updates(layers, hs))
-            prev, cur_sigs = set(hs.get("notified_ready_summaries") or []), _ready_sigs(health)
-            newly = [t for t in health["tasks"] if t["healthStatus"] == "ready_to_collect" and f"{t['readySummaryFile']}@{t.get('readySummaryMtimeMs') or 0}" not in prev]
-            hs["notified_ready_summaries"] = cur_sigs
-            if newly:
-                parts = "、".join(f"`{t['taskId']}` -> `{t['readySummaryFile']}`" for t in newly)
-                msgs.append(f"[dev-lead 待收菜提醒 | 实例={bound}] 在途任务简报刚刚落盘：{parts}。请只读 ≤8 行简报核收并通过 `core/cli.py task` 更新状态。")
-            try:
-                from core.plugins.store_state import query_ui_state_by_slot
-                alert_rows = [
-                    r for r in query_ui_state_by_slot(conn, only_enabled=True)
-                    if str(r.get("severity") or "").lower() in ("warn", "danger", "high")
-                ]
-                prev_alerts = set(hs.get("notified_plugin_alerts") or [])
-                cur_alert_sigs = [f"{r['plugin_id']}:{r['slot_id']}:{r['card_id']}@{r['updated_at_ms']}" for r in alert_rows]
-                hs["notified_plugin_alerts"] = cur_alert_sigs
-                fresh_alerts = [
-                    r for r, sig in zip(alert_rows, cur_alert_sigs) if sig not in prev_alerts
-                ]
-                if fresh_alerts:
-                    items_txt = "；".join(f"[{r['title']}] {r['fallback_text']}"[:220] for r in fresh_alerts[:3])
-                    msgs.append(f"[dev-lead 插件巡检提醒 | 实例={bound}] {items_txt}"[:780])
-            except Exception:
-                pass
+            if has_new_user_input:
+                prev, cur_sigs = set(hs.get("notified_ready_summaries") or []), _ready_sigs(health)
+                newly = [t for t in health["tasks"] if t["healthStatus"] == "ready_to_collect" and f"{t['readySummaryFile']}@{t.get('readySummaryMtimeMs') or 0}" not in prev]
+                hs["notified_ready_summaries"] = cur_sigs
+                if newly:
+                    parts = "、".join(f"`{t['taskId']}` -> `{t['readySummaryFile']}`" for t in newly)
+                    msgs.append(f"[dev-lead 任务结果待验收 | 实例={bound}] 在途任务简报刚刚落盘：{parts}。请只读 ≤8 行简报核收并通过 `core/cli.py task` 更新状态。")
+                try:
+                    from core.plugins.store_state import query_ui_state_by_slot
+                    alert_rows = [
+                        r for r in query_ui_state_by_slot(conn, only_enabled=True)
+                        if str(r.get("severity") or "").lower() in ("warn", "danger", "high")
+                    ]
+                    prev_alerts = set(hs.get("notified_plugin_alerts") or [])
+                    cur_alert_sigs = [f"{r['plugin_id']}:{r['slot_id']}:{r['card_id']}@{r['updated_at_ms']}" for r in alert_rows]
+                    hs["notified_plugin_alerts"] = cur_alert_sigs
+                    fresh_alerts = [
+                        r for r, sig in zip(alert_rows, cur_alert_sigs) if sig not in prev_alerts
+                    ]
+                    if fresh_alerts:
+                        items_txt = "；".join(f"[{r['title']}] {r['fallback_text']}"[:220] for r in fresh_alerts[:3])
+                        msgs.append(f"[dev-lead 插件巡检提醒 | 实例={bound}] {items_txt}"[:780])
+                except Exception:
+                    pass
         if inb := _drain_inbox_msg(conn, home, bound):
             msgs.append(inb)
         raw_th = os.environ.get("DEV_LEAD_TOKEN_WARN", "").strip()

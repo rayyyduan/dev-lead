@@ -215,7 +215,7 @@
             <div class="ov-wrap">
               <div class="ov-toolbar">
                 <div class="ov-legend">
-                  <span class="w-badge w-ready">待收菜</span>
+                  <span class="w-badge w-ready">待验收</span>
                   <span class="w-badge w-stalled">疑似停滞</span>
                   <span class="w-badge w-blocked">前置阻塞</span>
                   <span class="w-badge w-next">前置已清</span>
@@ -290,7 +290,7 @@
                 <span>进度、待拍板和进行中任务由本地 <code>dev-lead.db</code> 事务保存并自动投影只读 <code>state.md</code>，触发压缩或重开窗口时 Hook 立刻带回现场。</span>
               </li>
               <li>
-                <strong>Watchdog 5 态巡检，待收菜与停滞一眼看清</strong>
+                <strong>Watchdog 5 态巡检，待验收与停滞一眼看清</strong>
                 <span>统一内核引擎自动核对任务清单、磁盘 <code>*.summary.md</code> 简报、耗时和前置依赖；简报已落盘或任务超时卡住，立刻提醒。</span>
               </li>
               <li>
@@ -325,7 +325,7 @@
               <span class="story-num">01</span>
               <h3 class="story-title">主对话只读 8 行简报，不再被日志刷屏</h3>
               <p class="story-desc">子代理把完整排查、代码 diff 和测试日志写进 <code>reports/T14.md</code>，再提炼 ≤ 8 行结论写入 <code>T14.summary.md</code>。主对话只读简报，一轮就能稳稳推进十几个任务而不爆窗口。</p>
-              <a class="story-link" href="docs.html#03-workflows">查看简报收菜与验证规范 →</a>
+              <a class="story-link" href="docs.html#03-workflows">查看简报验收与验证规范 →</a>
             </div>
             <div class="story-snippet" aria-label="简报文件示意">
               <div class="snippet-bar"><span>reports/T14.summary.md</span><span>5 行</span></div>

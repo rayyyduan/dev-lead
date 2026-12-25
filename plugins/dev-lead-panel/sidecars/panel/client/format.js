@@ -157,7 +157,7 @@ export function formatHealthBadge(task) {
   if (status === 'ready_to_collect') {
     return {
       status: 'ready_to_collect',
-      label: '待收菜',
+      label: '待验收',
       tone: 'ready',
       summaryFile:
         typeof task?.readySummaryFile === 'string' && task.readySummaryFile.trim()

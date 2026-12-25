@@ -199,7 +199,7 @@ def verify_claude_core_and_gates(claude_bin: Path, sandbox_root: Path) -> None:
         assert_true("devices" in adb_calls and not any("PIXEL-PROD-01" in c for c in adb_calls), f"Unexpected Claude adb calls: {adb_calls}")
 
         # Group 5: Watchdog ready_to_collect + real repo-health-patrol warn alert + anti-spam dedup.
-        run_core_cli(dl_home, env, "task", "create", "--lead", lead_a, "--code", "T-e2e", "--title", "端到端收菜验证", "--summary-path", "reports/T-e2e.summary.md")
+        run_core_cli(dl_home, env, "task", "create", "--lead", lead_a, "--code", "T-e2e", "--title", "端到端验收验证", "--summary-path", "reports/T-e2e.summary.md")
         rep_file = dl_home / lead_a / "reports" / "T-e2e.summary.md"
         rep_file.parent.mkdir(parents=True, exist_ok=True)
         rep_file.write_text("结论：已验证通过\n", encoding="utf-8")
@@ -209,7 +209,7 @@ def verify_claude_core_and_gates(claude_bin: Path, sandbox_root: Path) -> None:
         p_al1 = run_cmd([str(claude_bin), "--resume", sid2, "-p", "巡检提醒测试1", "--dangerously-skip-permissions"], cwd=work, env=cenv)
         assert_true(p_al1.returncode == 0, f"Claude alert turn 1 failed:\n{p_al1.stdout}\n{p_al1.stderr}")
         al1_req = json.dumps(mock.main_requests[-1], ensure_ascii=False)
-        cnt_ready_1 = al1_req.count("[dev-lead 待收菜提醒")
+        cnt_ready_1 = al1_req.count("[dev-lead 任务结果待验收")
         cnt_patrol_1 = al1_req.count("[dev-lead 插件巡检提醒")
         assert_true(cnt_ready_1 == 1 and "reports/T-e2e.summary.md" in al1_req, f"Claude missing ready_to_collect reminder (cnt={cnt_ready_1})")
         assert_true(cnt_patrol_1 == 1 and "仓库健康巡检" in al1_req, f"Claude missing plugin patrol alert (cnt={cnt_patrol_1})")
@@ -218,7 +218,7 @@ def verify_claude_core_and_gates(claude_bin: Path, sandbox_root: Path) -> None:
         p_al2 = run_cmd([str(claude_bin), "--resume", sid2, "-p", "巡检提醒测试2", "--dangerously-skip-permissions"], cwd=work, env=cenv)
         assert_true(p_al2.returncode == 0, f"Claude alert turn 2 failed:\n{p_al2.stdout}\n{p_al2.stderr}")
         al2_req = json.dumps(mock.main_requests[-1], ensure_ascii=False)
-        assert_true(al2_req.count("[dev-lead 待收菜提醒") == cnt_ready_1, "Claude duplicated ready_to_collect reminder!")
+        assert_true(al2_req.count("[dev-lead 任务结果待验收") == cnt_ready_1, "Claude duplicated ready_to_collect reminder!")
         assert_true(al2_req.count("[dev-lead 插件巡检提醒") == cnt_patrol_1, "Claude duplicated plugin patrol alert!")
 
     print(f"[PASS] Real Claude Code Core/Gates/Compact/Watchdog passed in {time.monotonic() - t0:.2f}s", flush=True)
@@ -367,7 +367,7 @@ def verify_codex_core_and_gates(codex_bin: Path, sandbox_root: Path) -> None:
         assert_true("devices" in adb_calls and not any("PIXEL-PROD-01" in c for c in adb_calls), f"Unexpected Codex adb calls: {adb_calls}")
 
         # Group 5: Watchdog ready_to_collect + real repo-health-patrol warn alert + anti-spam dedup.
-        run_core_cli(dl_home, env, "task", "create", "--lead", lead_a, "--code", "T-e2e", "--title", "端到端收菜验证", "--summary-path", "reports/T-e2e.summary.md")
+        run_core_cli(dl_home, env, "task", "create", "--lead", lead_a, "--code", "T-e2e", "--title", "端到端验收验证", "--summary-path", "reports/T-e2e.summary.md")
         rep_file = dl_home / lead_a / "reports" / "T-e2e.summary.md"
         rep_file.parent.mkdir(parents=True, exist_ok=True)
         rep_file.write_text("结论：已验证通过\n", encoding="utf-8")
@@ -377,7 +377,7 @@ def verify_codex_core_and_gates(codex_bin: Path, sandbox_root: Path) -> None:
         p_al1 = run_cmd([str(codex_bin), "exec", "resume", *cx_flags, tid2, "巡检提醒测试1"], cwd=work, env=cenv)
         assert_true(p_al1.returncode == 0, f"Codex alert turn 1 failed:\n{p_al1.stdout}\n{p_al1.stderr}")
         al1_req = json.dumps(mock.requests[-1], ensure_ascii=False)
-        cnt_ready_1 = al1_req.count("[dev-lead 待收菜提醒")
+        cnt_ready_1 = al1_req.count("[dev-lead 任务结果待验收")
         cnt_patrol_1 = al1_req.count("[dev-lead 插件巡检提醒")
         assert_true(cnt_ready_1 == 1 and "reports/T-e2e.summary.md" in al1_req, f"Codex missing ready_to_collect reminder (cnt={cnt_ready_1})")
         assert_true(cnt_patrol_1 == 1 and "仓库健康巡检" in al1_req, f"Codex missing plugin patrol alert (cnt={cnt_patrol_1})")
@@ -386,7 +386,7 @@ def verify_codex_core_and_gates(codex_bin: Path, sandbox_root: Path) -> None:
         p_al2 = run_cmd([str(codex_bin), "exec", "resume", *cx_flags, tid2, "巡检提醒测试2"], cwd=work, env=cenv)
         assert_true(p_al2.returncode == 0, f"Codex alert turn 2 failed:\n{p_al2.stdout}\n{p_al2.stderr}")
         al2_req = json.dumps(mock.requests[-1], ensure_ascii=False)
-        assert_true(al2_req.count("[dev-lead 待收菜提醒") == cnt_ready_1, "Codex duplicated ready_to_collect reminder!")
+        assert_true(al2_req.count("[dev-lead 任务结果待验收") == cnt_ready_1, "Codex duplicated ready_to_collect reminder!")
         assert_true(al2_req.count("[dev-lead 插件巡检提醒") == cnt_patrol_1, "Codex duplicated plugin patrol alert!")
 
     print(f"[PASS] Real OpenAI Codex Core/Gates/Compact/Watchdog passed in {time.monotonic() - t0:.2f}s", flush=True)

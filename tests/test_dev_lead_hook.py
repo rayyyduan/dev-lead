@@ -361,7 +361,7 @@ class DevLeadHookE2ETest(unittest.TestCase):
                 options=[{"label": "立即切换", "recommended": True}, {"label": "暂缓", "recommended": False}],
             )
             core.create_task(
-                conn, self.home, "watchdog-ops", "收菜任务",
+                conn, self.home, "watchdog-ops", "待验收任务",
                 code="T10-1", agent_id="ag-1", summary_path="reports/T10-1.summary.md",
             )
             core.create_task(
@@ -496,6 +496,109 @@ class DevLeadHookE2ETest(unittest.TestCase):
         self.assertNotIn(r"\footnotesize", msg_old)
         self.assertIn(expected_custom, msg_old)
         self.assertIn(f"专属前缀：{expected_custom}", msg_old)
+
+    def test_subagent_wakeup_silences_ready_and_plugin_alerts_until_next_user_input(self) -> None:
+        from core.plugins import put_plugin_ui_state, sync_plugins
+
+        # 1. Active task remains `active` across subagent wakeup -> silent on wakeup, fallback on next real user input.
+        _append_jsonl(self.tr_a, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead wake-ops"})
+        self._pre_inv(conv_id="conv-wake-a", art_dir=self.art_a, transcript=self.tr_a, last_input="/dev-lead wake-ops")
+
+        summary_a = self.home / "wake-ops" / "reports" / "T1-1.summary.md"
+        summary_a.parent.mkdir(parents=True, exist_ok=True)
+        summary_a.write_text("结论：已验证通过\n", encoding="utf-8")
+
+        sync_plugins(self.home)
+        conn = core.open_db(self.home)
+        try:
+            core.create_task(
+                conn, self.home, "wake-ops", "待验收巡检任务",
+                code="T1-1", agent_id="ag-wake-1", summary_path="reports/T1-1.summary.md",
+            )
+            put_plugin_ui_state(
+                conn, "builtin.repo-health-patrol", "overview_card", "patrol-warn",
+                kind="alert_list", title="仓库健康巡检", fallback_text="发现 1 项待整理", severity="warn",
+            )
+        finally:
+            conn.close()
+
+        # Subagent wakeup turn: SYSTEM_MESSAGE appended, no new USER_INPUT, stale lastUserInput replayed.
+        _append_jsonl(self.tr_a, {"step_index": 5, "type": "SYSTEM_MESSAGE", "content": "subagent T1-1 done"})
+        res_wake = self._pre_inv(
+            conv_id="conv-wake-a", art_dir=self.art_a, transcript=self.tr_a, last_input="/dev-lead wake-ops",
+        )
+        self.assertEqual(res_wake, {})
+
+        conn = core.open_db(self.home)
+        try:
+            hs_after_wake = core.get_session_binding(conn, "conv-wake-a", harness="antigravity")["hook_state"]
+            self.assertEqual(hs_after_wake.get("notified_ready_summaries"), [])
+            self.assertNotIn("notified_plugin_alerts", hs_after_wake)
+        finally:
+            conn.close()
+
+        # Next real USER_INPUT while T1-1 is still active triggers both fallback reminders once.
+        _append_jsonl(self.tr_a, {"step_index": 8, "type": "USER_INPUT", "content": "怎么样了"})
+        res_user = self._pre_inv(
+            conv_id="conv-wake-a", art_dir=self.art_a, transcript=self.tr_a, last_input="怎么样了",
+        )
+        msg_user = "\n".join(
+            step.get("systemMessage", {}).get("systemMessage", "")
+            for step in res_user.get("injectSteps", [])
+        )
+        self.assertIn("[dev-lead 任务结果待验收 | 实例=wake-ops]", msg_user)
+        self.assertIn("reports/T1-1.summary.md", msg_user)
+        self.assertIn("[dev-lead 插件巡检提醒 | 实例=wake-ops]", msg_user)
+
+        _append_jsonl(self.tr_a, {"step_index": 10, "type": "USER_INPUT", "content": "继续"})
+        self.assertEqual(
+            self._pre_inv(conv_id="conv-wake-a", art_dir=self.art_a, transcript=self.tr_a, last_input="继续"),
+            {},
+        )
+
+        # 2. Task marked `done` by main conversation during wakeup turn -> next real USER_INPUT stays silent.
+        from core.plugins import clear_plugin_ui_state
+
+        conn = core.open_db(self.home)
+        try:
+            clear_plugin_ui_state(conn, "builtin.repo-health-patrol")
+        finally:
+            conn.close()
+
+        _append_jsonl(self.tr_b, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead wake-done"})
+        self._pre_inv(conv_id="conv-wake-b", art_dir=self.art_b, transcript=self.tr_b, last_input="/dev-lead wake-done")
+
+        summary_b = self.home / "wake-done" / "reports" / "T2-1.summary.md"
+        summary_b.parent.mkdir(parents=True, exist_ok=True)
+        summary_b.write_text("结论：已结单\n", encoding="utf-8")
+
+        conn = core.open_db(self.home)
+        try:
+            task_b = core.create_task(
+                conn, self.home, "wake-done", "已结单任务",
+                code="T2-1", agent_id="ag-wake-2", summary_path="reports/T2-1.summary.md",
+            )
+            task_b_id = task_b["id"]
+        finally:
+            conn.close()
+
+        _append_jsonl(self.tr_b, {"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "subagent T2-1 done"})
+        self.assertEqual(
+            self._pre_inv(conv_id="conv-wake-b", art_dir=self.art_b, transcript=self.tr_b, last_input="/dev-lead wake-done"),
+            {},
+        )
+
+        conn = core.open_db(self.home)
+        try:
+            core.complete_task(conn, self.home, task_b_id)
+        finally:
+            conn.close()
+
+        _append_jsonl(self.tr_b, {"step_index": 7, "type": "USER_INPUT", "content": "看下一件事"})
+        self.assertEqual(
+            self._pre_inv(conv_id="conv-wake-b", art_dir=self.art_b, transcript=self.tr_b, last_input="看下一件事"),
+            {},
+        )
 
 
 if __name__ == "__main__":

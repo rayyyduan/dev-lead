@@ -353,7 +353,7 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       }
       healthSummaryEl.textContent = '';
       const pills = [];
-      if (readyTotal > 0) pills.push({ cls: 'is-ready', text: `${readyTotal} 待收菜` });
+      if (readyTotal > 0) pills.push({ cls: 'is-ready', text: `${readyTotal} 待验收` });
       if (stalledTotal > 0) pills.push({ cls: 'is-amber', text: `${stalledTotal} 疑似停滞` });
       if (nextReadyTotal > 0) pills.push({ cls: 'is-accent', text: `${nextReadyTotal} 可启动` });
       for (const p of pills) {

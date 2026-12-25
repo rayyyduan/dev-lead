@@ -14,7 +14,7 @@
   /dev-lead daily-bugs
   ```
   如果忘记了具体实例名，只发 `/dev-lead`（或 `/dev-lead <任务描述>`），Hook 会按目录和关键词零 Token 展示 `[渐进式路由推荐]` 与已有实例列表，选定后即可接管。
-- **恢复后的对账核实**：恢复后大管家会自动先核收磁盘 `reports/*.summary.md` 里已经落盘但还没收菜的简报，并用 `manage_subagents(list)` 检查在途子代理在线状态，确保不丢单。
+- **恢复后的对账核实**：恢复后大管家会自动先核收磁盘 `reports/*.summary.md` 里已经落盘但尚未结单的简报，并用 `manage_subagents(list)` 检查在途子代理在线状态，确保不丢单。
 
 ## 2. 遇到 `PreToolUse` 硬闸门或安全插件拦截怎么办？
 

@@ -298,7 +298,7 @@
       statusPillEl.textContent = queue.length > 0 ? ('待拍板 ' + queue.length) : '已全部清空';
     } else if (activeDemoTab === 'overview') {
       chromeViewEl.textContent = '在途总览 · Watchdog';
-      statusPillEl.textContent = '4 实例 · 2 待收菜 · 1 停滞';
+      statusPillEl.textContent = '4 实例 · 2 待验收 · 1 停滞';
     } else {
       chromeViewEl.textContent = 'L1 总管拆单与防撞单';
       statusPillEl.textContent = 'registry.json 零 Token 路由';
@@ -567,7 +567,7 @@
           id: 'T5-1',
           title: 'T5-1 支付按钮防连点与幂等键',
           badgeCls: 'w-ready',
-          badgeText: '待收菜',
+          badgeText: '待验收',
           summary: 'reports/T5-1.summary.md：已补齐 client_idempotency_key 与双次点击守卫；单测 18/18 通过，验证级别 RUNTIME_VERIFIED。'
         },
         { id: 'T5-2', title: 'T5-2 购物车优惠券算价重构', badgeCls: 'w-stalled', badgeText: '疑似停滞 · 31m' },
@@ -575,7 +575,7 @@
       ],
       audits: [
         '14:33 · decide #1042 方案 A 已发送并核销',
-        '14:19 · watchdog 检测到 T5-1 简报落盘（待收菜）',
+        '14:19 · watchdog 检测到 T5-1 简报落盘（待验收）',
         '14:02 · 子代理启动 T5-2（超 25m 阈值自动告警）'
       ]
     },
@@ -601,12 +601,12 @@
           id: 'T3-1',
           title: 'T3-1 Docker 构建层与 lockfile 缓存拆分',
           badgeCls: 'w-ready',
-          badgeText: '待收菜',
+          badgeText: '待验收',
           summary: 'reports/T3-1.summary.md：PR 流水线耗时由 8m40s 降至 2m55s，命中率 91%，验证级别 TEST_VERIFIED。'
         }
       ],
       audits: [
-        '14:29 · watchdog 标出 T3-1 待收菜',
+        '14:29 · watchdog 标出 T3-1 待验收',
         '14:04 · Codex Hook 增量扫描完成'
       ]
     }

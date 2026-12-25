@@ -26,7 +26,7 @@ Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot P
   - 垂直选项行清晰易扫，带 `★` 推荐项支持一键「**直接发**」；每次发送进入 5 秒乐观真撤销窗口（`150ms` 切入下一条，按 `Z` 或点撤销零副作用撤回；关闭页面由 `pagehide` + `keepalive` 自动刷出）；
   - 统一回复框支持选项芯片 + 补充条件 + 自由方案，内置中文输入法 IME 防误发守卫与 5 秒服务端去重锁；发送后在 SQLite `decisions.pending_ack_json` 中持久追踪消化进度（10 分钟 TTL，大管家结单后自动核销，卡住时可一键「放回队列」）。
 - **升级版「在途总览」（顶栏分段切换或快捷键 `O`）**：
-  - 顶部汇总进行中、监听数与 **Watchdog 健康摘要胶囊**（待收菜 / 疑似停滞 / 可启动），下方同步渲染已启用插件写入的 `overview_card` 扩展卡片；配置云端状态同步后端后，此处会自动显示 `cloud-sync` 卡片（展示同步后端、上次同步时间、状态概览与同步状态），点击「**立即同步**」按钮直接经 `POST /api/plugins/:id/action` 触发 `sync_now` 双向同步并刷新面板；切换或停用后端会自动清理旧卡片；
+  - 顶部汇总进行中、监听数与 **Watchdog 健康摘要胶囊**（待验收 / 疑似停滞 / 可启动），下方同步渲染已启用插件写入的 `overview_card` 扩展卡片；配置云端状态同步后端后，此处会自动显示 `cloud-sync` 卡片（展示同步后端、上次同步时间、状态概览与同步状态），点击「**立即同步**」按钮直接经 `POST /api/plugins/:id/action` 触发 `sync_now` 双向同步并刷新面板；切换或停用后端会自动清理旧卡片；
   - 按实例展示 `[总管]` 徽章、声明式 **Harness 徽章**（由快照 `harnesses` 驱动，新增第 5 客户端自动生效）、职责范围、工作目录、监听项、带 **Watchdog 5 态健康徽章**与 `flash` 轻标签的在途任务、最新 ≤ 4 条简报及可折叠审计记录。
 - **双主题支持与安全加固**：
   - **Antigravity 宿主内** 100% 自动跟随宿主背景亮度与 `theme-change`；**独立浏览器**支持 `?theme=dark|light|system` > `localStorage` > 系统偏好与左上角「外观」菜单切换；`styles/plugin-slots.css` 100% 复用 `tokens.css` 变量，双主题天然一致；
