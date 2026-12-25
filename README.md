@@ -4,6 +4,8 @@ Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor), compa
 
 研发大管家（`v0.4.0`）：让你同时管多个并行任务时，主对话只负责接需求、拍板对齐、派发子代理和说人话汇报，所有重活全部外包执行；底层用 `~/.local/share/dev-lead/` 纯 Markdown 活状态、跨端生命周期 Hook 与独立决策工作台，无缝抵抗 `/compact`、自动上下文压缩、换窗口与跨客户端接管。
 
+> **在线官网（GitHub Pages）**：[https://rayyyduan.github.io/dev-lead/](https://rayyyduan.github.io/dev-lead/) · **完整产品需求与功能说明书**：[docs/manual/README.md](./docs/manual/README.md) · **本地构建预览**：`python3 scripts/build-site.py`（从 `docs/manual/` 自动编译单文件 `site/dist/index.html`，零外部依赖）
+
 ## 核心能力全景（v0.4.0）
 
 - **多 Harness 一套工作流（Antigravity · Claude Code · Codex · Cursor）**：
@@ -159,7 +161,10 @@ dev-lead/
 ├── uninstall.sh                                # 干净卸载全端 Hook/Skill/插件（完整保留状态数据）
 ├── CONTRIBUTING.md                             # 贡献指南、Conventional Commits、分支与发版规范
 ├── .dev-lead.md                                # 项目级协作红线与一键验证清单
-├── docs/architecture.md                        # 四层架构、多 Harness 适配器、Watchdog 与更新器设计说明
+├── docs/
+│   ├── architecture.md                         # 四层架构、多 Harness 适配器、Watchdog 与更新器设计说明
+│   └── manual/                                 # 完整产品需求与功能说明书（README.md + 01–06 章节，官网唯一源）
+├── site/src/                                   # 零外部依赖静态官网模板（template.html / styles.css / app.js）
 ├── skills/dev-lead/SKILL.md                    # /dev-lead 大管家规范（含 Hook 恢复锚点 SSOT 与多端映射）
 ├── hooks/
 │   ├── dev-lead-hook.py                        # 跨端生命周期 Hook（恢复、归属锁、inbox 消费、三方对账、自动名牌）
@@ -167,6 +172,7 @@ dev-lead/
 │   └── registry.py                             # 渐进式职责注册表、零 Token 路由与总管派单 CLI
 ├── scripts/
 │   ├── dev-lead-panel.sh                       # 独立浏览器决策面板启动器（无 Antigravity Desktop 依赖）
+│   ├── build-site.py                           # 纯 Python 标准库 SSOT 说明书官网生成器（输出 site/dist/index.html）
 │   └── check-standards.py                      # 零依赖工程规范校验器（提交/分支/三处版本/SSOT 同步）
 ├── plugins/dev-lead-panel/                     # 决策工作台 Sidecar / 独立 Web UI 插件（零 npm 依赖）
 │   ├── plugin.json
@@ -185,15 +191,18 @@ dev-lead/
 │       ├── styles.css                          # 深色/浅色双主题与响应式布局样式
 │       ├── app.js                              # 前端控制器（主题同步、一键发送、热更新轮询、快捷键）
 │       └── client/                             # 原生浏览器 ESM：format.js / store.js / api.js / quicklook.js / renderer.js
-├── .githooks/                                  # 本地 Git Hooks（commit-msg / pre-push）
+├── .githooks/                                  # 本地 Git Hooks（commit-msg / pre-commit / pre-push）
 ├── .github/
 │   ├── pull_request_template.md                # PR 规范与验证级别自查模板
-│   └── workflows/ci.yml                        # GitHub Actions 自动化验证（规范 + 语法 + Python/Node 全量测试）
+│   └── workflows/
+│       ├── ci.yml                              # GitHub Actions 自动化验证（规范 + 语法 + Python/Node 全量测试）
+│       └── pages.yml                           # GitHub Pages 自动编译并发布单文件说明书官网
 └── tests/
     ├── test_dev_lead_hook.py                   # Hook 恢复、SSOT、风格预设、对账提醒与自动名牌测试
     ├── test_harness_adapters.py                # 四端适配器归一化、响应格式化与增量 transcript 扫描测试
     ├── test_registry.py                        # 渐进式注册表解析、零 Token 路由与总管派单 CLI 测试
     ├── test_sidecar_and_install.py             # Sidecar 兼容接口、安全加固与多端安装/卸载沙盒测试
+    ├── test_site_builder.py                    # 静态说明书官网生成器（渲染/XSS/锚点/搜索索引/版本 SSOT）单测
     ├── test_standards.py                       # 工程规范校验器单测（提交、分支、版本号与 SSOT 一致性）
     ├── test_panel.mjs                          # 后端领域、Watcher、Overview、Cookie 换票、Pending-Ack 与白名单测试
     ├── test_harness_transport.mjs              # 多端投递（agentapi / inbox.jsonl / CLI 恢复降级）集成测试
