@@ -491,7 +491,19 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             codex_hooks.parent.mkdir(parents=True, exist_ok=True)
             codex_hooks.write_text(
                 json.dumps(
-                    {"user-codex-hook": {"PreToolUse": [{"type": "command", "command": "/usr/local/bin/codex-audit"}]}},
+                    {
+                        "user-codex-hook": {"keep": True},
+                        "dev-lead": {
+                            "UserPromptSubmit": [
+                                {"type": "command", "command": "/stale/path/dev-lead-hook.py --harness codex", "timeout": 5}
+                            ]
+                        },
+                        "hooks": {
+                            "PreToolUse": [
+                                {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/codex-audit"}]}
+                            ]
+                        },
+                    },
                     indent=2,
                 )
                 + "\n",
@@ -541,20 +553,32 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             self.assertEqual(cursor_data["hooks"]["afterFileEdit"], [{"command": "/usr/local/bin/cursor-fmt"}])
             for ev, user_cmd in (
                 ("beforeSubmitPrompt", "/usr/local/bin/cursor-user-prompt"),
+                ("sessionStart", None),
                 ("preToolUse", "/usr/local/bin/cursor-user-tool"),
             ):
                 entries = cursor_data["hooks"][ev]
                 cmds = [e["command"] for e in entries if isinstance(e, dict) and "command" in e]
-                self.assertIn(user_cmd, cmds)
+                if user_cmd is not None:
+                    self.assertIn(user_cmd, cmds)
                 dl_cmds = [c for c in cmds if "dev-lead-hook.py" in c]
                 self.assertEqual(dl_cmds, [expected_cursor_cmd], f"Expected single idempotent entry in Cursor {ev}")
 
-            # 4) Codex hooks.json
+            # 4) Codex hooks.json (settings_hooks_array + legacy "dev-lead" key smoothly stripped)
             codex_data = json.loads(codex_hooks.read_text(encoding="utf-8"))
-            self.assertIn("user-codex-hook", codex_data)
-            self.assertEqual(codex_data["dev-lead"]["UserPromptSubmit"][0]["command"], expected_codex_cmd)
-            self.assertEqual(codex_data["dev-lead"]["PreToolUse"][0]["hooks"][0]["command"], expected_codex_cmd)
-            self.assertEqual(codex_data["dev-lead"]["SessionStart"][0]["hooks"][0]["command"], expected_codex_cmd)
+            self.assertEqual(codex_data["user-codex-hook"], {"keep": True})
+            self.assertNotIn("dev-lead", codex_data)
+            self.assertIn("/usr/local/bin/codex-audit", self._extract_claude_commands(codex_data["hooks"]["PreToolUse"]))
+            for ev in ("UserPromptSubmit", "SessionStart", "PreToolUse"):
+                dl_cmds = [c for c in self._extract_claude_commands(codex_data["hooks"][ev]) if "dev-lead-hook.py" in c]
+                self.assertEqual(dl_cmds, [expected_codex_cmd], f"Expected single idempotent entry in Codex {ev}")
+            self.assertEqual(codex_data["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], expected_codex_cmd)
+            self.assertEqual(codex_data["hooks"]["SessionStart"][0]["matcher"], "compact")
+            codex_pre_dl = [
+                item for item in codex_data["hooks"]["PreToolUse"]
+                if isinstance(item, dict) and any("dev-lead-hook.py" in str(sub.get("command", "")) for sub in (item.get("hooks") or []))
+            ]
+            self.assertEqual(len(codex_pre_dl), 1)
+            self.assertEqual(codex_pre_dl[0]["matcher"], ".*")
 
             # 5) .install-meta.json records harnesses list cleanly
             meta_path = fake_home / ".local" / "share" / "dev-lead" / ".install-meta.json"
@@ -610,12 +634,18 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             self.assertEqual(
                 cursor_after["hooks"]["beforeSubmitPrompt"], [{"command": "/usr/local/bin/cursor-user-prompt"}]
             )
+            self.assertNotIn("sessionStart", cursor_after["hooks"])
             self.assertEqual(cursor_after["hooks"]["preToolUse"], [{"command": "/usr/local/bin/cursor-user-tool"}])
             self.assertEqual(cursor_after["hooks"]["afterFileEdit"], [{"command": "/usr/local/bin/cursor-fmt"}])
 
             codex_after = json.loads(codex_hooks.read_text(encoding="utf-8"))
-            self.assertIn("user-codex-hook", codex_after)
+            self.assertEqual(codex_after["user-codex-hook"], {"keep": True})
             self.assertNotIn("dev-lead", codex_after)
+            self.assertNotIn("dev-lead-hook.py", codex_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(
+                self._extract_claude_commands(codex_after["hooks"]["PreToolUse"]),
+                ["/usr/local/bin/codex-audit"],
+            )
 
             # Skill symlinks removed; user state data preserved.
             self.assertFalse((fake_home / ".agents" / "skills" / "dev-lead").exists())
@@ -665,7 +695,7 @@ class InstallUninstallSandboxTest(unittest.TestCase):
 
             cursor_data = json.loads((fake_home / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(cursor_data["version"], 1)
-            for ev in ("beforeSubmitPrompt", "preToolUse"):
+            for ev in ("beforeSubmitPrompt", "sessionStart", "preToolUse"):
                 self.assertEqual(
                     cursor_data["hooks"][ev],
                     [{"command": f"{shlex.quote(str(HOOK_SRC))} --harness cursor"}],

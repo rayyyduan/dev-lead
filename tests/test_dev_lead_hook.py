@@ -306,12 +306,14 @@ class DevLeadHookE2ETest(unittest.TestCase):
             res_agy = self._pre_inv(conv_id="s-agy", art_dir=self.art_a, transcript=self.tr_a, last_input="/dev-lead s-proj")
             self.assertIn(r"\color{#", res_agy["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            for payload, key in (
-                ({"hook_event_name": "UserPromptSubmit", "session_id": "s-cl", "prompt": "/dev-lead s-proj"}, "hookSpecificOutput"),
-                ({"hook_event_name": "UserPromptSubmit", "thread_id": "s-cx", "prompt": "/dev-lead s-proj"}, "additionalContext"),
-                ({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "s-cu", "workspace_roots": ["/r"], "prompt": "/dev-lead s-proj"}, "additional_context"),
+            for payload, key, expect_continue in (
+                ({"hook_event_name": "UserPromptSubmit", "session_id": "s-cl", "prompt": "/dev-lead s-proj"}, "hookSpecificOutput", False),
+                ({"hook_event_name": "UserPromptSubmit", "thread_id": "s-cx", "prompt": "/dev-lead s-proj"}, "hookSpecificOutput", False),
+                ({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "s-cu", "workspace_roots": ["/r"], "prompt": "/dev-lead s-proj"}, "additional_context", True),
             ):
                 out = self.mod.process_hook_payload(payload, home=self.home)
+                if expect_continue:
+                    self.assertIs(out.get("continue"), True)
                 text = out[key]["additionalContext"] if key == "hookSpecificOutput" else out[key]
                 self.assertIn("--- `MM-DD HH:MM` ---", text)
                 self.assertIn("> 🐱：<随口猫语>", text)

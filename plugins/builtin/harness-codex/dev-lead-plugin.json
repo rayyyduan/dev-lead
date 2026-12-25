@@ -49,15 +49,18 @@
         },
         "hookConfigSpec": {
           "configPath": "~/.codex/hooks.json",
-          "format": "keyed_object",
-          "rootKey": "dev-lead",
+          "format": "settings_hooks_array",
           "commandTemplate": "{quoted_hook_cmd} --harness codex",
           "events": {
             "UserPromptSubmit": [
               {
-                "type": "command",
-                "command": "{command}",
-                "timeout": 5
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
               }
             ],
             "SessionStart": [
@@ -74,7 +77,7 @@
             ],
             "PreToolUse": [
               {
-                "matcher": "*",
+                "matcher": ".*",
                 "hooks": [
                   {
                     "type": "command",

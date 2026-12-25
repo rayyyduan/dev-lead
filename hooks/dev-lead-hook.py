@@ -116,7 +116,7 @@ def _check_handoff(
     if not owner or owner == ev.session_id:
         return None
     if hs.get("handed_off_notified"):
-        return {}
+        return plugin.format_pre_invocation_output([], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
     hs["handed_off_notified"] = True
     core.bind_session(conn, home, ev.session_id, lead, harness=ev.harness, hook_state=hs)
     msg = f"[dev-lead 已交接] 大管家实例 `{lead}` 已由新会话（{owner[:8]}）接管。当前窗口已锁定，请简短告知用户并停止操作。"
@@ -194,10 +194,11 @@ def _handle_post_compact(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path)
 
 
 def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> dict[str, Any]:
+    empty_out = plugin.format_pre_invocation_output([], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
     if ev.invocation_num != 0 or not ev.session_id:
-        return {}
+        return empty_out
     if not _has_existing_state(home) and not parse_dev_lead_command_with_role(ev.user_input)[0]:
-        return {}
+        return empty_out
     core.ensure_migrated(home)
     conn = core.open_db(home)
     try:
@@ -206,7 +207,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         bound = binding["lead_name"] if binding else ""
         is_cmd, req_name, req_role = parse_dev_lead_command_with_role(ev.user_input, names)
         if not bound and not is_cmd:
-            return {}
+            return empty_out
         hs = dict(binding["hook_state"]) if binding else {}
         orig_hs = json.dumps(hs, sort_keys=True, ensure_ascii=False)
         scan = plugin.scan_transcript(ev.transcript_path, hs)
@@ -249,7 +250,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             return plugin.format_pre_invocation_output(msgs, raw_event_name=ev.raw_event_name, event_kind=ev.kind)
 
         if not bound:
-            return {}
+            return empty_out
         if (handoff_out := _check_handoff(conn, home, plugin, ev, bound, hs)) is not None:
             return handoff_out
         _, prefs_text, prefs_hash = hm.ensure_prefs(home)

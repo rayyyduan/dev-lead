@@ -131,6 +131,17 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             hint = plugin.format_rename_hint("🐱 demo")
             self.assertIn("🐱 demo", hint)
 
+        codex_spec = ph.get_plugin("codex").hook_config_spec("/opt/hooks/dev-lead-hook.py")
+        self.assertEqual(codex_spec["format"], "settings_hooks_array")
+        self.assertNotIn("root_key", codex_spec)
+        self.assertEqual(codex_spec["events"]["UserPromptSubmit"][0]["hooks"][0]["type"], "command")
+        self.assertEqual(codex_spec["events"]["SessionStart"][0]["matcher"], "compact")
+        self.assertEqual(codex_spec["events"]["PreToolUse"][0]["matcher"], ".*")
+
+        cursor_spec = ph.get_plugin("cursor").hook_config_spec("/opt/hooks/dev-lead-hook.py")
+        self.assertEqual(cursor_spec["format"], "versioned_hooks_array")
+        self.assertEqual(set(cursor_spec["events"].keys()), {"beforeSubmitPrompt", "sessionStart", "preToolUse"})
+
     def test_detect_and_parse_all_four_harnesses_including_tool_name_and_input(self) -> None:
         # 1. Antigravity
         agy_turn = {
@@ -273,12 +284,54 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertEqual(claude.format_pre_tool_use_output("ALLOW"), {})
 
         codex = ph.get_plugin("codex")
-        self.assertEqual(codex.format_pre_invocation_output(["m1"], ["n1"]), {"additionalContext": "m1\n\nn1"})
-        self.assertEqual(codex.format_pre_tool_use_output("DENY", "blocked"), {"decision": "block", "reason": "blocked"})
+        self.assertEqual(
+            codex.format_pre_invocation_output(["m1"], ["n1"]),
+            {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "m1\n\nn1"}},
+        )
+        self.assertEqual(
+            codex.format_pre_invocation_output(["m1"], event_kind="post_compact"),
+            {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "m1"}},
+        )
+        self.assertEqual(
+            codex.format_pre_invocation_output(["m1"], raw_event_name="SessionStart"),
+            {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "m1"}},
+        )
+        self.assertEqual(codex.format_pre_invocation_output([]), {})
+        self.assertEqual(
+            codex.format_pre_tool_use_output("DENY", "blocked"),
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "blocked"}},
+        )
         self.assertEqual(codex.format_pre_tool_use_output("ALLOW"), {})
 
         cursor = ph.get_plugin("cursor")
-        self.assertEqual(cursor.format_pre_invocation_output(["m1"], ["n1"]), {"additional_context": "m1\n\nn1"})
+        self.assertEqual(
+            cursor.format_pre_invocation_output(["m1"], ["n1"]),
+            {"continue": True, "additional_context": "m1\n\nn1"},
+        )
+        self.assertEqual(
+            cursor.format_pre_invocation_output(["m1"], ["n1"], raw_event_name="beforeSubmitPrompt"),
+            {"continue": True, "additional_context": "m1\n\nn1"},
+        )
+        self.assertEqual(
+            cursor.format_pre_invocation_output([], raw_event_name="beforeSubmitPrompt"),
+            {"continue": True},
+        )
+        self.assertEqual(
+            cursor.format_pre_invocation_output(["m1"], raw_event_name="sessionStart", event_kind="post_compact"),
+            {"additional_context": "m1"},
+        )
+        self.assertEqual(
+            cursor.format_pre_invocation_output([], raw_event_name="sessionStart", event_kind="post_compact"),
+            {},
+        )
+        self.assertEqual(
+            cursor.format_pre_invocation_output(["m1"], event_kind="post_compact"),
+            {"additional_context": "m1"},
+        )
+        self.assertEqual(
+            cursor.format_pre_invocation_output([], event_kind="post_compact"),
+            {},
+        )
         self.assertEqual(
             cursor.format_pre_tool_use_output("DENY", "blocked"),
             {"permission": "deny", "user_message": "blocked", "agent_message": "blocked"},
@@ -318,13 +371,20 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertIn("只读投影", deny.get("message", ""))
 
     def test_cross_harness_takeover_sqlite_owner_and_native_pretool_deny(self) -> None:
-        # Unbound ordinary prompt creates zero files / DB.
+        # Unbound ordinary prompt creates zero files / DB (Cursor beforeSubmitPrompt returns {"continue": True}).
         self.assertEqual(
             self.mod.process_hook_payload(
                 {"hook_event_name": "UserPromptSubmit", "session_id": "plain-c", "prompt": "hello"},
                 home=self.home,
             ),
             {},
+        )
+        self.assertEqual(
+            self.mod.process_hook_payload(
+                {"hook_event_name": "beforeSubmitPrompt", "conversation_id": "plain-cur", "workspace_roots": ["/work/c"], "prompt": "hello"},
+                home=self.home,
+            ),
+            {"continue": True},
         )
         self.assertFalse((self.home / core.DB_FILENAME).exists())
 
@@ -346,6 +406,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             {"hook_event_name": "beforeSubmitPrompt", "conversation_id": "cursor-c2", "workspace_roots": ["/work/cursor"], "prompt": "/dev-lead shared-proj"},
             home=self.home,
         )
+        self.assertIs(res_cur.get("continue"), True)
         self.assertIn("触发=takeover", res_cur["additional_context"])
 
         deny_c = self.mod.process_hook_payload(
@@ -367,7 +428,8 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             {"hook_event_name": "UserPromptSubmit", "thread_id": "codex-t3", "prompt": "/dev-lead shared-proj", "cwd": "/work/codex"},
             home=self.home,
         )
-        self.assertIn("触发=takeover", res_x["additionalContext"])
+        self.assertEqual(res_x["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn("触发=takeover", res_x["hookSpecificOutput"]["additionalContext"])
         deny_cur = self.mod.process_hook_payload(
             {"hook_event_name": "preToolUse", "conversation_id": "cursor-c2", "tool_name": "Shell", "tool_input": {"command": "touch a"}},
             home=self.home,
@@ -375,7 +437,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertEqual(deny_cur["permission"], "deny")
         self.assertIn("codex-t3", deny_cur["user_message"])
 
-        # 4. Antigravity takes over -> Codex PreToolUse denied natively.
+        # 4. Antigravity takes over -> Codex PreToolUse denied natively via hookSpecificOutput.
         res_a = self.mod.process_hook_payload(
             {
                 "hookEventName": "PreInvocation",
@@ -392,8 +454,9 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             {"hook_event_name": "PreToolUse", "thread_id": "codex-t3", "tool_name": "shell", "tool_input": {"command": "echo hi"}},
             home=self.home,
         )
-        self.assertEqual(deny_x["decision"], "block")
-        self.assertIn("agy-conv", deny_x["reason"])
+        self.assertEqual(deny_x["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+        self.assertEqual(deny_x["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("agy-conv", deny_x["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_claude_session_start_compact_and_incremental_transcript_scanners(self) -> None:
         transcript = self.root / "claude-t.jsonl"
@@ -424,6 +487,44 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertEqual(
             self.mod.process_hook_payload(
                 {"hook_event_name": "UserPromptSubmit", "session_id": "cl-1", "prompt": "继续", "transcript_path": str(transcript)},
+                home=self.home,
+            ),
+            {},
+        )
+
+        # Codex SessionStart[compact] emits hookSpecificOutput with SessionStart event name.
+        self.mod.process_hook_payload(
+            {"hook_event_name": "UserPromptSubmit", "thread_id": "cx-compact-1", "prompt": "/dev-lead cx-proj"},
+            home=self.home,
+        )
+        cx_cp = self.mod.process_hook_payload(
+            {"hook_event_name": "SessionStart", "source": "compact", "thread_id": "cx-compact-1"},
+            home=self.home,
+        )
+        self.assertEqual(cx_cp["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("触发=compact", cx_cp["hookSpecificOutput"]["additionalContext"])
+
+        # Cursor beforeSubmitPrompt (idle -> {"continue": True}) and sessionStart[compact] (additional_context only).
+        cur_init = self.mod.process_hook_payload(
+            {"hook_event_name": "beforeSubmitPrompt", "conversation_id": "cur-compact-1", "workspace_roots": ["/repo/cur"], "prompt": "/dev-lead cur-proj"},
+            home=self.home,
+        )
+        self.assertIs(cur_init.get("continue"), True)
+        self.assertIn("实例=cur-proj", cur_init["additional_context"])
+        cur_idle = self.mod.process_hook_payload(
+            {"hook_event_name": "beforeSubmitPrompt", "conversation_id": "cur-compact-1", "workspace_roots": ["/repo/cur"], "prompt": "继续"},
+            home=self.home,
+        )
+        self.assertEqual(cur_idle, {"continue": True})
+        cur_cp = self.mod.process_hook_payload(
+            {"hook_event_name": "sessionStart", "source": "compact", "conversation_id": "cur-compact-1", "workspace_roots": ["/repo/cur"]},
+            home=self.home,
+        )
+        self.assertNotIn("continue", cur_cp)
+        self.assertIn("触发=compact", cur_cp["additional_context"])
+        self.assertEqual(
+            self.mod.process_hook_payload(
+                {"hook_event_name": "sessionStart", "source": "startup", "conversation_id": "cur-compact-1"},
                 home=self.home,
             ),
             {},
@@ -468,6 +569,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             check=True,
         )
         out = json.loads(proc.stdout)
+        self.assertIs(out.get("continue"), True)
         self.assertIn("实例=sym-proj", out["additional_context"])
         self.assertNotIn(r"\color{#", out["additional_context"])
 

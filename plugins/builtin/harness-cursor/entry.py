@@ -1,4 +1,4 @@
-"""Cursor builtin Harness plugin (`beforeSubmitPrompt` / `preToolUse`)."""
+"""Cursor builtin Harness plugin (`beforeSubmitPrompt` / `sessionStart` / `preToolUse`)."""
 
 from __future__ import annotations
 
@@ -119,8 +119,16 @@ class CursorPlugin(HarnessPlugin):
         raw_event_name: str = "",
         event_kind: str = "pre_turn",
     ) -> dict[str, Any]:
-        del raw_event_name, event_kind
         parts = [m for m in (*inject_messages, *(user_notices or [])) if m]
+        raw_name = str(raw_event_name or "").strip()
+        is_before_submit = raw_name == "beforeSubmitPrompt" or (
+            event_kind == "pre_turn" and raw_name != "sessionStart"
+        )
+        if is_before_submit:
+            out: dict[str, Any] = {"continue": True}
+            if parts:
+                out["additional_context"] = "\n\n".join(parts)
+            return out
         return {"additional_context": "\n\n".join(parts)} if parts else {}
 
     def format_pre_tool_use_output(self, decision: str, reason: str = "") -> dict[str, Any]:

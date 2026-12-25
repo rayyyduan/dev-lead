@@ -125,6 +125,24 @@ def _upsert_settings_event(hooks: dict[str, Any], event_name: str, target_entry:
     hooks[event_name] = new_entries
 
 
+def _contains_dev_lead_cmd(obj: Any) -> bool:
+    if isinstance(obj, dict):
+        if is_dev_lead_cmd(obj.get("command")):
+            return True
+        return any(_contains_dev_lead_cmd(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_contains_dev_lead_cmd(item) for item in obj)
+    return False
+
+
+def _strip_legacy_dev_lead_key(data: dict[str, Any]) -> bool:
+    legacy = data.get("dev-lead")
+    if isinstance(legacy, dict) and _contains_dev_lead_cmd(legacy):
+        del data["dev-lead"]
+        return True
+    return False
+
+
 def install_hook_for_harness(contrib: dict[str, Any], hook_src: str, path: Path) -> None:
     harness = contrib["harnessId"]
     spec = render_hook_config_spec(contrib.get("hookConfigSpec") or {}, harness, hook_src)
@@ -136,6 +154,7 @@ def install_hook_for_harness(contrib: dict[str, Any], hook_src: str, path: Path)
         root_key = str(spec.get("root_key") or "dev-lead")
         data[root_key] = events
     elif fmt == "settings_hooks_array":
+        _strip_legacy_dev_lead_key(data)
         hooks = data.get("hooks")
         if hooks is None:
             hooks = {}
@@ -199,42 +218,44 @@ def uninstall_hook_for_harness(contrib: dict[str, Any], path: Path) -> None:
         print(f'  [updated] {harness} {path} (removed "{root_key}" entry only)')
         return
 
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        return
     changed = False
-    for event_name, entries in list(hooks.items()):
-        if not isinstance(entries, list):
-            continue
-        new_entries = []
-        event_changed = False
-        for item in entries:
-            if fmt == "settings_hooks_array" and isinstance(item, dict) and isinstance(item.get("hooks"), list):
-                kept_sub = []
-                for sub in item["hooks"]:
-                    if isinstance(sub, dict) and is_dev_lead_cmd(sub.get("command")):
-                        event_changed = True
-                    else:
-                        kept_sub.append(sub)
-                if kept_sub:
-                    if event_changed:
-                        preserved = dict(item)
-                        preserved["hooks"] = kept_sub
-                        new_entries.append(preserved)
-                    else:
+    if fmt == "settings_hooks_array" and _strip_legacy_dev_lead_key(data):
+        changed = True
+
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict):
+        for event_name, entries in list(hooks.items()):
+            if not isinstance(entries, list):
+                continue
+            new_entries = []
+            event_changed = False
+            for item in entries:
+                if fmt == "settings_hooks_array" and isinstance(item, dict) and isinstance(item.get("hooks"), list):
+                    kept_sub = []
+                    for sub in item["hooks"]:
+                        if isinstance(sub, dict) and is_dev_lead_cmd(sub.get("command")):
+                            event_changed = True
+                        else:
+                            kept_sub.append(sub)
+                    if kept_sub:
+                        if event_changed:
+                            preserved = dict(item)
+                            preserved["hooks"] = kept_sub
+                            new_entries.append(preserved)
+                        else:
+                            new_entries.append(item)
+                    elif not item["hooks"]:
                         new_entries.append(item)
-                elif not item["hooks"]:
+                elif isinstance(item, dict) and is_dev_lead_cmd(item.get("command")):
+                    event_changed = True
+                else:
                     new_entries.append(item)
-            elif isinstance(item, dict) and is_dev_lead_cmd(item.get("command")):
-                event_changed = True
-            else:
-                new_entries.append(item)
-        if event_changed:
-            changed = True
-            if new_entries:
-                hooks[event_name] = new_entries
-            else:
-                del hooks[event_name]
+            if event_changed:
+                changed = True
+                if new_entries:
+                    hooks[event_name] = new_entries
+                else:
+                    del hooks[event_name]
 
     if changed:
         atomic_write_json(path, data)

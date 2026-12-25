@@ -3,7 +3,7 @@
   "id": "builtin.harness-cursor",
   "name": "Cursor Harness",
   "version": "1.0.0",
-  "description": "Cursor 客户端适配插件，支持 beforeSubmitPrompt/preToolUse Hook 与 SQLite inbox 投递。",
+  "description": "Cursor 客户端适配插件，支持 beforeSubmitPrompt/sessionStart/preToolUse Hook 与 SQLite inbox 投递。",
   "author": "dev-lead",
   "dataSchemaVersion": 1,
   "compatibility": {
@@ -50,6 +50,11 @@
           "commandTemplate": "{quoted_hook_cmd} --harness cursor",
           "events": {
             "beforeSubmitPrompt": [
+              {
+                "command": "{command}"
+              }
+            ],
+            "sessionStart": [
               {
                 "command": "{command}"
               }

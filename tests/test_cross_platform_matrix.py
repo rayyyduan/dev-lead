@@ -161,10 +161,8 @@ def _extract_pre_turn_text(harness: str, out: dict[str, Any]) -> str:
     if harness == "antigravity":
         steps = out.get("injectSteps") or []
         return "\n".join(str((s.get("systemMessage") or {}).get("systemMessage") or "") for s in steps)
-    if harness == "claude":
+    if harness in ("claude", "codex"):
         return str((out.get("hookSpecificOutput") or {}).get("additionalContext") or "")
-    if harness == "codex":
-        return str(out.get("additionalContext") or "")
     if harness == "cursor":
         return str(out.get("additional_context") or "")
     return ""
@@ -173,11 +171,9 @@ def _extract_pre_turn_text(harness: str, out: dict[str, Any]) -> str:
 def _extract_deny_reason(harness: str, out: dict[str, Any]) -> str | None:
     if harness == "antigravity":
         return str(out.get("reason") or "") if out.get("decision") == "deny" else None
-    if harness == "claude":
+    if harness in ("claude", "codex"):
         hso = out.get("hookSpecificOutput") or {}
         return str(hso.get("permissionDecisionReason") or "") if hso.get("permissionDecision") == "deny" else None
-    if harness == "codex":
-        return str(out.get("reason") or "") if out.get("decision") == "block" else None
     if harness == "cursor":
         return str(out.get("agent_message") or out.get("user_message") or "") if out.get("permission") == "deny" else None
     return None
@@ -262,7 +258,19 @@ class TestFourClientInstallerMatrix(unittest.TestCase):
             codex_hooks = fake_home / ".codex" / "hooks.json"
             codex_hooks.parent.mkdir(parents=True, exist_ok=True)
             codex_hooks.write_text(
-                json.dumps({"user-codex": {"PreToolUse": [{"type": "command", "command": "echo codex-user"}]}}, indent=2) + "\n",
+                json.dumps(
+                    {
+                        "user-codex": {"note": "keep-me"},
+                        "dev-lead": {
+                            "UserPromptSubmit": [{"type": "command", "command": "/old/dev-lead-hook.py --harness codex", "timeout": 5}],
+                        },
+                        "hooks": {
+                            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo codex-user"}]}],
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
                 encoding="utf-8",
             )
             user_state = dev_lead_home / "alpha" / "state.md"
@@ -299,13 +307,25 @@ class TestFourClientInstallerMatrix(unittest.TestCase):
 
             cursor_data = json.loads(cursor_hooks.read_text(encoding="utf-8"))
             self.assertTrue(cursor_data["customFlag"])
-            for ev in ("beforeSubmitPrompt", "preToolUse"):
+            for ev in ("beforeSubmitPrompt", "sessionStart", "preToolUse"):
                 cmds = [e["command"] for e in cursor_data["hooks"][ev] if isinstance(e, dict)]
                 self.assertEqual([c for c in cmds if "dev-lead-hook.py" in c], [f"{expected_quoted} --harness cursor"])
 
             codex_data = json.loads(codex_hooks.read_text(encoding="utf-8"))
-            self.assertIn("user-codex", codex_data)
-            self.assertEqual(codex_data["dev-lead"]["UserPromptSubmit"][0]["command"], f"{expected_quoted} --harness codex")
+            self.assertEqual(codex_data["user-codex"], {"note": "keep-me"})
+            self.assertNotIn("dev-lead", codex_data)
+            self.assertIn("echo codex-user", _extract_claude_cmds(codex_data["hooks"]["PreToolUse"]))
+            for ev in ("UserPromptSubmit", "SessionStart", "PreToolUse"):
+                dl_cmds = [c for c in _extract_claude_cmds(codex_data["hooks"][ev]) if "dev-lead-hook.py" in c]
+                self.assertEqual(dl_cmds, [f"{expected_quoted} --harness codex"])
+            self.assertIsInstance(codex_data["hooks"]["UserPromptSubmit"][0].get("hooks"), list)
+            self.assertEqual(codex_data["hooks"]["SessionStart"][0].get("matcher"), "compact")
+            codex_pre_dl = [
+                item for item in codex_data["hooks"]["PreToolUse"]
+                if isinstance(item, dict) and any("dev-lead-hook.py" in str(sub.get("command", "")) for sub in (item.get("hooks") or []))
+            ]
+            self.assertEqual(len(codex_pre_dl), 1)
+            self.assertEqual(codex_pre_dl[0].get("matcher"), ".*")
 
             meta = json.loads((dev_lead_home / ".install-meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["harnesses"], ["antigravity", "claude", "cursor", "codex"])
@@ -326,9 +346,57 @@ class TestFourClientInstallerMatrix(unittest.TestCase):
             self.assertIn("echo claude-user", claude_settings.read_text(encoding="utf-8"))
             self.assertNotIn("dev-lead-hook.py", cursor_hooks.read_text(encoding="utf-8"))
             self.assertIn("echo cursor-user", cursor_hooks.read_text(encoding="utf-8"))
-            self.assertIn("user-codex", json.loads(codex_hooks.read_text(encoding="utf-8")))
-            self.assertNotIn("dev-lead", json.loads(codex_hooks.read_text(encoding="utf-8")))
+            codex_after = json.loads(codex_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(codex_after["user-codex"], {"note": "keep-me"})
+            self.assertNotIn("dev-lead", codex_after)
+            self.assertNotIn("dev-lead-hook.py", codex_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(_extract_claude_cmds(codex_after["hooks"]["PreToolUse"]), ["echo codex-user"])
             self.assertTrue(user_state.is_file())
+
+    def test_codex_legacy_dev_lead_key_migration_and_user_key_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            dev_lead_home = fake_home / ".local" / "share" / "dev-lead"
+            codex_hooks = fake_home / ".codex" / "hooks.json"
+            codex_hooks.parent.mkdir(parents=True, exist_ok=True)
+
+            # Case 1: Legacy-only ~/.codex/hooks.json (no "hooks" key yet) -> direct uninstall cleans legacy "dev-lead".
+            codex_hooks.write_text(
+                json.dumps(
+                    {
+                        "customTopKey": "keep-1",
+                        "dev-lead": {
+                            "PreToolUse": [
+                                {"matcher": "*", "hooks": [{"type": "command", "command": "/old/dev-lead-hook.py --harness codex", "timeout": 5}]}
+                            ]
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self._run_installer("uninstall", fake_home=fake_home, dev_lead_home=dev_lead_home)
+            after_direct_uninstall = json.loads(codex_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(after_direct_uninstall, {"customTopKey": "keep-1"})
+
+            # Case 2: User-owned unrelated "dev-lead" dict (no dev-lead-hook.py command) must NEVER be touched.
+            user_owned = {
+                "dev-lead": {"note": "my own unrelated key", "command": "/usr/local/bin/my-tool"},
+                "customTopKey": "keep-2",
+            }
+            codex_hooks.write_text(json.dumps(user_owned, indent=2) + "\n", encoding="utf-8")
+            self._run_installer("install", fake_home=fake_home, dev_lead_home=dev_lead_home, harness_spec="codex")
+            after_install = json.loads(codex_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(after_install["dev-lead"], user_owned["dev-lead"])
+            self.assertEqual(after_install["customTopKey"], "keep-2")
+            self.assertIn("UserPromptSubmit", after_install["hooks"])
+
+            self._run_installer("uninstall", fake_home=fake_home, dev_lead_home=dev_lead_home)
+            after_uninstall = json.loads(codex_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(after_uninstall["dev-lead"], user_owned["dev-lead"])
+            self.assertEqual(after_uninstall["customTopKey"], "keep-2")
+            self.assertNotIn("dev-lead-hook.py", codex_hooks.read_text(encoding="utf-8"))
 
     def test_targeted_single_client_install_isolates_other_three(self) -> None:
         config_files = {
@@ -371,6 +439,10 @@ class TestFourClientHookAndGateMatrix(unittest.TestCase):
                 )
                 txt1 = _extract_pre_turn_text(harness, out1)
                 self.assertIn(f"实例={lead_name}", txt1)
+                if harness == "cursor":
+                    self.assertIs(out1.get("continue"), True)
+                if harness in ("claude", "codex"):
+                    self.assertEqual((out1.get("hookSpecificOutput") or {}).get("hookEventName"), "UserPromptSubmit")
                 if harness == "antigravity":
                     self.assertIn(r"\color{#", txt1)
                 else:
@@ -407,6 +479,8 @@ class TestFourClientHookAndGateMatrix(unittest.TestCase):
                 txt2 = _extract_pre_turn_text(harness, out2)
                 self.assertIn("[拍板 P1] 确认三平台发布", txt2)
                 self.assertIn("插件巡检提醒", txt2)
+                if harness == "cursor":
+                    self.assertIs(out2.get("continue"), True)
 
                 out3 = _run_hook_subprocess(
                     home, harness, _pre_turn_payload(harness, sid_cur, "再看一次", str(ws)),
@@ -414,6 +488,10 @@ class TestFourClientHookAndGateMatrix(unittest.TestCase):
                 txt3 = _extract_pre_turn_text(harness, out3)
                 self.assertNotIn("[拍板 P1] 确认三平台发布", txt3)
                 self.assertNotIn("插件巡检提醒", txt3)
+                if harness == "cursor":
+                    self.assertEqual(out3, {"continue": True})
+                else:
+                    self.assertEqual(out3, {})
 
                 # 4. PreToolUse Gate 1 (owner_mismatch): old session denied on write, allowed on read.
                 g1_deny = _run_hook_subprocess(
@@ -486,6 +564,41 @@ class TestFourClientHookAndGateMatrix(unittest.TestCase):
                     home, harness, _pre_tool_payload(harness, sid_cur, "run_command", {"CommandLine": "adb devices"}),
                 )
                 self.assertIsNone(_extract_deny_reason(harness, dev_ok), f"{harness} protected-device-guard must allow probe")
+
+    def test_multi_client_shell_and_write_tool_names_enforced_by_plugin_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            home = root / "dev-lead-home"
+            ws = root / "ws"
+            ws.mkdir(parents=True, exist_ok=True)
+
+            _run_hook_subprocess(home, "codex", _pre_turn_payload("codex", "cx-tools-1", "/dev-lead tools-lead", str(ws)))
+            sync_plugins(home, builtin_dir=BUILTIN_DIR)
+
+            for harness, sid, tool_name, field in (
+                ("claude", "cx-tools-1", "PowerShell", "command"),
+                ("claude", "cx-tools-1", "pwsh", "command"),
+                ("codex", "cx-tools-1", "exec_command", "cmd"),
+                ("codex", "cx-tools-1", "unified_exec", "cmd"),
+            ):
+                deny_fp = _run_hook_subprocess(
+                    home, harness, _pre_tool_payload(harness, sid, tool_name, {field: "git push --force origin main"}),
+                )
+                self.assertIsNotNone(_extract_deny_reason(harness, deny_fp), f"{tool_name} force push must be denied")
+                allow_st = _run_hook_subprocess(
+                    home, harness, _pre_tool_payload(harness, sid, tool_name, {field: "git status"}),
+                )
+                self.assertIsNone(_extract_deny_reason(harness, allow_st), f"{tool_name} git status must be allowed")
+
+            for tool_name in ("StrReplace", "Delete"):
+                deny_env = _run_hook_subprocess(
+                    home, "cursor", _pre_tool_payload("cursor", "cx-tools-1", tool_name, {"path": str(ws / ".env")}),
+                )
+                self.assertIsNotNone(_extract_deny_reason("cursor", deny_env), f"{tool_name} .env write must be denied")
+                allow_ex = _run_hook_subprocess(
+                    home, "cursor", _pre_tool_payload("cursor", "cx-tools-1", tool_name, {"path": str(ws / ".env.example")}),
+                )
+                self.assertIsNone(_extract_deny_reason("cursor", allow_ex), f"{tool_name} .env.example must be allowed")
 
 
 class TestCrossPlatformTransportPathsEnvAndLocking(unittest.TestCase):

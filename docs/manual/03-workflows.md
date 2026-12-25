@@ -101,7 +101,7 @@
 | `builtin.harness-antigravity` | 客户端 | `inproc_python` / `fail_open` | Antigravity 原生 Hook、KaTeX 时间条、`user_markdown` 与 `agentapi` 投递 |
 | `builtin.harness-claude` | 客户端 | `inproc_python` / `fail_open` | Claude Code Hook、transcript 增量扫描、SQLite `inbox` 与可选 CLI 唤醒 |
 | `builtin.harness-codex` | 客户端 | `inproc_python` / `fail_open` | OpenAI Codex Hook、rollout 增量扫描、SQLite `inbox` 与可选 CLI 唤醒 |
-| `builtin.harness-cursor` | 客户端 | `inproc_python` / `fail_open` | Cursor `beforeSubmitPrompt` / `preToolUse` 与 SQLite `inbox` 投递 |
+| `builtin.harness-cursor` | 客户端 | `inproc_python` / `fail_open` | Cursor `beforeSubmitPrompt` / `sessionStart` / `preToolUse` 与 SQLite `inbox` 投递 |
 | `builtin.sync-github` | 云同步 | `subprocess_stdio` / `fail_open` | GitHub Contents API Token / 本机 `gh` CLI 自动回退，SHA 409/422 冲突检测、公开库警告；后端 ID `github`，面板按钮 `sync_now` |
 | `builtin.sync-s3` | 云同步 | `subprocess_stdio` / `fail_open` | 纯标准库 AWS SigV4，兼容 AWS S3 / R2 / MinIO / 阿里云 OSS / 腾讯云 COS / B2，`If-Match`/`If-None-Match` 条件写；后端 ID `s3`，面板按钮 `sync_now` |
 | `builtin.sync-webdav` | 云同步 | `subprocess_stdio` / `fail_open` | 兼容坚果云 / Nextcloud / 群晖等标准 WebDAV，Bearer / Basic 鉴权、逐级 `MKCOL` 建目录与 ETag 冲突检测；后端 ID `webdav`，面板按钮 `sync_now` |

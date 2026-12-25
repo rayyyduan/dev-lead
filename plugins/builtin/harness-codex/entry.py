@@ -153,13 +153,28 @@ class CodexPlugin(HarnessPlugin):
         raw_event_name: str = "",
         event_kind: str = "pre_turn",
     ) -> dict[str, Any]:
-        del raw_event_name, event_kind
         parts = [m for m in (*inject_messages, *(user_notices or [])) if m]
-        return {"additionalContext": "\n\n".join(parts)} if parts else {}
+        if not parts:
+            return {}
+        event_name = str(raw_event_name or "").strip() or (
+            "SessionStart" if event_kind == "post_compact" else "UserPromptSubmit"
+        )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": event_name,
+                "additionalContext": "\n\n".join(parts),
+            }
+        }
 
     def format_pre_tool_use_output(self, decision: str, reason: str = "") -> dict[str, Any]:
         if str(decision or "").strip().upper() == "DENY" and reason:
-            return {"decision": "block", "reason": reason}
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
         return {}
 
     def format_rename_hint(

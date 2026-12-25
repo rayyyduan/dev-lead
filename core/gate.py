@@ -41,10 +41,12 @@ _DISPATCH_TOOLS = frozenset({
 })
 _SHELL_TOOLS = frozenset({
     "run_command", "bash", "shell", "exec", "terminal", "execute_command", "command",
+    "powershell", "pwsh", "exec_command", "unified_exec",
 })
 _WRITE_TOOLS = frozenset({
     "write", "write_file", "write_to_file", "edit", "edit_file", "replace_file_content",
     "multi_replace_file_content", "notebook_edit", "apply_patch", "patch",
+    "strreplace", "delete",
     "delete_file", "remove_file", "mkdir", "move_file", "rename_file",
 }) | _DISPATCH_TOOLS | _SHELL_TOOLS
 
@@ -54,7 +56,8 @@ _PATH_KEYS = frozenset({
     "files", "paths", "destination", "src", "dest",
 })
 _SHELL_WRITE_RE = re.compile(
-    r"(?:>>?|<<|\b(?:tee|sed\s+-i|rm|mv|cp|truncate|touch|chmod|sqlite3|python3?\s+-c)\b)",
+    r"(?:>>?|<<|\b(?:tee|sed\s+-i|rm|mv|cp|truncate|touch|chmod|sqlite3|python3?\s+-c"
+    r"|set-content|add-content|out-file|remove-item|move-item|copy-item|clear-content)\b)",
     re.IGNORECASE,
 )
 _CORE_CLI_CONTROL_RE = re.compile(r"core[/\\]cli\.py\b.*\b(?:handoff|intake|gate|migrate)\b", re.IGNORECASE)

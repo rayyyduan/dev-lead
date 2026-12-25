@@ -733,6 +733,54 @@ class TestPreToolUseHardGates(unittest.TestCase):
             "ALLOW",
         )
 
+    def test_multi_client_tool_classification_and_gates(self) -> None:
+        from core.gate import _classify_tool
+
+        own_state = str(self.home / "lead-a" / "state.md")
+        other_state = str(self.home / "lead-b" / "state.md")
+
+        for shell_tool in ("PowerShell", "pwsh", "exec_command", "unified_exec"):
+            self.assertEqual(_classify_tool(shell_tool, {}), (True, False, True), shell_tool)
+            # Gate 1: stale owner blocked
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-old", "claude", shell_tool, {"command": "echo hi"})["rule"],
+                "owner_mismatch",
+            )
+            # Gate 2: shell write to own state.md blocked; read-only inspection allowed
+            key = "cmd" if shell_tool in ("exec_command", "unified_exec") else "command"
+            write_cmd = f"Set-Content {own_state} hack" if shell_tool.lower() in ("powershell", "pwsh") else f"echo hack >> {own_state}"
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-cur", "codex", shell_tool, {key: write_cmd})["rule"],
+                "readonly_projection",
+            )
+            read_cmd = f"Get-Content {own_state}" if shell_tool.lower() in ("powershell", "pwsh") else f"cat {own_state}"
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-cur", "codex", shell_tool, {key: read_cmd})["decision"],
+                "ALLOW",
+            )
+            # Gate 3: cross-lead read blocked even for read-only shell command
+            other_read = f"Get-Content {other_state}" if shell_tool.lower() in ("powershell", "pwsh") else f"cat {other_state}"
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-cur", "codex", shell_tool, {key: other_read})["rule"],
+                "cross_lead_boundary",
+            )
+
+        other_sum = str(self.home / "lead-b" / "reports" / "T9.summary.md")
+        for write_tool in ("StrReplace", "Delete"):
+            self.assertEqual(_classify_tool(write_tool, {}), (True, False, False), write_tool)
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-old", "cursor", write_tool, {"path": "/tmp/a.py"})["rule"],
+                "owner_mismatch",
+            )
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-cur", "cursor", write_tool, {"path": own_state})["rule"],
+                "readonly_projection",
+            )
+            self.assertEqual(
+                evaluate_pre_tool_use(self.home, "sess-a-cur", "cursor", write_tool, {"path": other_sum})["rule"],
+                "cross_lead_boundary",
+            )
+
 
 class TestCliEndToEnd(unittest.TestCase):
     def setUp(self) -> None:

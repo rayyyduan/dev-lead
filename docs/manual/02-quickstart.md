@@ -58,8 +58,8 @@ cd dev-lead
 | 规范 Skill | `~/.agents/skills/dev-lead`（并按选定/检测结果软链至 `~/.claude`、`~/.cursor`、`~/.codex`、`~/.codebuddy` 的 `skills/dev-lead`） | 软链至仓库 `skills/dev-lead` |
 | Antigravity Hook | `~/.gemini/config/hooks.json` | 仅写入 `"dev-lead"` 键（`PreInvocation` / `PreToolUse`） |
 | Claude Code Hook | `~/.claude/settings.json` | 无损追加 `UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`（附 `--harness claude`） |
-| Cursor Hook | `~/.cursor/hooks.json` | 无损追加 `beforeSubmitPrompt` / `preToolUse`（附 `--harness cursor`） |
-| Codex Hook | `~/.codex/hooks.json` | 仅写入 `"dev-lead"` 键（`UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness codex`） |
+| Cursor Hook | `~/.cursor/hooks.json` | 无损追加 `beforeSubmitPrompt` / `sessionStart` / `preToolUse`（附 `--harness cursor`） |
+| Codex Hook | `~/.codex/hooks.json` | 无损追加 `hooks` 数组（`UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness codex`；自动清理旧版 `"dev-lead"` 遗留键） |
 | Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/` | 选择 Antigravity 时复制（或 `--link-plugin` 软链） |
 | 安装元信息 | `~/.local/share/dev-lead/.install-meta.json` | 原子写入（`0600` 权限），供 `./update.sh` 与面板热更新复用 |
 
