@@ -1,0 +1,96 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.sync-github",
+  "name": "GitHub 云端状态同步",
+  "version": "1.0.0",
+  "description": "通过 GitHub Contents API 或本机 gh CLI 同步便携状态快照，借助文件 SHA 检测并发写入冲突。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.6.0",
+    "requiredCapabilities": ["sync.v1"],
+    "optionalCapabilities": ["ui_state.v1", "panel.slot.v1"]
+  },
+  "runtime": {
+    "mode": "subprocess_stdio",
+    "entry": "bin/run.py",
+    "interpreter": "python3",
+    "timeoutMs": 20000,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {
+    "kernel": ["ui_state.own", "kv.own"],
+    "env": [
+      "DEV_LEAD_SYNC_GITHUB_TOKEN",
+      "GITHUB_TOKEN",
+      "GH_TOKEN",
+      "GH_HOST",
+      "GH_CONFIG_DIR",
+      "DEV_LEAD_GH_BIN",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY"
+    ],
+    "exec": ["gh"],
+    "network": ["api.github.com", "127.0.0.1", "localhost"]
+  },
+  "contributes": {
+    "syncBackends": [
+      {
+        "id": "github",
+        "label": "GitHub 仓库同步",
+        "description": "通过 GitHub Contents API 或本机 gh CLI 读写状态快照，推荐使用私有仓库。",
+        "requiredEnvVars": [],
+        "optionalEnvVars": ["DEV_LEAD_SYNC_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "GH_HOST"]
+      }
+    ],
+    "panelSlots": [
+      {
+        "slot": "overview_card",
+        "cardId": "cloud-sync",
+        "title": "云端状态同步",
+        "allowedActions": ["sync_now"]
+      }
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "required": ["repo"],
+    "properties": {
+      "repo": {
+        "type": "string",
+        "minLength": 3,
+        "description": "目标 GitHub 仓库（owner/repo，强烈建议使用私有仓库）"
+      },
+      "branch": {
+        "type": "string",
+        "minLength": 1,
+        "default": "main",
+        "description": "同步目标分支名"
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "default": "dev-lead/state.v1.json",
+        "description": "仓库内状态快照文件路径"
+      },
+      "apiBaseUrl": {
+        "type": "string",
+        "default": "https://api.github.com",
+        "description": "GitHub REST API 基地址（兼容 GitHub Enterprise）"
+      },
+      "authMode": {
+        "type": "string",
+        "enum": ["auto", "token", "gh"],
+        "default": "auto",
+        "description": "鉴权方式：auto 优先环境变量 Token，无 Token 时自动回退本机 gh CLI"
+      },
+      "allowInsecureHttp": {
+        "type": "boolean",
+        "default": false,
+        "description": "仅本地调试时允许明文 http:// 地址，正式环境请保持 false"
+      }
+    }
+  }
+}
