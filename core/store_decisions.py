@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -74,6 +75,22 @@ def find_decision_row(conn: sqlite3.Connection, decision_ref: str, lead_name: st
     return None
 
 
+_AUTO_DECISION_ID_RE = re.compile(r"^P([1-9]\d*)$")
+
+
+def _next_decision_id(conn: sqlite3.Connection, lead_name: str) -> str:
+    rows = conn.execute(
+        "SELECT decision_id FROM decisions WHERE lead_name = ?",
+        (lead_name,),
+    ).fetchall()
+    max_n = 0
+    for row in rows:
+        match = _AUTO_DECISION_ID_RE.match(str(row["decision_id"] or "").strip())
+        if match:
+            max_n = max(max_n, int(match.group(1)))
+    return f"P{max_n + 1}"
+
+
 def create_decision(
     conn: sqlite3.Connection,
     home: str | Path,
@@ -98,11 +115,11 @@ def create_decision(
         raise ValueError("Decision title must not be empty")
     ts = now_ms()
     stable_id = (id or "").strip() or f"dec-{uuid.uuid4().hex[:12]}"
-    dec_code = (decision_id or "").strip() or f"D-{uuid.uuid4().hex[:6]}"
     lines = body_lines if body_lines is not None else [ln.strip() for ln in str(body or "").splitlines() if ln.strip()]
     body_text = body if body else "\n".join(lines)
     lead = lead_name.strip()
     with tx(conn):
+        dec_code = (decision_id or "").strip() or _next_decision_id(conn, lead)
         conn.execute(
             """
             INSERT INTO decisions (

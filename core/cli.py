@@ -117,6 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--issue-id", default=None)
     p.add_argument("--issue-url", default=None)
     p.add_argument("--options-json", default=None)
+    p.add_argument("--opt", action="append", default=None)
     p.add_argument("--evidences-json", default=None)
     p.add_argument("--since-ms", type=int, default=None)
     p.add_argument("--status", default=None)

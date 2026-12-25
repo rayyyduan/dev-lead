@@ -108,9 +108,10 @@ python3 core/cli.py sync status                                      # 本地纯
 python3 core/cli.py sync export --out ~/dev-lead-snapshot.json       # 导出 0600 便携快照（离线迁移/备份）
 python3 core/cli.py sync import --in ~/dev-lead-snapshot.json --dry-run  # 预览离线合并差异（去 --dry-run 真正落盘）
 
-# 核心任务、实例专属规则、工单与总管派单 CLI
+# 核心任务、待拍板、实例专属规则、工单与总管派单 CLI
 python3 core/cli.py instance list                                    # 查看全部实例与归属信息
 python3 core/cli.py instance upsert --name reviewer --rules "专注安全审计，只报高危项"  # 或 --rules-file role.md
+python3 core/cli.py decision create --lead frontend --title "是否升级依赖？" --opt "A*: 升级 | 已过单测" --opt "B: 暂缓"  # 省 --decision-id 自动分 P#
 python3 core/cli.py intake --ext-ref "#1042" --title "修复登录 401" --cwd /path/to/repo
 python3 core/cli.py handoff --ext-ref "#1042" --from frontend --to backend --note "后端鉴权问题"
 python3 core/cli.py dispatch --from director --to auth-lead --title "修复 OAuth 回调超时" --task-id T12 --depends-on T11

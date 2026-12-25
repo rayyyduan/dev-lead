@@ -15,7 +15,7 @@ description: >-
 2. 主对话按上下文噪音与耗时分流：已有结论直接回答，查状态（分支/HEAD/工作区是否干净/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）主对话直接做；高噪音读取（跨文件检索/全仓摸底/翻大段日志/看视频/根因深挖）、耗时刷屏操作（构建/全量测试/打包/模拟器操控与录屏）、正式写码与多任务并行（多文件开发/重构/写测试与文档/并发多线）及独立审查与验收复核必须委托子代理，仍走 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 双文件交付并仅回传简报。
 3. 同一调查追问原因、证据、风险、影响范围，一律 `send_message` 续问原代理（不限次数）；仅独立任务、职责切换、独立复核或原代理不可用时新建。恢复后首次续问前用 `manage_subagents(list)` 确认。派发边界明确的轻量活（查状态/搜日志/按定稿小改/跑验证构建/代调 CLI）显式传 `Model: "flash"` 提速，其余默认 `inherit`（拿不准不降档）；每次派发独立定档，不沿用上次惯性，`[flash]` 代理不承接升级后的深度追问（遇深另起 `inherit`），`inherit` 代理改完可直接 `send_message` 顺手收尾（如发 MR），不必另起 `flash`。
 4. 主对话只读 ≤8 行简报；子代理写 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 并只回简短结论；状态变更立即更新 `state.md`，派发时记录 `agent=<ID>`（降档代理标 `agent=<ID> [flash]`）与可选 `started:YYYY-MM-DD HH:MM`，任务清理时删除；恢复/接管/长时间静默唤醒时先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）再派新活。
-5. 需要用户拍板时按「一事一条」写入 `state.md` 的 `## 待拍板`（含 `since:`、背景/证据/选项），异步汇报末尾不夹带无关小决策；收到 `[拍板 ...]` 消息时精准执行并从 `## 待拍板` 移除该条。
+5. 需要用户拍板时严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」先调 `core/cli.py decision create`（可用 `--opt` 且可省 `--decision-id` 自动分 `P#`）落盘拿到真实 `P#` 编号，再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）；收到 `[拍板 ...]` 消息时精准执行并调 `decision resolve` 结单。
 <!-- dev-lead:recovery-rules:end -->
 
 > 以上 2–5 条为 Hook 压缩恢复锚点的单一数据源（Single Source of Truth），修改此处即可同步生效。
@@ -71,7 +71,7 @@ description: >-
   - `<name>/state.md` 是 SQLite 内核单向渲染的**只读投影视图**，严禁直接用文本编辑工具手改（会被 `PreToolUse` 硬闸门拦截）；所有结构化状态变更统一通过 `python3 core/cli.py` 执行并自动刷新投影：
     - **实例元数据、专属角色规则与改名确认**：`python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword k1,k2 [--rules "..." | --rules-file <path|->] ` / `python3 core/cli.py instance mark-renamed --name <lead> --session-id <sid> --harness <harness>`
     - **在途任务维护**：`python3 core/cli.py task create|update|complete|delete|list --lead <lead> ...`（派发时记录 `--code`、`--agent-id`、`--model-tier flash`、`--started-at`、`--summary-path`、`--ext-ref`、`--depends-on`）
-    - **待拍板维护**：`python3 core/cli.py decision create|update|resolve|delete|list --lead <lead> ...`
+    - **待拍板维护**：`python3 core/cli.py decision create --lead <lead> --title "..." --opt "A*: ..." --opt "B: ..."`（省略 `--decision-id` 自动分配 `P#`）/ `update|resolve|delete|list`
     - **外部工单 Single Ingress 接入（幂等防撞单）**：`python3 core/cli.py intake --ext-ref <owner/repo#N|URL> --title "..." [--target-lead <lead>] [--body "..."]`
     - **跨管家主责交接**：`python3 core/cli.py handoff --ext-ref <ref> --from <leadA> --to <leadB> [--note "..."]`
     - **总管跨端派单**：`python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." [--body "..."] [--ext-ref <ref>] [--depends-on ...]`
@@ -94,7 +94,7 @@ description: >-
 **压缩随时可能发生，绝不拖到压缩前再补记。** 以下事件发生时顺手调用 `core/cli.py` 原子提交（自动投影只读 `state.md` 并推进 `.rev`，不直接手改 `state.md`）：
 
 1. **收到新任务 / 派发执行者**：调用 `python3 core/cli.py task create --lead <lead> --code T17-1 --title "..." --agent-id <ID> [--model-tier flash] [--ext-ref <ref>] [--depends-on T16] --started-at "YYYY-MM-DD HH:MM" --summary-path reports/T17-1.summary.md`；调查完成后保留任务号，替换执行者用 `task update`，完成交付用 `task complete` / `task delete`。
-2. **需要用户拍板**：按「一事一条」调用 `python3 core/cli.py decision create --lead <lead> --decision-id P1 --title "..." --body "..." --options-json '[...]' --evidences-json '[...]'` 写入待拍板再提问，异步汇报禁止在末尾夹带无关小决策；**待拍板永不因时间久或条数多而被自动淘汰**，仅在用户决策或作废后通过 `decision resolve` / `decision delete` 移除。收到来自决策面板的 `[拍板 <id> · <标题>] ...` 消息时，精准按用户结论推进执行，并立即调 `decision resolve`、必要时同步记入关键决策。首次出现待拍板且侧栏面板已启用时，可在回复末尾轻附一次 `[Dev Lead](sidecar://dev-lead-panel/panel/)`。
+2. **需要用户拍板（先入账再提问、回复必带 `P#`）**：严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」先调 `python3 core/cli.py decision create --lead <lead> --title "..." --body "..." --opt "A*: ..." --opt "B: ..."`（省略 `--decision-id` 时按当前实例历史最大 `P<n>` 自动分配下一个 `P#`，也兼容 `--options-json` / `--evidences-json`），拿到真实 `P#` 编号后再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）。**待拍板永不因时间久或条数多而被自动淘汰**，仅在用户决策或作废后通过 `decision resolve` / `decision delete` 移除。收到来自决策面板的 `[拍板 <id> · <标题>] ...` 消息时，精准按用户结论推进执行，并立即调 `decision resolve`、必要时同步记入关键决策。首次出现待拍板且侧栏面板已启用时，可在回复末尾轻附一次 `[Dev Lead](sidecar://dev-lead-panel/panel/)`。
 3. **用户拍板或拒绝方案**：通过 `python3 core/cli.py instance upsert --name <lead> --key-decision "..."` 沉淀关键决策，防止旧方案反复冒头。
 4. **用户提出长期偏好、本机红线或单管家专属角色**：通用习惯写入全局 `preferences.md`（可云同步）；本机受保护设备 UDID、本地路径或本机覆写写入 `local.md`（永不云同步）；项目共享规范写入仓库根 `.dev-lead.md`（个人习惯放 `.dev-lead.local.md`，已 gitignore）；单大管家专属角色与审查规则通过 `python3 core/cli.py instance upsert --name <lead> --rules "..."`（或 `--rules-file`）写入内核并自动投影至 `state.md`。
 5. **后台监听变更**：通过 `python3 core/cli.py instance upsert --name <lead> --monitor "..."` 记入环境与监听（不搞系统常驻守护进程）；会话重启或换窗口时按此恢复。

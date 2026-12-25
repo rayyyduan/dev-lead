@@ -775,6 +775,77 @@ class TestCliEndToEnd(unittest.TestCase):
         self.assertEqual(gate_deny["decision"], "DENY")
         self.assertEqual(gate_deny["rule"], "ext_ref_collision")
 
+    def test_decision_create_opt_shorthand_and_auto_p_id(self) -> None:
+        self.assertTrue(self._run_cli("instance", "upsert", "--name", "web", "--scope", "前端")["ok"])
+        self.assertTrue(self._run_cli("instance", "upsert", "--name", "api", "--scope", "后端")["ok"])
+
+        # 1) Omitting --decision-id starts at P1 and parses --opt variants cleanly.
+        d1 = self._run_cli(
+            "decision", "create", "--lead", "web", "--title", "选择构建方案",
+            "--opt", "A*: 推荐方案标题 | 可选详细说明",
+            "--opt", "B: 备选方案",
+            "--opt", "C*：中文冒号推荐 | 细节",
+            "--opt", "D：中文普通",
+            "--opt", "E: 带后缀标记（推荐）",
+            "--opt", "F: English tag (recommended) | extra",
+        )
+        self.assertEqual(d1["decision"]["decision_id"], "P1")
+        self.assertEqual(
+            d1["decision"]["options"],
+            [
+                {"key": "A", "label": "推荐方案标题", "detail": "可选详细说明", "recommended": True},
+                {"key": "B", "label": "备选方案", "detail": "", "recommended": False},
+                {"key": "C", "label": "中文冒号推荐", "detail": "细节", "recommended": True},
+                {"key": "D", "label": "中文普通", "detail": "", "recommended": False},
+                {"key": "E", "label": "带后缀标记", "detail": "", "recommended": True},
+                {"key": "F", "label": "English tag", "detail": "extra", "recommended": True},
+            ],
+        )
+
+        # 2) Omitting key prefix auto-assigns A, B, C... and keeps colon in non-key text.
+        d2 = self._run_cli(
+            "decision", "create", "--lead", "web", "--title", "省略前缀测试",
+            "--opt", "直接写文案",
+            "--opt", "*直接写推荐文案",
+            "--opt", "保留现有逻辑：不改接口 | 说明",
+        )
+        self.assertEqual(d2["decision"]["decision_id"], "P2")
+        self.assertEqual(
+            d2["decision"]["options"],
+            [
+                {"key": "A", "label": "直接写文案", "detail": "", "recommended": False},
+                {"key": "B", "label": "直接写推荐文案", "detail": "", "recommended": True},
+                {"key": "C", "label": "保留现有逻辑：不改接口", "detail": "说明", "recommended": False},
+            ],
+        )
+
+        # 3) Resolved P1 + explicit P5 -> next auto ID is P6 (never collides with resolved/pending).
+        self.assertTrue(self._run_cli("decision", "resolve", "--lead", "web", "--decision-id", "P1", "--option", "推荐方案标题")["ok"])
+        d5 = self._run_cli("decision", "create", "--lead", "web", "--decision-id", "P5", "--title", "显式 P5")
+        self.assertEqual(d5["decision"]["decision_id"], "P5")
+        d6 = self._run_cli("decision", "create", "--lead", "web", "--title", "自动递增到 P6")
+        self.assertEqual(d6["decision"]["decision_id"], "P6")
+
+        # 4) Another instance starts independently at P1.
+        api_d1 = self._run_cli("decision", "create", "--lead", "api", "--title", "后端首个拍板")
+        self.assertEqual(api_d1["decision"]["decision_id"], "P1")
+
+        # 5) Mutual exclusion: --opt + --options-json fails cleanly with non-zero exit code.
+        proc = subprocess.run(
+            [
+                sys.executable, str(CLI_PATH), "--home", str(self.home),
+                "decision", "create", "--lead", "web", "--title", "冲突测试",
+                "--opt", "A*: 方案A",
+                "--options-json", json.dumps([{"label": "方案A", "recommended": True}]),
+            ],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        err_payload = json.loads(proc.stderr)
+        self.assertFalse(err_payload["ok"])
+        self.assertIn("--opt", err_payload["error"])
+        self.assertIn("--options-json", err_payload["error"])
+
     def test_empty_home_pure_reads_never_create_db_or_rev(self) -> None:
         dec = build_decisions_snapshot(self.home)
         ov = build_overview_snapshot(self.home)

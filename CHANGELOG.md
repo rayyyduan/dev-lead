@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **低阻力 `decision create --opt` 与自动 `P#` 编号分配（`core/cli.py`、`core/cli_handlers.py`、`core/store_decisions.py`）**：
+  - `core/cli.py decision create`（及 `decision update`）新增可重复短参数 `--opt`，支持 `"A*: 推荐方案标题 | 可选详细说明"`、`"B: 备选方案"`、中英文冒号（`:`/`：`）、`（推荐）`/`(recommended)` 标记，以及省略前缀（`--opt "直接写文案"` / `--opt "*直接写推荐文案"`）时自动按 `A`/`B`/`C` 顺次分配 key；与 `--options-json` 互斥（同时传入返回清晰报错并退出非零），单传 `--options-json` 保持完全兼容。
+  - `create_decision` 在未传 `--decision-id` 时，在同一写事务内扫描当前实例 `decisions` 表全部历史与在途记录，取 `P<正整数>` 最大值递增分配 `P{max_n + 1}`（无记录从 `P1` 起），彻底避免编号碰撞或覆盖旧记录。
+
 ### Changed
 
+- **显性 `P#` 拍板契约写入 Skill 与 SSOT（`skills/dev-lead/SKILL.md`、`hooks/dev-lead-hook.py`、`README.md`、`docs/manual/`）**：
+  - `SKILL.md` SSOT 第 5 条与正文第 3 节第 2 条、`dev-lead-hook.py` `FALLBACK_RECOVERY_RULES` 同步明确：严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须先调 `core/cli.py decision create` 落盘拿到真实 `P#` 编号再在回复中带 `P#` 列出选项，没带 `P#` 即视为漏记违规；收到 `[拍板 ...]` 时精准执行并 `decision resolve`。
 - **主对话直做与子代理委派分流规则升级（`skills/dev-lead/SKILL.md`、`hooks/dev-lead-hook.py`、`README.md`、`docs/manual/`）**：
   - 将原「查证据和工程操作全部委托子代理（无论命令多短）」调整为按上下文噪音与耗时分流：已有结论、状态查询（分支/`HEAD`/工作区/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）由主对话直接完成。
   - 高噪音读取（跨文件检索、全仓摸底、翻大段日志、看视频、根因深挖）、耗时刷屏操作（构建、全量测试、打包、模拟器操控与录屏）、正式写码与多任务并行，以及独立代码审查与验收复核继续委托子代理，仍遵守双文件交付协议（详报 `reports/<id>.md` + ≤ 8 行简报 `reports/<id>.summary.md`，仅回传简报）。

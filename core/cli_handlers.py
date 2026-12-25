@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -212,6 +213,81 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         conn.close()
 
 
+_OPT_KEY_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9_-]{0,15})\s*(\*|[（(]\s*(?:推荐|recommended)\s*[)）])?\s*[:：](?!//)\s*(.*)$",
+    re.IGNORECASE,
+)
+_OPT_REC_PREFIX_RE = re.compile(r"^(?:[（(]\s*(?:推荐|recommended)\s*[)）]\s*)+", re.IGNORECASE)
+_OPT_REC_SUFFIX_RE = re.compile(r"(?:\s*[（(]\s*(?:推荐|recommended)\s*[)）])+$", re.IGNORECASE)
+
+
+def _next_opt_key(used_keys: set[str]) -> str:
+    idx = 0
+    while True:
+        candidate = chr(ord("A") + idx) if idx < 26 else f"OPT{idx + 1}"
+        if candidate not in used_keys:
+            used_keys.add(candidate)
+            return candidate
+        idx += 1
+
+
+def parse_decision_opts(raw_opts: list[str]) -> list[dict[str, Any]]:
+    """Parse `--opt` shorthand items (`KEY*: label | detail`) into option dicts."""
+    staged: list[tuple[str | None, bool, str, str]] = []
+    used_keys: set[str] = set()
+    for raw in raw_opts:
+        text = str(raw or "").strip()
+        if not text:
+            raise ValueError("--opt value must not be empty")
+        head, sep, tail = text.partition("|")
+        head = head.strip()
+        detail = tail.strip() if sep else ""
+        key: str | None = None
+        recommended = False
+        match = _OPT_KEY_RE.match(head)
+        if match:
+            key = match.group(1)
+            used_keys.add(key)
+            recommended = bool(match.group(2))
+            label_part = match.group(3).strip()
+        else:
+            label_part = head
+        if label_part.startswith("*"):
+            recommended = True
+            label_part = label_part[1:].strip()
+        while True:
+            next_label = _OPT_REC_PREFIX_RE.sub("", label_part).strip()
+            if next_label != label_part:
+                recommended = True
+                label_part = next_label
+                continue
+            next_label = _OPT_REC_SUFFIX_RE.sub("", label_part).strip()
+            if next_label != label_part:
+                recommended = True
+                label_part = next_label
+                continue
+            break
+        if not label_part:
+            raise ValueError(f"Invalid --opt {raw!r}: option label must not be empty")
+        staged.append((key, recommended, label_part, detail))
+    return [
+        {"key": k or _next_opt_key(used_keys), "label": lbl, "detail": det, "recommended": rec}
+        for k, rec, lbl, det in staged
+    ]
+
+
+def _resolve_decision_options(args: argparse.Namespace, *, default: Any) -> Any:
+    raw_opts = getattr(args, "opt", None)
+    options_json = getattr(args, "options_json", None)
+    if raw_opts is not None and options_json is not None:
+        raise ValueError("--opt and --options-json are mutually exclusive")
+    if raw_opts is not None:
+        return parse_decision_opts(raw_opts)
+    if options_json is not None:
+        return _jparse(options_json, [])
+    return default
+
+
 def _cmd_decision(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     conn = open_db(home)
     try:
@@ -224,10 +300,11 @@ def _cmd_decision(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             dec = resolve_decision(conn, home, args.decision_id, lead_name=args.lead or None, selected_option=args.option or "", note=args.note or "")
             return {"ok": dec is not None, "decision": dec}
         if act == "create":
+            options = _resolve_decision_options(args, default=[])
             dec = create_decision(
                 conn, home, args.lead, args.title, decision_id=args.decision_id or None,
                 body=args.body or "", issue_id=args.issue_id or "", issue_url=args.issue_url or "",
-                options=_jparse(args.options_json, []), evidences=_jparse(args.evidences_json, []),
+                options=options, evidences=_jparse(args.evidences_json, []),
                 since_ms=args.since_ms,
             )
             return {"ok": True, "decision": dec}
@@ -236,8 +313,9 @@ def _cmd_decision(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             v = getattr(args, k, None)
             if v is not None:
                 fields[k] = v
-        if args.options_json is not None:
-            fields["options"] = _jparse(args.options_json, [])
+        options = _resolve_decision_options(args, default=None)
+        if options is not None:
+            fields["options"] = options
         if args.evidences_json is not None:
             fields["evidences"] = _jparse(args.evidences_json, [])
         dec = update_decision(conn, home, args.decision_id, lead_name=args.lead or None, **fields)

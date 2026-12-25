@@ -154,7 +154,8 @@ python3 core/cli.py sync probe
   python3 core/cli.py task create --lead frontend --code T19 --title "排查移动端滚动" --ext-ref "#2088"
   python3 core/cli.py task complete --task-id <task-id>
 
-  # 结单一条待拍板
+  # 新增或结单一条待拍板（省略 --decision-id 时按实例历史自动分 P#）
+  python3 core/cli.py decision create --lead frontend --title "是否发布桌面端？" --opt "A*: 立即发布 | 校验全绿" --opt "B: 延后"
   python3 core/cli.py decision resolve --lead frontend --decision-id P1 --option "修复并重发 PR"
   ```
 - **不要直接用外部工具手改 `dev-lead.db` 或 `.rev`**：统一通过 `core/cli.py`、面板或大管家对话操作，才能保证事务完整性、只读 `state.md` 同步与面板实时刷新。
