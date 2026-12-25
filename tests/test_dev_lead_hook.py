@@ -22,11 +22,11 @@ if str(REPO_ROOT) not in sys.path:
 import core  # noqa: E402
 
 EXPECTED_TIME_BAR = (
-    r"$$\color{#5e5648}{\footnotesize\text{─}}\;"
-    r"\color{#c8b89d}{\footnotesize\texttt{MM-DD HH:MM}}\;"
-    r"\color{#5e5648}{\footnotesize\text{─}}$$"
+    r"$$\color{#5e5648}{\text{─}}\;"
+    r"\color{#c8b89d}{\texttt{MM-DD HH:MM}}\;"
+    r"\color{#5e5648}{\text{─}}$$"
 )
-EXPECTED_GREETING = r"> 🐱：$\color{#c8b89d}{\footnotesize\text{<随口猫语>}}$"
+EXPECTED_GREETING = r"> 🐱：$\color{#c8b89d}{\text{<随口猫语>}}$"
 
 
 def _load_hook_module():
@@ -454,6 +454,41 @@ class DevLeadHookE2ETest(unittest.TestCase):
             home=self.home,
         )
         self.assertIn("触发=compact", res_fallback["hookSpecificOutput"]["additionalContext"])
+
+    def test_new_template_and_legacy_header_strip_footnotesize(self) -> None:
+        # 1. New instance templates & recovery injection contain no `\footnotesize`, preserving KaTeX colors.
+        _append_jsonl(self.tr_a, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead fresh-cat"})
+        res_new = self._pre_inv(conv_id="conv-fresh", art_dir=self.art_a, transcript=self.tr_a, last_input="/dev-lead fresh-cat")
+        msg_new = res_new["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertNotIn(r"\footnotesize", msg_new)
+        self.assertIn(EXPECTED_TIME_BAR, msg_new)
+        self.assertIn(EXPECTED_GREETING, msg_new)
+
+        # 2. Legacy custom header with `\footnotesize` keeps `\color` and custom cat speech when stripped.
+        legacy_custom = r"> 🐱：$\color{#c8b89d}{\footnotesize\text{旧猫语保留颜色}}$"
+        expected_custom = r"> 🐱：$\color{#c8b89d}{\text{旧猫语保留颜色}}$"
+        self.assertEqual(self.mod.read_instance_header(legacy_custom, style="cat-latex"), expected_custom)
+        self.assertEqual(
+            self.mod.read_instance_header(r"> 🦊：$\color{#e0a96d}{\footnotesize \text{带空格旧前缀}}$", style="cat-latex"),
+            r"> 🦊：$\color{#e0a96d}{\text{带空格旧前缀}}$",
+        )
+        self.assertEqual(self.mod.read_instance_header(legacy_custom, style="cat-plain"), "> 🐱：旧猫语保留颜色")
+        legacy_default = r"> 🐱：$\color{#c8b89d}{\footnotesize\text{<随口猫语>}}$"
+        self.assertEqual(self.mod.read_instance_header(legacy_default, style="minimal"), "")
+        self.assertEqual(self.mod.format_session_title("old-cat", legacy_default, style="minimal"), "[dev-lead] old-cat")
+
+        # 3. Historical DB instance + state.md with `\footnotesize` strips it on recovery (`cat-latex`).
+        conn = core.open_db(self.home)
+        try:
+            core.upsert_instance(conn, self.home, "legacy-cat", header=legacy_custom)
+        finally:
+            conn.close()
+        _append_jsonl(self.tr_b, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead legacy-cat"})
+        res_old = self._pre_inv(conv_id="conv-old", art_dir=self.art_b, transcript=self.tr_b, last_input="/dev-lead legacy-cat")
+        msg_old = res_old["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertNotIn(r"\footnotesize", msg_old)
+        self.assertIn(expected_custom, msg_old)
+        self.assertIn(f"专属前缀：{expected_custom}", msg_old)
 
 
 if __name__ == "__main__":

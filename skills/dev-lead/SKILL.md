@@ -25,9 +25,9 @@ description: >-
 - **消息头与风格预设（每条回复起手）**：默认采用 `cat-latex`（时间填当前本地时间；猫语像窝在键盘边的小猫随口一句，顺着语境或时段自由发挥——搭茬、旁白、吐槽、关心或极简应声都行，3–20 字，不锁句式，禁鸡汤、尬卖萌与 AI 套话）。可在全局 `preferences.md` 中通过 `回复风格：cat-latex | cat-plain | minimal`（或环境变量 `DEV_LEAD_STYLE`）统一切换，单实例可在 `state.md` 用 `专属前缀：` 覆写：
   - **`cat-latex`**（Antigravity 默认，支持 KaTeX `\color`；**KaTeX 猫语防炸铁律**：公式内严禁写反引号 \` 或裸写 % # _ $ { }，英文/标识直接裸写或用「」，非写不可时转义为 `\%` `\#` `\_`）：
     ```markdown
-    $$\color{#5e5648}{\footnotesize\text{─}}\;\color{#c8b89d}{\footnotesize\texttt{12-24 15:14}}\;\color{#5e5648}{\footnotesize\text{─}}$$
+    $$\color{#5e5648}{\text{─}}\;\color{#c8b89d}{\texttt{12-24 15:14}}\;\color{#5e5648}{\text{─}}$$
 
-    > 🐱：$\color{#c8b89d}{\footnotesize\text{顺着日志摸到线头了，这锅不在咱们}}$
+    > 🐱：$\color{#c8b89d}{\text{顺着日志摸到线头了，这锅不在咱们}}$
 
     正文...
     ```

@@ -30,12 +30,12 @@ STYLE_MINIMAL = "minimal"
 VALID_STYLES = frozenset({STYLE_CAT_LATEX, STYLE_CAT_PLAIN, STYLE_MINIMAL})
 
 TIME_DIVIDER_TEMPLATE = (
-    r"$$\color{#5e5648}{\footnotesize\text{─}}\;"
-    r"\color{#c8b89d}{\footnotesize\texttt{MM-DD HH:MM}}\;"
-    r"\color{#5e5648}{\footnotesize\text{─}}$$"
+    r"$$\color{#5e5648}{\text{─}}\;"
+    r"\color{#c8b89d}{\texttt{MM-DD HH:MM}}\;"
+    r"\color{#5e5648}{\text{─}}$$"
 )
 PLAIN_TIME_DIVIDER_TEMPLATE = "--- `MM-DD HH:MM` ---"
-DEFAULT_GREETING_LINE = r"> 🐱：$\color{#c8b89d}{\footnotesize\text{<随口猫语>}}$"
+DEFAULT_GREETING_LINE = r"> 🐱：$\color{#c8b89d}{\text{<随口猫语>}}$"
 PLAIN_GREETING_LINE = "> 🐱：<随口猫语>"
 
 _STYLE_LINE_RE = re.compile(
@@ -45,6 +45,7 @@ _STYLE_LINE_RE = re.compile(
 _KATEX_COLOR_RE = re.compile(
     r"\$\$?\\color\{[^}]+\}\{(?:\\(?:footnotesize|small|normalsize)\s*)?\\text\{([^}]*)\}\}\$\$?"
 )
+_FOOTNOTESIZE_RE = re.compile(r"\\footnotesize(?![A-Za-z])[ \t]*")
 _RECOVERY_BLOCK_RE = re.compile(
     r"<!--\s*dev-lead:recovery-rules:start\s*-->(.*?)<!--\s*dev-lead:recovery-rules:end\s*-->",
     re.DOTALL,
@@ -85,8 +86,12 @@ def resolve_reply_style(prefs_text: str = "", *, supports_katex: bool = True) ->
     return style
 
 
+def _strip_footnotesize(text: str) -> str:
+    return _FOOTNOTESIZE_RE.sub("", text) if r"\footnotesize" in text else text
+
+
 def read_instance_header(header_text: str, style: str = STYLE_CAT_LATEX) -> str:
-    raw = (header_text or "").strip().replace(r"\`", "`")
+    raw = _strip_footnotesize((header_text or "").strip().replace(r"\`", "`"))
     if raw:
         if raw == DEFAULT_GREETING_LINE and style != STYLE_CAT_LATEX:
             return PLAIN_GREETING_LINE if style == STYLE_CAT_PLAIN else ""
@@ -104,7 +109,7 @@ def read_instance_header(header_text: str, style: str = STYLE_CAT_LATEX) -> str:
 
 def format_session_title(lead_name: str, header_text: str = "", style: str = STYLE_CAT_LATEX) -> str:
     name = (lead_name or "").strip()
-    raw = (header_text or "").strip().replace(r"\`", "`")
+    raw = _strip_footnotesize((header_text or "").strip().replace(r"\`", "`"))
     if raw and raw not in (DEFAULT_GREETING_LINE, PLAIN_GREETING_LINE):
         match = _EMOJI_RE.search(raw)
         if match:
@@ -319,7 +324,8 @@ def build_recovery_message(
     if prefs_text:
         lines.append("\n--- 全局偏好与红线 (preferences.md) ---\n" + prefs_text)
     if state_text:
-        injected = _KATEX_COLOR_RE.sub(r"\1", state_text) if style != STYLE_CAT_LATEX and r"\color{" in state_text else state_text
+        cleaned_state = _strip_footnotesize(state_text)
+        injected = _KATEX_COLOR_RE.sub(r"\1", cleaned_state) if style != STYLE_CAT_LATEX and r"\color{" in cleaned_state else cleaned_state
         lines.append(f"\n--- 当前实例只读投影 ({lead}/state.md) ---\n" + injected)
     return "\n".join(lines)
 
