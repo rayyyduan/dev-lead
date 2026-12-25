@@ -23,7 +23,10 @@ from .compat import SUPPORTED_CAPABILITIES
 from .manifest import ManifestError, compute_plugin_tree_sha256
 from .store import clear_plugin_ui_state, get_plugin_kv, put_plugin_kv, put_plugin_ui_state, set_plugin_cursor
 
-SAFE_BASE_ENV_KEYS: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR")
+SAFE_BASE_ENV_KEYS: tuple[str, ...] = (
+    "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "XDG_CONFIG_HOME",
+)
 WINDOWS_SAFE_BASE_ENV_KEYS: tuple[str, ...] = (
     "SYSTEMROOT", "COMSPEC", "USERPROFILE", "TEMP", "TMP",
     "PATHEXT", "WINDIR", "APPDATA", "LOCALAPPDATA",

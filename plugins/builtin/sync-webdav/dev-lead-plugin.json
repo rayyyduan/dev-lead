@@ -27,7 +27,10 @@
       "DEV_LEAD_SYNC_WEBDAV_PASSWORD",
       "HTTP_PROXY",
       "HTTPS_PROXY",
-      "NO_PROXY"
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy"
     ],
     "network": [
       "dav.jianguoyun.com",

@@ -187,7 +187,7 @@ def sync_plugins(
                     layer=layer, manifest=manifest, disk_sha=disk_sha, compat_res=compat_res,
                     existing=existing, stored_data_schema=stored_schema, now_ms_val=ts,
                 )
-                approved = existing["permissions_approved"] if existing else (manifest.permissions if layer == "builtin" else {})
+                approved = manifest.permissions if layer == "builtin" else (existing["permissions_approved"] if existing else {})
                 record = upsert_plugin_record(conn, {
                     "id": pid, "version": manifest.version, "source_layer": layer,
                     "root_path": str(root_path), "manifest": manifest.to_dict(),

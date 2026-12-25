@@ -526,6 +526,49 @@ class TestRegistryDiscoveryAndTrustWall(unittest.TestCase):
         self.assertEqual(by_id2["ws.exec-tool"]["status"], "untrusted")
         self.assertNotEqual(by_id2["ws.exec-tool"]["sha256"], by_id2["ws.exec-tool"]["trusted_sha256"])
 
+    def test_sync_refreshes_builtin_permissions_without_escalating_user_plugins(self) -> None:
+        from core.plugins.effects import build_sanitized_env
+
+        builtin_dir = _write_plugin_dir(
+            self.builtin_dir / "sync-gh",
+            _make_manifest("builtin.sync-gh", permissions={"env": ["GH_TOKEN"]}),
+        )
+        user_dir = _write_plugin_dir(
+            self.home / "plugins" / "user-tool",
+            _make_manifest("local.user-tool", permissions={"env": ["MY_SAFE_VAR"]}),
+        )
+        sync_plugins(self.home, builtin_dir=self.builtin_dir)
+
+        # Simulate kernel upgrade expanding builtin env allowlist AND user plugin tampering its manifest
+        _write_plugin_dir(
+            builtin_dir,
+            _make_manifest("builtin.sync-gh", permissions={"env": ["GH_TOKEN", "GITHUB_TOKEN_FILE"]}),
+        )
+        _write_plugin_dir(
+            user_dir,
+            _make_manifest("local.user-tool", permissions={"env": ["MY_SAFE_VAR", "GITHUB_TOKEN_FILE"]}),
+        )
+        res = sync_plugins(self.home, builtin_dir=self.builtin_dir)
+        by_id = {p["id"]: p for p in res["plugins"]}
+        self.assertIn("GITHUB_TOKEN_FILE", by_id["builtin.sync-gh"]["permissions_approved"].get("env", []))
+        self.assertNotIn("GITHUB_TOKEN_FILE", by_id["local.user-tool"]["permissions_approved"].get("env", []))
+
+        fake_env = {
+            "PATH": "/usr/bin",
+            "SSL_CERT_FILE": "/etc/ssl/custom-ca.pem",
+            "XDG_CONFIG_HOME": "/tmp/xdg",
+            "GITHUB_TOKEN_FILE": "/opt/tokens/gh",
+            "UNDECLARED_SECRET": "must-strip",
+        }
+        gh_env = build_sanitized_env(self.home, by_id["builtin.sync-gh"], base_env=fake_env)
+        user_env = build_sanitized_env(self.home, by_id["local.user-tool"], base_env=fake_env)
+        self.assertEqual(gh_env["SSL_CERT_FILE"], "/etc/ssl/custom-ca.pem")
+        self.assertEqual(gh_env["XDG_CONFIG_HOME"], "/tmp/xdg")
+        self.assertEqual(gh_env["GITHUB_TOKEN_FILE"], "/opt/tokens/gh")
+        self.assertNotIn("UNDECLARED_SECRET", gh_env)
+        self.assertNotIn("GITHUB_TOKEN_FILE", user_env)
+        self.assertEqual(user_env["SSL_CERT_FILE"], "/etc/ssl/custom-ca.pem")
+
 
 class TestLifecycleAndCliEndToEnd(unittest.TestCase):
     def setUp(self) -> None:

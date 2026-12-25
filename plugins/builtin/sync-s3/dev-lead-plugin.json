@@ -30,7 +30,10 @@
       "AWS_SESSION_TOKEN",
       "HTTP_PROXY",
       "HTTPS_PROXY",
-      "NO_PROXY"
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy"
     ],
     "network": [
       "*.amazonaws.com",

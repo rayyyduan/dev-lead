@@ -25,12 +25,16 @@
       "DEV_LEAD_SYNC_GITHUB_TOKEN",
       "GITHUB_TOKEN",
       "GH_TOKEN",
+      "GITHUB_TOKEN_FILE",
       "GH_HOST",
       "GH_CONFIG_DIR",
       "DEV_LEAD_GH_BIN",
       "HTTP_PROXY",
       "HTTPS_PROXY",
-      "NO_PROXY"
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy"
     ],
     "exec": ["gh"],
     "network": ["api.github.com", "127.0.0.1", "localhost"]

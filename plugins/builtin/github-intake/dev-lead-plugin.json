@@ -21,7 +21,16 @@
   },
   "permissions": {
     "kernel": ["intake.write", "ui_state.own", "kv.own", "tasks.read"],
-    "env": ["GH_HOST", "GITHUB_TOKEN", "DEV_LEAD_GH_BIN", "DEV_LEAD_GITHUB_REPOS", "DEV_LEAD_STALE_PR_HOURS"],
+    "env": [
+      "GH_HOST",
+      "GITHUB_TOKEN",
+      "GH_TOKEN",
+      "GITHUB_TOKEN_FILE",
+      "GH_CONFIG_DIR",
+      "DEV_LEAD_GH_BIN",
+      "DEV_LEAD_GITHUB_REPOS",
+      "DEV_LEAD_STALE_PR_HOURS"
+    ],
     "exec": ["gh"],
     "network": ["api.github.com"]
   },
