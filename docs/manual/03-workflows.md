@@ -143,11 +143,11 @@ python3 core/cli.py x health-patrol                      # 执行 repo-health-pa
 python3 core/cli.py x daily-brief --lead dev-lead-core   # 执行 local-daily-brief 日报命令
 ```
 
-> 内核锁定了 `migrate`、`task`、`decision`、`gate`、`intake`、`plugin`、`sync`、`x` 等 18 个保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
+> 内核锁定了 `task`、`decision`、`gate`、`intake`、`plugin`、`sync`、`x` 等 17 个保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
 
 ## 多机云端状态同步（GitHub / S3 / WebDAV 与离线导入导出）
 
-在公司电脑、家用电脑、云端开发机之间切换时，切勿直接把 `dev-lead.db` 丢进同步盘覆盖（会破坏 SQLite WAL 并把本机路径、会话归属串到另一台机器）。`v0.7.0` 内置了零外部依赖的 **`sync.v1` 云端状态同步体系**：默认纯本地、零网络；启用后按需显式同步，内核独占 SQLite 写权，存储后端插件只做纯传输。
+在公司电脑、家用电脑、云端开发机之间切换时，切勿直接把 `dev-lead.db` 丢进同步盘覆盖（会破坏 SQLite WAL 并把本机路径、会话归属串到另一台机器）。`dev-lead` 内置了零外部依赖的 **`sync.v1` 云端状态同步体系**：默认纯本地、零网络；启用后按需显式同步，内核独占 SQLite 写权，存储后端插件只做纯传输。
 
 ### 同步边界：哪些数据会同步，哪些坚决留在本机
 

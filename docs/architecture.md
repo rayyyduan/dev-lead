@@ -1,6 +1,6 @@
 # Architecture & Design Rationale
 
-`dev-lead`（`v0.7.0`）坚持 **零外部运行时依赖**（仅使用 Python 3.12 标准库含 `sqlite3`、Node.js 20+ 内置模块与浏览器原生 ESM/CSS），采用 **微内核 + 插件化** 分层架构，把「SQLite WAL 核心内核、云端状态同步与插件控制面、多端插件化 Hook、极薄 Node HTTP/SSE 网关、受控 SDUI 面板前端、仓库工程门禁」彻底解耦，全仓 112 份源码文件全部控制在 **≤ 500 行**（零历史豁免），13 份内置与示范插件清单全部通过机器校验。
+`dev-lead`（`v0.0.1`）坚持 **零外部运行时依赖**（仅使用 Python 3.12 标准库含 `sqlite3`、Node.js 20+ 内置模块与浏览器原生 ESM/CSS），采用 **微内核 + 插件化** 分层架构，把「SQLite WAL 核心内核、云端状态同步与插件控制面、多端插件化 Hook、极薄 Node HTTP/SSE 网关、受控 SDUI 面板前端、仓库工程门禁」彻底解耦，全仓源码文件全部控制在 **≤ 500 行**（零历史豁免），13 份内置与示范插件清单全部通过机器校验。
 
 ---
 
@@ -12,7 +12,7 @@ flowchart TB
         SKILL["skills/dev-lead/SKILL.md (SSOT Recovery Rules)"]
         DB["~/.local/share/dev-lead/dev-lead.db (7 Core Tables + 4 Isolated Plugin Tables, 0600) + .rev"]
         PROJ["Readonly <name>/state.md + preferences.md + reports/*.md"]
-        CORE["core/ (schema, store, projection, migration, gate, watchdog, router, snapshots, sync*, cli.py)"]
+        CORE["core/ (schema, store, projection, gate, watchdog, router, snapshots, sync*, cli.py)"]
         PHOST["core/plugins/ (compat, manifest, store, registry, lifecycle, runner, effects, pump, ui_slots, sync_config, sync_runner, doctor)"]
     end
 
@@ -55,7 +55,7 @@ flowchart TB
     APP --> HTTP
     CSS --> APP
     STD -. "Verify versions, SSOT, <=500 lines, 13 manifests" .-> SKILL
-    STD -. "Verify 3-way version sync" .-> ROOT
+    STD -. "Verify 4-way version sync" .-> ROOT
 ```
 
 ### 各层职责与依赖边界
@@ -85,7 +85,7 @@ flowchart TB
     - `run_patrols` 按清单 `defaultIntervalSec` 与游标节流执行巡检；`run_plugin_action` 强制校验 `allowedActions` 白名单（越权立即抛 `PermissionError`），其中云同步插件的 `action: "sync_now"` 直调 `sync_runner.sync_now`；
     - `ui_slots.py` 纯只读归组未过期 `plugin_ui_state` 至 4 槽位并精确匹配 `(slot, cardId)` 的 `allowedActions`，同时为处于冷却期的 `tripped` 插件合成轻量顶栏警告胶囊。
 - **唯一写入口与领域单一实现（`core/cli.py`、`cli_handlers.py`、`cli_plugin_handlers.py`、`cli_sync_handlers.py`）**：
-  - 除原有内核命令（`migrate`、`decisions-snapshot`、`overview-snapshot`、`decision-submit`、`decision-snooze`、`pending-ack-clear`、`instance`、`task`、`decision`、`intake`、`handoff`、`dispatch`、`inbox-drain`、`events`、`gate`）外，提供 `plugin list|sync|enable|disable|trust|doctor|install|upgrade|downgrade|uninstall|pump-events|run-patrols|action`、`sync backends|status|configure|probe|pull|push|now|export|import` 与扩展命令入口 `x <cmd>`（硬锁定 18 个核心命令禁插件覆盖）。
+  - 除基础内核命令（`decisions-snapshot`、`overview-snapshot`、`decision-submit`、`decision-snooze`、`pending-ack-clear`、`instance`、`task`、`decision`、`intake`、`handoff`、`dispatch`、`inbox-drain`、`events`、`gate`）外，提供 `plugin list|sync|enable|disable|trust|doctor|install|upgrade|downgrade|uninstall|pump-events|run-patrols|action`、`sync backends|status|configure|probe|pull|push|now|export|import` 与扩展命令入口 `x <cmd>`（硬锁定 17 个核心命令禁插件覆盖）。
   - 单向只读 `<name>/state.md` 投影（`core/projection.py`）、5 态任务健康引擎（`core/watchdog.py`）、零 Token 路由与名录（`core/router.py` + `core/directory.py`）、纯只读快照（`core/snapshots.py`）继续由内核单一实现。
 - **`PreToolUse` 运行时硬闸门 + 插件闸门链（`core/gate.py`）**：
   - 4 条内核硬红线永远最先判且返回 `DENY` 立即短路，任何插件无权改判 `ALLOW`：`owner_mismatch`、`readonly_projection`、`cross_lead_boundary`、`ext_ref_collision`。
@@ -112,7 +112,7 @@ flowchart TB
 
 可通过 Antigravity Sidecar 托管启动，或由 `scripts/dev-lead-panel.sh` 以独立本机服务运行（`127.0.0.1` + 随机 24 字节 Token + `0600` `.panel-url`）。
 
-- **组合根（`server.mjs`）**：启动前调用 `kernelClient.ensureMigratedIfLegacy()`，装配路由、SSE Hub、`.rev` 监听器与托管更新调度器。
+- **组合根（`server.mjs`）**：装配路由、SSE Hub、`.rev` 监听器与托管更新调度器。
 - **HTTP 层（`lib/http/`，7 模块）**：
   - `router.mjs`：声明式路由分发、严格静态白名单托管（含 `styles/*.css` 11 份与 `client/*.js` 17 份）、`/api/file` 内核白名单代理与 `/health`；
   - `api-handlers.mjs`、`plugin-handlers.mjs`、`update-handlers.mjs`：极薄代理处理器；`plugin-handlers.mjs` 提供受 Token/Cookie 鉴权与 64 KiB 请求体上限保护的 `GET /api/plugins` 与 `POST /api/plugins/:id/action`（内核 `allowedActions` 越权拒绝返回 `403`，成功后广播 SSE `state_changed`，支持云同步卡片「立即同步」`sync_now`）；
@@ -133,7 +133,7 @@ flowchart TB
 
 #### Layer 5 · 工程门禁与双页官网编译器（`scripts/` + `.githooks/` + CI）
 
-- **`scripts/check-standards.py`（配合 `standards_git.py`、`standards_repo.py`、`standards_plugins.py`）**：零依赖校验提交格式、分支名、三处版本号同步、发布 tag、`SKILL.md`↔Hook SSOT、暂存区卫生、全仓 112 份源码 **≤ 500 行硬上限**（`LEGACY_LINE_LIMITS = {}`，零历史豁免），以及 `--plugin-manifests` 校验全仓 13 份 `dev-lead-plugin.json`（含 `contributes.syncBackends` 规范校验）。
+- **`scripts/check-standards.py`（配合 `standards_git.py`、`standards_repo.py`、`standards_plugins.py`）**：零依赖校验提交格式、分支名、四处版本号同步（含 `core/utils.py` 及插件 `minKernelVersion`）、发布 tag、`SKILL.md`↔Hook SSOT、暂存区卫生、全仓源码 **≤ 500 行硬上限**（`LEGACY_LINE_LIMITS = {}`，零历史豁免），以及 `--plugin-manifests` 校验全仓 13 份 `dev-lead-plugin.json`（含 `contributes.syncBackends` 规范校验）。
 - **`scripts/build-site.py`**：基于 `docs/manual/` 与 `site/src/` 零依赖编译双页静态官网——输出 `site/dist/index.html`、`site/dist/docs.html` 与 `.nojekyll`。
 
 ---
@@ -209,4 +209,4 @@ flowchart LR
 | **三层发现与工作区信任墙** | `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `.dev-lead/plugins/`；工作区可执行插件默认 `untrusted` 并锁 SHA-256 | 用户私有定制与 `./update.sh` 洁净工作区检查互不打架，同时防止克隆陌生仓库时静默执行恶意代码。 |
 | **热路径零开销与分级熔断** | 内核 4 红线永远先判；`pre_tool_filter` 内存预筛；`fail_open` 3 次熔断、`fail_closed` 永不自动熔断放行 | 普通命令不触发插件加载，高敏安全闸门（如真机护栏）遇异常宁拦勿放，且给出清晰逃生命令。 |
 | **4 槽位受控 SDUI 与向前降级** | 6 种受控 v1 原语、全量转义、`http`/`https` 白名单、未知 `kind` 降级渲染 `title + fallbackText` | 彻底封死第三方任意 JS/CSS 注入带来的 XSS 与样式割裂，同时保证老面板遇到新版插件不白屏不报错。 |
-| **零历史技术债与清单机检** | `LEGACY_LINE_LIMITS = {}` + 全仓 112 份源码 ≤ 500 行 + `--plugin-manifests` 机检 13 份清单 | 从源头锁住模块体积与插件协议卫生，确保「新增功能 = 新增插件」长期可维护。 |
+| **零历史技术债与清单机检** | `LEGACY_LINE_LIMITS = {}` + 全仓源码 ≤ 500 行 + `--plugin-manifests` 机检 13 份清单 | 从源头锁住模块体积与插件协议卫生，确保「新增功能 = 新增插件」长期可维护。 |

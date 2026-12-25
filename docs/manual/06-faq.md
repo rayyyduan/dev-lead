@@ -206,9 +206,8 @@ python3 core/cli.py plugin doctor
 python3 core/cli.py sync backends
 ```
 
-- **从 v0.6.0 升到 v0.7.0**：延续 Schema v2 零表结构变动，升级后自动发现新增的 3 个内置云同步插件，未配置云同步时零网络开销、零行为变更；随时可运行 `sync configure --disable` 停用。
-- **从 v0.5.0 升到 Schema v2**：Schema v2 只新增 4 张隔离插件表，既有 7 张核心表零改动，且 `min_reader_schema_version = 1`；首次迁移前内核自动调用 SQLite `conn.backup()` 保存 `0600` 热备 `~/.local/share/dev-lead/dev-lead.db.bak-v1`。如需回退至 v0.5.0，直接切回旧版本代码即可安全继续读写核心表，或用热备文件恢复。
-- **从 v0.4.0 跨版本升级**：`core/migration.py` 会将原有散落的 `state.md`、`.owner`、`.owner.json`、`.snooze.json`、`.pending-ack.json`、`inbox.jsonl`、`events.jsonl` 与 `.sessions/*` 无损导入 `dev-lead.db`，**原始文件一律完整保留不删除**，重复运行幂等安全。
+- **Schema 变更与自动热备**：本地数据库固定使用 SQLite WAL Schema v2（7 张核心表 + 4 张隔离插件表，且 `min_reader_schema_version = 1`）；首次触发 Schema 顺序迁移或云同步合并落盘前，内核都会先调用 SQLite `conn.backup()` 保存 `0600` 热备文件，保障本机已有账本随时可恢复。
+- **未启用云同步零干扰**：未配置云同步时全程纯本地运行、零网络开销；已配置时可随时执行 `python3 core/cli.py sync configure --disable` 停用。
 
 ### 标准卸载（完整保留历史状态与私有插件）
 

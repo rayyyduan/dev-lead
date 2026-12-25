@@ -22,10 +22,7 @@ cd dev-lead
 
 `./install.sh` 由插件清单驱动（读取 `plugins/builtin/harness-*/` 及用户层 `$DEV_LEAD_HOME/plugins/` 的 `dev-lead-plugin.json`）：直接运行 `./install.sh` 等价于 `./install.sh --harness auto`，会始终安装 Antigravity 配置与规范 Skill（`~/.agents/skills/dev-lead`），同时自动检测本机已存在的 `~/.claude`、`~/.cursor`、`~/.codex`（若 `~/.codebuddy` 存在也会软链 Skill）以及已安装的自定义客户端插件，无损注册各端 Hook，绝不覆盖你原有的其他配置。
 
-> **老版本（v0.4.0 / v0.5.0 / v0.6.0）无损升级**：
-> - 从 **v0.6.0 升到 v0.7.0**：沿用 Schema v2 零表结构改动，运行 `./update.sh` 快进更新后自动执行 `plugin sync` 即可发现新增的 3 个云端状态同步内置插件，未配置云同步时零网络开销。
-> - 从 **v0.5.0 升到 Schema v2**：首次读写数据库时会自动通过 SQLite `conn.backup()` 生成 `0600` 热备 `~/.local/share/dev-lead/dev-lead.db.bak-v1`，再幂等新增 4 张隔离插件表，核心 7 张表零结构改动。
-> - 从 **v0.4.0 跨版本升级**：首次触发 Hook 或打开面板时会自动执行幂等无损迁移，把旧版散落文件全部导入 `dev-lead.db` 且保留原文件不删；也可随时手动运行 `python3 core/cli.py migrate`。
+> **日常安全更新**：后续拉取更新只需在仓库根目录运行 `./update.sh`，脚本会在受控干净分支上快进拉取、同步已装组件并自动运行 `plugin sync` 刷新插件索引；未配置云同步时全程零网络开销。
 
 ### 按客户端指定安装选项
 

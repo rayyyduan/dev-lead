@@ -31,7 +31,7 @@ python3 scripts/check-standards.py --all
 `^(feat|fix|refactor|perf|ui|polish|docs|test|chore|ci|build|release)/[a-z0-9][a-z0-9._-]{1,62}$`
 （同时白名单放行 `main`、`master`、`dev`、`HEAD`）。
 
-示例：`feat/multi-harness`、`fix/narrow-popover`、`refactor/sidecar-layers`、`docs/standards`、`chore/ci`、`release/v0.4.0`。
+示例：`feat/multi-harness`、`fix/narrow-popover`、`refactor/sidecar-layers`、`docs/standards`、`chore/ci`、`release/v0.0.1`。
 
 合并后清理：
 
@@ -79,7 +79,8 @@ git commit -m "docs(standards): adopt dev/main dual-track workflow"
 
 ## 4. 版本、SSOT、行尾与工程红线
 
-1. **三处版本号严格一致**：发版或升版本时，以下三处必须同步修改且保持相同 SemVer：
+1. **四处版本号严格一致**：发版或升版本时，以下四处必须同步修改且保持相同 SemVer（内置/示例插件的 `minKernelVersion` 也须 `<= KERNEL_VERSION`）：
+   - `core/utils.py`（`KERNEL_VERSION`）
    - `plugins/dev-lead-panel/plugin.json`（`"version"`）
    - `plugins/dev-lead-panel/sidecars/panel/package.json`（`"version"`）
    - `plugins/dev-lead-panel/sidecars/panel/server.mjs`（`SERVICE_VERSION`）

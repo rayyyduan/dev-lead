@@ -46,7 +46,7 @@ description: >-
 
 ## 2. 多实例状态内核与会话接管
 
-所有持久状态统一由 `~/.local/share/dev-lead/dev-lead.db`（SQLite WAL 事务内核，0600 权限，纯 Python 3.12 标准库零外依）作为单一事实源，每次提交自动投影只读 `<name>/state.md` 供人眼速览与低 Token 恢复；老版本 v0.4.0 散落文件会在 Hook 首次运行时自动无损迁移（`ensure_migrated`）：
+所有持久状态统一由 `~/.local/share/dev-lead/dev-lead.db`（SQLite WAL 事务内核，0600 权限，纯 Python 3.12 标准库零外依）作为单一事实源，每次提交自动投影只读 `<name>/state.md` 供人眼速览与低 Token 恢复：
 
 ```text
 ~/.local/share/dev-lead/

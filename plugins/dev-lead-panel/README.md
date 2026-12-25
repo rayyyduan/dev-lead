@@ -1,14 +1,13 @@
 # Dev Lead Panel (`dev-lead-panel`)
 
-Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot Plugin SDUI" Web UI for [dev-lead](https://github.com/rayyyduan/dev-lead) (v0.7.0, zero npm dependencies, ultra-thin Node.js HTTP/SSE gateway over Python SQLite WAL microkernel + modular native browser ESM/CSS).
+Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot Plugin SDUI" Web UI for [dev-lead](https://github.com/rayyyduan/dev-lead) (v0.0.1, zero npm dependencies, ultra-thin Node.js HTTP/SSE gateway over Python SQLite WAL microkernel + modular native browser ESM/CSS).
 
 既可作为 Antigravity Desktop 的原生 Aux-Pane Sidecar 插件运行，也可通过仓库根目录 `./scripts/dev-lead-panel.sh --open` 脱离桌面端独立启动，为 Antigravity、Claude Code、Codex、Cursor 及自定义 Harness 插件提供统一的决策拍板、在途监控、云端状态同步与插件扩展工作台。
 
-## 核心功能（v0.7.0）
+## 核心功能
 
 - **极薄网关架构（直连 `core/cli.py` SQLite WAL Schema v2 内核）**：
-  - 启动时自动调用 `core/cli.py migrate` 幂等无损迁移旧数据至 `~/.local/share/dev-lead/dev-lead.db`（原文件原样保留，升级 Schema v2 自动保留 `dev-lead.db.bak-v1` 热备）；
-  - 所有快照查询、拍板记录、稍后处理、待消化追踪、审计日志、云端状态同步与插件状态查询统一走 SQLite 事务，Node 端仅通过 `rev-watcher.mjs` 监听 `.rev` 与 `preferences.md` 推送 SSE（80ms 防抖），彻底消除文件回声风暴；
+  - 所有快照查询、拍板记录、稍后处理、待消化追踪、审计日志、云端状态同步与插件状态查询统一走 `~/.local/share/dev-lead/dev-lead.db` SQLite 事务，Node 端仅通过 `rev-watcher.mjs` 监听 `.rev` 与 `preferences.md` 推送 SSE（80ms 防抖），彻底消除文件回声风暴；
   - 前端拆为 `styles/` 下 11 份独立 CSS 模块（含 `plugin-slots.css`）与 `client/` 下 17 份原生浏览器 ESM 模块（含 `render-plugin-slots.js`），每份文件均严格控制在 ≤ 500 行以内。
 - **4 槽位受控 SDUI 插件渲染器（零任意 JS/CSS 注入）**：
   - 内核 `core/plugins/ui_slots.py` 在 `/api/decisions` 与 `/api/overview` 快照中纯只读装配 `pluginSlots`（老快照缺少该字段时静默隐藏空槽），覆盖 **4 个固定语义槽位**：
@@ -62,7 +61,7 @@ Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot P
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /health` | 健康检查，返回 `service`、`version`（`0.7.0`）、`port`、`pid`、`devLeadHome`、`tokenRequired`、`updateMode`、`uptimeMs` |
+| `GET /health` | 健康检查，返回 `service`、`version`（`0.0.1`）、`port`、`pid`、`devLeadHome`、`tokenRequired`、`updateMode`、`uptimeMs` |
 | `GET /api/decisions` | 转发 `core/cli.py decisions-snapshot` 获取当前 Scope 下的待拍板队列、实例元数据、`harnesses` 声明式徽标元数据、4 槽位只读 `pluginSlots`、稍后处理项与等待消化项；纯只读不写盘 |
 | `GET /api/overview` | 转发 `core/cli.py overview-snapshot` 获取「在途总览」结构化数据：含 Watchdog 5 态健康评估、最新简报（≤ 4 条）、审计记录（≤ 6 条）、`harnesses` 元数据与 4 槽位只读 `pluginSlots`（含 `cloud-sync` 卡片）；纯只读不写盘 |
 | `GET /api/plugins` | 透传 `core/cli.py plugin list`（支持 `?status=` / `?layer=` 过滤），返回已登记插件清单、运行状态、兼容结果与熔断诊断 |
@@ -74,7 +73,6 @@ Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot P
 | `POST /api/update/apply` | 委托 `update.sh --json` 执行安全快进更新或 `--force-sync`（同步后自动幂等 `plugin sync`）；护栏不满足返回 `409`，仅在 Sidecar 托管模式触发优雅热重启并广播 `update_available` SSE |
 | `GET /api/events` | SSE 实时推送流（15 秒心跳），推送 `state_changed`（由 `.rev` / `preferences.md` 80ms 防抖或写操作触发）与 `update_available` |
 | `GET/HEAD /api/file` | 严格白名单只读文件接口（`?lead=<name>&path=<path>`），白名单由内核快照实时提供，支持 `Range 206` 视频流式播放、图片缩略图与 Markdown 详报读取 |
-| `GET/HEAD /api/media` | 兼容旧版只读媒体接口（仅放行音视频/图片且禁止隐藏文件） |
 | `GET /api/state` | 兼容旧版实例状态接口（`?conversationId=...&instance=...`） |
 | `POST /_sidecar/get-conversation-metadata` & `/_sidecar/send-message` | Antigravity 宿主兼容桥接接口 |
 
