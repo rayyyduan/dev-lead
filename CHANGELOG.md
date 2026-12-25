@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **收窄三端 `PreToolUse` matcher 消除高频只读与 UI 工具同步冷启（`plugins/builtin/harness-{antigravity,claude,codex}/dev-lead-plugin.json`、`docs/`）**：
+  - 将 Antigravity、Claude Code、Codex 的 `PreToolUse` `matcher` 从全量通配（`*` / `.*`）收窄为精确锚定正则，仅对写文件、Shell 执行与子代理派发/管理工具同步触发 `PreToolUse` Hook（Cursor `preToolUse` 无 `matcher` 字段保持不变）。
+  - `read_file`、`view_file`、`grep_search`、`list_dir`、`find_by_name`、`update_focus`、`update_steps`、`search_web`、`ask_question`、`Read`、`Grep`、`Glob`、`LS` 等高频无状态只读与 UI 工具实现零同步 Python 冷启开销；`core/gate.py` 全部 4 条硬红线及安全闸门内核逻辑完整保留。
 - **显性 `P#` 拍板契约写入 Skill 与 SSOT（`skills/dev-lead/SKILL.md`、`hooks/dev-lead-hook.py`、`README.md`、`docs/manual/`）**：
   - `SKILL.md` SSOT 第 5 条与正文第 3 节第 2 条、`dev-lead-hook.py` `FALLBACK_RECOVERY_RULES` 同步明确：严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须先调 `core/cli.py decision create` 落盘拿到真实 `P#` 编号再在回复中带 `P#` 列出选项，没带 `P#` 即视为漏记违规；收到 `[拍板 ...]` 时精准执行并 `decision resolve`。
 - **主对话直做与子代理委派分流规则升级（`skills/dev-lead/SKILL.md`、`hooks/dev-lead-hook.py`、`README.md`、`docs/manual/`）**：

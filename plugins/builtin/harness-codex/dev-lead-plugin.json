@@ -87,7 +87,7 @@
             ],
             "PreToolUse": [
               {
-                "matcher": ".*",
+                "matcher": "^(Bash|exec_command|unified_exec|shell|apply_patch|write_file|edit_file|spawn_agent|send_input)$",
                 "hooks": [
                   {
                     "type": "command",

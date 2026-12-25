@@ -296,6 +296,10 @@ class TestFourClientInstallerMatrix(unittest.TestCase):
             agy_data = json.loads(agy_hooks.read_text(encoding="utf-8"))
             self.assertIn("user-agy", agy_data)
             self.assertEqual(agy_data["dev-lead"]["PreInvocation"][0]["command"], expected_hook)
+            self.assertEqual(
+                agy_data["dev-lead"]["PreToolUse"][0]["matcher"],
+                "^(run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|move_file|rename_file|apply_patch|invoke_subagent|send_message|manage_subagents)$",
+            )
 
             claude_data = json.loads(claude_settings.read_text(encoding="utf-8"))
             self.assertEqual(claude_data["model"], "claude-sonnet-4-6")
@@ -304,6 +308,12 @@ class TestFourClientInstallerMatrix(unittest.TestCase):
             for ev in ("UserPromptSubmit", "SessionStart", "PreToolUse"):
                 dl_cmds = [c for c in _extract_claude_cmds(claude_data["hooks"][ev]) if "dev-lead-hook.py" in c]
                 self.assertEqual(dl_cmds, [f"{expected_quoted} --harness claude"])
+            claude_pre_dl = [
+                item for item in claude_data["hooks"]["PreToolUse"]
+                if isinstance(item, dict) and any("dev-lead-hook.py" in str(sub.get("command", "")) for sub in (item.get("hooks") or []))
+            ]
+            self.assertEqual(len(claude_pre_dl), 1)
+            self.assertEqual(claude_pre_dl[0].get("matcher"), "^(Bash|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|SendMessage)$")
 
             cursor_data = json.loads(cursor_hooks.read_text(encoding="utf-8"))
             self.assertTrue(cursor_data["customFlag"])
@@ -325,7 +335,10 @@ class TestFourClientInstallerMatrix(unittest.TestCase):
                 if isinstance(item, dict) and any("dev-lead-hook.py" in str(sub.get("command", "")) for sub in (item.get("hooks") or []))
             ]
             self.assertEqual(len(codex_pre_dl), 1)
-            self.assertEqual(codex_pre_dl[0].get("matcher"), ".*")
+            self.assertEqual(
+                codex_pre_dl[0].get("matcher"),
+                "^(Bash|exec_command|unified_exec|shell|apply_patch|write_file|edit_file|spawn_agent|send_input)$",
+            )
 
             meta = json.loads((dev_lead_home / ".install-meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["harnesses"], ["antigravity", "claude", "cursor", "codex"])

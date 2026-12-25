@@ -537,6 +537,10 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             agy_data = json.loads(agy_hooks.read_text(encoding="utf-8"))
             self.assertIn("other-agy-hook", agy_data)
             self.assertEqual(agy_data["dev-lead"]["PreInvocation"][0]["command"], str(HOOK_SRC))
+            self.assertEqual(
+                agy_data["dev-lead"]["PreToolUse"][0]["matcher"],
+                "^(run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|move_file|rename_file|apply_patch|invoke_subagent|send_message|manage_subagents)$",
+            )
 
             # 2) Claude Code settings.json
             claude_data = json.loads(claude_settings.read_text(encoding="utf-8"))
@@ -556,6 +560,12 @@ class InstallUninstallSandboxTest(unittest.TestCase):
                     self.assertIn(user_cmd, cmds)
                 dl_cmds = [c for c in cmds if "dev-lead-hook.py" in c]
                 self.assertEqual(dl_cmds, [expected_claude_cmd], f"Expected single idempotent entry in Claude {ev}")
+            claude_pre_dl = [
+                item for item in claude_data["hooks"]["PreToolUse"]
+                if isinstance(item, dict) and any("dev-lead-hook.py" in str(sub.get("command", "")) for sub in (item.get("hooks") or []))
+            ]
+            self.assertEqual(len(claude_pre_dl), 1)
+            self.assertEqual(claude_pre_dl[0]["matcher"], "^(Bash|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|SendMessage)$")
 
             # 3) Cursor hooks.json
             cursor_data = json.loads(cursor_hooks.read_text(encoding="utf-8"))
@@ -589,7 +599,10 @@ class InstallUninstallSandboxTest(unittest.TestCase):
                 if isinstance(item, dict) and any("dev-lead-hook.py" in str(sub.get("command", "")) for sub in (item.get("hooks") or []))
             ]
             self.assertEqual(len(codex_pre_dl), 1)
-            self.assertEqual(codex_pre_dl[0]["matcher"], ".*")
+            self.assertEqual(
+                codex_pre_dl[0]["matcher"],
+                "^(Bash|exec_command|unified_exec|shell|apply_patch|write_file|edit_file|spawn_agent|send_input)$",
+            )
 
             # 5) .install-meta.json records harnesses list cleanly
             meta_path = fake_home / ".local" / "share" / "dev-lead" / ".install-meta.json"

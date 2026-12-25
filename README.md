@@ -24,7 +24,7 @@ Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and cu
   - 所有实例元信息、归属锁、任务、依赖链、待拍板、稍后处理、待消化追踪、收件箱、会话绑定与毫秒级审计事件统一收敛到 `~/.local/share/dev-lead/dev-lead.db`（WAL 模式 + `busy_timeout` + `0600` 权限）；
   - 每次通过 `core/cli.py` 或 Hook 写入后，自动原子投影带只读标记的 `<name>/state.md`（供人眼速览与低 Token 恢复）并推进单文件信号 `.rev`；`preferences.md` 与 `reports/*.md` 继续保持纯 Markdown，可随时自由阅读或手改 `preferences.md`。
 - **`PreToolUse` 内核 4 红线 + 插件安全闸门 + 活跃 `UNIQUE(ext_ref)` 防撞单**：
-  - `core/gate.py` 永远最先判 4 条内核硬红线（`owner_mismatch`、`readonly_projection`、`cross_lead_boundary`、`ext_ref_collision`），任何插件无权改判 `ALLOW`；内核放行后先在内存跑 `pre_tool_filter` 零加载预筛，再执行已启用的插件安全闸门；
+  - Antigravity / Claude Code / Codex 的 `PreToolUse` matcher 精确收敛到写文件、Shell 执行与子代理派发/管理工具，高频只读与 UI 工具（`read_file`、`view_file`、`grep_search`、`list_dir`、`update_focus`、`Read`、`Grep`、`Glob` 等）零同步 Hook 冷启开销；`core/gate.py` 始终保留完整 4 条内核硬红线（`owner_mismatch`、`readonly_projection`、`cross_lead_boundary`、`ext_ref_collision`），任何插件无权改判 `ALLOW`；内核放行后先在内存跑 `pre_tool_filter` 零加载预筛，再执行已启用的插件安全闸门；
   - 分级熔断保护：`fail_open` 插件连续失败 3 次自动熔断 10 分钟（指数退避上限 60 分钟）并在面板顶栏亮起提醒胶囊；`fail_closed` 高敏安全闸门永不自动熔断绕过，异常直接拦截并给出 `plugin disable` 逃生命令。
 - **极薄 Node Sidecar 网关 + 4 槽位受控 SDUI 决策工作台（零 npm 依赖）**：
   - 后端为纯 HTTP/SSE 网关（`core/cli.py` JSON RPC、`.rev` 单文件防抖监听、复用 `update.sh --json` 安全更新护栏，并新增受 Token/Cookie 鉴权与 `allowedActions` 白名单保护的 `GET /api/plugins` 与 `POST /api/plugins/:id/action`）；前端拆为 11 份独立 CSS 与 17 份原生 ESM；
@@ -56,10 +56,10 @@ cd dev-lead
 | 组件 | 安装位置 |
 |---|---|
 | 规范 Skill | `~/.agents/skills/dev-lead`（软链至仓库 `skills/dev-lead`，并按需软链至已选客户端） |
-| Antigravity Hook | `~/.gemini/config/hooks.json`（仅写入 `"dev-lead"` 键：`PreInvocation` / `PreToolUse`） |
-| Claude Code Hook | `~/.claude/settings.json`（无损追加 `UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness claude`） |
+| Antigravity Hook | `~/.gemini/config/hooks.json`（仅写入 `"dev-lead"` 键：`PreInvocation` + 精确匹配写/Shell/子代理工具的 `PreToolUse`） |
+| Claude Code Hook | `~/.claude/settings.json`（无损追加 `UserPromptSubmit` / `SessionStart[compact]` / 写·Shell·派发精确匹配的 `PreToolUse`，附 `--harness claude`） |
 | Cursor Hook | `~/.cursor/hooks.json`（无损追加 `beforeSubmitPrompt` / `preToolUse`，附 `--harness cursor`） |
-| Codex Hook | `~/.codex/hooks.json`（仅写入 `"dev-lead"` 键：`UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness codex`） |
+| Codex Hook | `~/.codex/hooks.json`（无损追加 `hooks` 数组：`UserPromptSubmit` / `SessionStart[compact]` / 写·Shell·派发精确匹配的 `PreToolUse`，附 `--harness codex`） |
 | Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/`（选择 Antigravity 时安装） |
 | 安装元信息 | `~/.local/share/dev-lead/.install-meta.json`（`0600`，供 `./update.sh` 与面板热更新使用） |
 

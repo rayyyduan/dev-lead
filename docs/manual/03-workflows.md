@@ -302,7 +302,7 @@ python3 core/cli.py sync import --in ~/snapshot.json [--dry-run]  # 离线校验
 
 ### `PreToolUse` 内核 4 红线 + 插件安全闸门（`core/gate.py`）
 
-工具执行前，内核按严格顺序同步检查两层安全闸门：
+Antigravity、Claude Code 与 Codex 的 `PreToolUse` Hook 采用精确正则 `matcher`，仅在调用写文件、Shell 执行及子代理派发/管理工具时同步触发；高频只读与 UI 工具（如 `read_file`、`view_file`、`grep_search`、`list_dir`、`update_focus`、`update_steps`、`search_web`、`ask_question`、`Read`、`Grep`、`Glob`、`LS`）直接放行、零 Python 冷启开销。`core/gate.py` 保留全部 4 条内核硬红线（含直接调用或经 Shell 跨界访问其他大管家目录时的拦截），工具拦截阶段按严格顺序同步检查两层安全闸门：
 
 1. **第一层：内核 4 条硬红线（永远最先判，返回 `DENY` 立即短路，任何插件无权改判 `ALLOW`）**：
 

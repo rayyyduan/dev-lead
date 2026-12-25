@@ -65,7 +65,7 @@
             ],
             "PreToolUse": [
               {
-                "matcher": "*",
+                "matcher": "^(run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|move_file|rename_file|apply_patch|invoke_subagent|send_message|manage_subagents)$",
                 "hooks": [
                   {
                     "type": "command",

@@ -53,10 +53,10 @@ cd dev-lead
 | 组件 | 默认安装位置 | 写入方式 |
 |---|---|---|
 | 规范 Skill | `~/.agents/skills/dev-lead`（并按选定/检测结果软链至 `~/.claude`、`~/.cursor`、`~/.codex`、`~/.codebuddy` 的 `skills/dev-lead`） | 软链至仓库 `skills/dev-lead` |
-| Antigravity Hook | `~/.gemini/config/hooks.json` | 仅写入 `"dev-lead"` 键（`PreInvocation` / `PreToolUse`） |
-| Claude Code Hook | `~/.claude/settings.json`（支持 `CLAUDE_CONFIG_DIR` 覆写） | 无损追加 `UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`（附 `--harness claude`） |
+| Antigravity Hook | `~/.gemini/config/hooks.json` | 仅写入 `"dev-lead"` 键（`PreInvocation` + 精确匹配写/Shell/子代理工具的 `PreToolUse` matcher） |
+| Claude Code Hook | `~/.claude/settings.json`（支持 `CLAUDE_CONFIG_DIR` 覆写） | 无损追加 `UserPromptSubmit` / `SessionStart[compact]` / 仅匹配写/Shell/子代理工具的 `PreToolUse`（附 `--harness claude`） |
 | Cursor Hook | `~/.cursor/hooks.json` | 无损追加 `beforeSubmitPrompt` / `sessionStart` / `preToolUse`（附 `--harness cursor`） |
-| Codex Hook | `~/.codex/hooks.json`（支持 `CODEX_HOME` 覆写） | 无损追加 `hooks` 数组（`UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness codex`；自动清理旧版 `"dev-lead"` 遗留键；交互端首次触发需确认信任 Hook，无头自动化 `codex exec` 可按需传 `--dangerously-bypass-hook-trust`） |
+| Codex Hook | `~/.codex/hooks.json`（支持 `CODEX_HOME` 覆写） | 无损追加 `hooks` 数组（`UserPromptSubmit` / `SessionStart[compact]` / 仅匹配写/Shell/子代理工具的 `PreToolUse`，附 `--harness codex`；自动清理旧版 `"dev-lead"` 遗留键；交互端首次触发需确认信任 Hook，无头自动化 `codex exec` 可按需传 `--dangerously-bypass-hook-trust`） |
 | Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/` | 选择 Antigravity 时复制（或 `--link-plugin` 软链） |
 | 安装元信息 | `~/.local/share/dev-lead/.install-meta.json` | 原子写入（`0600` 权限），供 `./update.sh` 与面板热更新复用 |
 

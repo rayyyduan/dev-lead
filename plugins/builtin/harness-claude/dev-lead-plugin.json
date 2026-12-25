@@ -80,7 +80,7 @@
             ],
             "PreToolUse": [
               {
-                "matcher": "*",
+                "matcher": "^(Bash|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|SendMessage)$",
                 "hooks": [
                   {
                     "type": "command",

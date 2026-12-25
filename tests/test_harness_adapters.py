@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -136,7 +137,10 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertNotIn("root_key", codex_spec)
         self.assertEqual(codex_spec["events"]["UserPromptSubmit"][0]["hooks"][0]["type"], "command")
         self.assertEqual(codex_spec["events"]["SessionStart"][0]["matcher"], "compact")
-        self.assertEqual(codex_spec["events"]["PreToolUse"][0]["matcher"], ".*")
+        self.assertEqual(
+            codex_spec["events"]["PreToolUse"][0]["matcher"],
+            "^(Bash|exec_command|unified_exec|shell|apply_patch|write_file|edit_file|spawn_agent|send_input)$",
+        )
 
         cursor_spec = ph.get_plugin("cursor").hook_config_spec("/opt/hooks/dev-lead-hook.py")
         self.assertEqual(cursor_spec["format"], "versioned_hooks_array")
@@ -618,6 +622,90 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             pid = f"builtin.{dir_name}"
             self.assertIn(pid, synced_by_id)
             self.assertEqual(synced_by_id[pid]["status"], "enabled")
+
+    def test_pre_tool_use_matchers_only_intercept_mutating_shell_and_dispatch_tools(self) -> None:
+        """Verify PreToolUse regex matchers hit mutating/shell/dispatch tools and skip high-frequency read/UI tools."""
+        readonly_and_ui_tools = (
+            "read_file",
+            "view_file",
+            "list_dir",
+            "grep_search",
+            "find_by_name",
+            "update_focus",
+            "update_steps",
+            "search_web",
+            "ask_question",
+            "Read",
+            "Grep",
+            "Glob",
+            "LS",
+        )
+        expected_cases = {
+            "harness-antigravity": (
+                "antigravity",
+                "^(run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|move_file|rename_file|apply_patch|invoke_subagent|send_message|manage_subagents)$",
+                (
+                    "run_command",
+                    "write_file",
+                    "edit_file",
+                    "write_to_file",
+                    "replace_file_content",
+                    "multi_replace_file_content",
+                    "delete_file",
+                    "move_file",
+                    "rename_file",
+                    "apply_patch",
+                    "invoke_subagent",
+                    "send_message",
+                    "manage_subagents",
+                ),
+            ),
+            "harness-claude": (
+                "claude",
+                "^(Bash|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|SendMessage)$",
+                ("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Task", "Agent", "SendMessage"),
+            ),
+            "harness-codex": (
+                "codex",
+                "^(Bash|exec_command|unified_exec|shell|apply_patch|write_file|edit_file|spawn_agent|send_input)$",
+                (
+                    "Bash",
+                    "exec_command",
+                    "unified_exec",
+                    "shell",
+                    "apply_patch",
+                    "write_file",
+                    "edit_file",
+                    "spawn_agent",
+                    "send_input",
+                ),
+            ),
+        }
+
+        for dir_name, (harness_id, expected_regex, must_match) in expected_cases.items():
+            manifest_path = REPO_ROOT / "plugins" / "builtin" / dir_name / "dev-lead-plugin.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            spec_events = manifest["contributes"]["harnesses"][0]["hookConfigSpec"]["events"]
+            matcher = spec_events["PreToolUse"][0]["matcher"]
+            self.assertEqual(matcher, expected_regex)
+            self.assertEqual(
+                ph.get_plugin(harness_id).hook_config_spec("/opt/hooks/dev-lead-hook.py")["events"]["PreToolUse"][0]["matcher"],
+                expected_regex,
+            )
+            for tool in must_match:
+                with self.subTest(harness=harness_id, match=tool):
+                    self.assertIsNotNone(re.search(matcher, tool), f"{harness_id} matcher missed {tool!r}")
+            for tool in readonly_and_ui_tools:
+                with self.subTest(harness=harness_id, skip=tool):
+                    self.assertIsNone(re.search(matcher, tool), f"{harness_id} matcher unexpectedly matched {tool!r}")
+            # Anchors prevent substring matches on custom/unrelated read tools.
+            self.assertIsNone(re.search(matcher, "Bash_readonly"))
+            self.assertIsNone(re.search(matcher, "custom_write_file_preview"))
+
+        cursor_manifest = json.loads(
+            (REPO_ROOT / "plugins" / "builtin" / "harness-cursor" / "dev-lead-plugin.json").read_text(encoding="utf-8")
+        )
+        self.assertNotIn("matcher", cursor_manifest["contributes"]["harnesses"][0]["hookConfigSpec"]["events"]["preToolUse"][0])
 
     def test_virtual_fifth_harness_normalize_hook_snapshot_and_disk_user_plugin(self) -> None:
         from core import build_decisions_snapshot, build_overview_snapshot
