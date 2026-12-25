@@ -10,6 +10,7 @@
 | [ADR-0002](./0002-ssot-manual-and-zero-dep-site.md) | `docs/manual/` 单一事实源与零依赖静态官网构建 | Accepted | 2026-12-25 · 已落地 |
 | [ADR-0003](./0003-sqlite-wal-kernel-and-layered-plugins.md) | Python `sqlite3` WAL 单一内核、硬闸门与插件化契约 | Accepted | 2026-12-25 · 已在 v0.5.0 落地 |
 | [ADR-0004](./0004-microkernel-plugin-architecture.md) | 微内核插件底座、单库隔离存储与双向兼容契约 | Accepted | 2026-12-25 · 已在 v0.6.0 落地 |
+| [ADR-0005](./0005-cloud-state-sync.md) | 云端状态同步内核、`sync.v1` 插件协议与确定性合并边界 | Accepted | 2026-12-25 · 已在 v0.7.0 落地 |
 
 ## 编写触发规则（防流水账）
 

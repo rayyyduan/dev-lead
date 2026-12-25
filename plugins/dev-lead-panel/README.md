@@ -1,19 +1,19 @@
 # Dev Lead Panel (`dev-lead-panel`)
 
-Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot Plugin SDUI" Web UI for [dev-lead](https://github.com/rayyyduan/dev-lead) (v0.6.0, zero npm dependencies, ultra-thin Node.js HTTP/SSE gateway over Python SQLite WAL microkernel + modular native browser ESM/CSS).
+Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot Plugin SDUI" Web UI for [dev-lead](https://github.com/rayyyduan/dev-lead) (v0.7.0, zero npm dependencies, ultra-thin Node.js HTTP/SSE gateway over Python SQLite WAL microkernel + modular native browser ESM/CSS).
 
-既可作为 Antigravity Desktop 的原生 Aux-Pane Sidecar 插件运行，也可通过仓库根目录 `./scripts/dev-lead-panel.sh --open` 脱离桌面端独立启动，为 Antigravity、Claude Code、Codex、Cursor 及自定义 Harness 插件提供统一的决策拍板、在途监控与插件扩展工作台。
+既可作为 Antigravity Desktop 的原生 Aux-Pane Sidecar 插件运行，也可通过仓库根目录 `./scripts/dev-lead-panel.sh --open` 脱离桌面端独立启动，为 Antigravity、Claude Code、Codex、Cursor 及自定义 Harness 插件提供统一的决策拍板、在途监控、云端状态同步与插件扩展工作台。
 
-## 核心功能（v0.6.0）
+## 核心功能（v0.7.0）
 
 - **极薄网关架构（直连 `core/cli.py` SQLite WAL Schema v2 内核）**：
   - 启动时自动调用 `core/cli.py migrate` 幂等无损迁移旧数据至 `~/.local/share/dev-lead/dev-lead.db`（原文件原样保留，升级 Schema v2 自动保留 `dev-lead.db.bak-v1` 热备）；
-  - 所有快照查询、拍板记录、稍后处理、待消化追踪、审计日志与插件状态查询统一走 SQLite 事务，Node 端仅通过 `rev-watcher.mjs` 监听 `.rev` 与 `preferences.md` 推送 SSE（80ms 防抖），彻底消除文件回声风暴；
+  - 所有快照查询、拍板记录、稍后处理、待消化追踪、审计日志、云端状态同步与插件状态查询统一走 SQLite 事务，Node 端仅通过 `rev-watcher.mjs` 监听 `.rev` 与 `preferences.md` 推送 SSE（80ms 防抖），彻底消除文件回声风暴；
   - 前端拆为 `styles/` 下 11 份独立 CSS 模块（含 `plugin-slots.css`）与 `client/` 下 17 份原生浏览器 ESM 模块（含 `render-plugin-slots.js`），每份文件均严格控制在 ≤ 500 行以内。
 - **4 槽位受控 SDUI 插件渲染器（零任意 JS/CSS 注入）**：
   - 内核 `core/plugins/ui_slots.py` 在 `/api/decisions` 与 `/api/overview` 快照中纯只读装配 `pluginSlots`（老快照缺少该字段时静默隐藏空槽），覆盖 **4 个固定语义槽位**：
     - `topbar_badge`：顶栏右侧轻量状态胶囊（含已熔断 `tripped` 插件的自动合成提醒胶囊）；
-    - `overview_card`：在途总览页扩展卡片区（如 `github-intake` 滞留 PR、`repo-health-patrol` 健康巡检、`local-daily-brief` 日报卡），仅挂载清单白名单 `allowedActions` 动作按钮；
+    - `overview_card`：在途总览页扩展卡片区（如已配置云同步后端的 `cloud-sync`「云端状态同步」卡片、`github-intake` 滞留 PR、`repo-health-patrol` 健康巡检、`local-daily-brief` 日报卡），仅挂载清单白名单 `allowedActions` 动作按钮（如云同步卡片的「立即同步」`sync_now`）；
     - `decision_meta_row`：单条待拍板卡片元信息下方的外部工单 / PR 状态条；
     - `drawer_tab`：底部可折叠扩展抽屉。
   - **6 种受控 v1 原语**：`badge`、`stat_row`、`alert_list`、`key_value`、`markdown_card`（复用 `client/markdown.js` 防 XSS）、`link`（外链仅放行 `http://` / `https://`，严格拦截 `javascript:` / `data:` / `vbscript:` / `file:`）；
@@ -27,7 +27,7 @@ Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot P
   - 垂直选项行清晰易扫，带 `★` 推荐项支持一键「**直接发**」；每次发送进入 5 秒乐观真撤销窗口（`150ms` 切入下一条，按 `Z` 或点撤销零副作用撤回；关闭页面由 `pagehide` + `keepalive` 自动刷出）；
   - 统一回复框支持选项芯片 + 补充条件 + 自由方案，内置中文输入法 IME 防误发守卫与 5 秒服务端去重锁；发送后在 SQLite `decisions.pending_ack_json` 中持久追踪消化进度（10 分钟 TTL，大管家结单后自动核销，卡住时可一键「放回队列」）。
 - **升级版「在途总览」（顶栏分段切换或快捷键 `O`）**：
-  - 顶部汇总进行中、监听数与 **Watchdog 健康摘要胶囊**（待收菜 / 疑似停滞 / 可启动），下方同步渲染已启用插件写入的 `overview_card` 扩展卡片（支持白名单动作按钮直调 `POST /api/plugins/:id/action`）；
+  - 顶部汇总进行中、监听数与 **Watchdog 健康摘要胶囊**（待收菜 / 疑似停滞 / 可启动），下方同步渲染已启用插件写入的 `overview_card` 扩展卡片；配置云端状态同步后端后，此处会自动显示 `cloud-sync` 卡片（展示同步后端、上次同步时间、状态概览与同步状态），点击「**立即同步**」按钮直接经 `POST /api/plugins/:id/action` 触发 `sync_now` 双向同步并刷新面板；切换或停用后端会自动清理旧卡片；
   - 按实例展示 `[总管]` 徽章、声明式 **Harness 徽章**（由快照 `harnesses` 驱动，新增第 5 客户端自动生效）、职责范围、工作目录、监听项、带 **Watchdog 5 态健康徽章**与 `flash` 轻标签的在途任务、最新 ≤ 4 条简报及可折叠审计记录。
 - **双主题支持与安全加固**：
   - **Antigravity 宿主内** 100% 自动跟随宿主背景亮度与 `theme-change`；**独立浏览器**支持 `?theme=dark|light|system` > `localStorage` > 系统偏好与左上角「外观」菜单切换；`styles/plugin-slots.css` 100% 复用 `tokens.css` 变量，双主题天然一致；
@@ -62,11 +62,11 @@ Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot P
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /health` | 健康检查，返回 `service`、`version`（`0.6.0`）、`port`、`pid`、`devLeadHome`、`tokenRequired`、`updateMode`、`uptimeMs` |
+| `GET /health` | 健康检查，返回 `service`、`version`（`0.7.0`）、`port`、`pid`、`devLeadHome`、`tokenRequired`、`updateMode`、`uptimeMs` |
 | `GET /api/decisions` | 转发 `core/cli.py decisions-snapshot` 获取当前 Scope 下的待拍板队列、实例元数据、`harnesses` 声明式徽标元数据、4 槽位只读 `pluginSlots`、稍后处理项与等待消化项；纯只读不写盘 |
-| `GET /api/overview` | 转发 `core/cli.py overview-snapshot` 获取「在途总览」结构化数据：含 Watchdog 5 态健康评估、最新简报（≤ 4 条）、审计记录（≤ 6 条）、`harnesses` 元数据与 4 槽位只读 `pluginSlots`；纯只读不写盘 |
+| `GET /api/overview` | 转发 `core/cli.py overview-snapshot` 获取「在途总览」结构化数据：含 Watchdog 5 态健康评估、最新简报（≤ 4 条）、审计记录（≤ 6 条）、`harnesses` 元数据与 4 槽位只读 `pluginSlots`（含 `cloud-sync` 卡片）；纯只读不写盘 |
 | `GET /api/plugins` | 透传 `core/cli.py plugin list`（支持 `?status=` / `?layer=` 过滤），返回已登记插件清单、运行状态、兼容结果与熔断诊断 |
-| `POST /api/plugins/:id/action` | 经 Token/Cookie 鉴权与 64 KiB 请求体上限校验后，转发 `core/cli.py plugin action`；内核强制检查 `action` 位于该插件清单 `allowedActions` 白名单（越权返回 `403`），执行成功原子落盘 `effects` 并广播 `state_changed` SSE |
+| `POST /api/plugins/:id/action` | 经 Token/Cookie 鉴权与 64 KiB 请求体上限校验后，转发 `core/cli.py plugin action`；内核强制检查 `action` 位于该插件清单 `allowedActions` 白名单（越权返回 `403`）；云同步插件的 `sync_now` 直调 `sync_runner.sync_now`；执行成功原子落盘并广播 `state_changed` SSE |
 | `POST /api/decide` | 投递用户拍板决定（经声明式 `transport.mjs` 分发至 `agentapi` 或 SQLite `inbox` + 可选非阻塞唤醒），带 5 秒内存去重锁，事务写入 `pending_ack` 与 `events` 并广播 SSE |
 | `POST /api/snooze` / `POST /api/unsnooze` | 调用 `core/cli.py decision-snooze` 延后（`15m` / `1h` / `tomorrow` 或 `untilMs`）或恢复稍后处理项并记审计 |
 | `POST /api/pending-ack/clear` | 调用 `core/cli.py pending-ack-clear` 释放卡住的待消化条目（支持单条 `key` 或 `all: true`）并记 `ack_cleared` 审计 |

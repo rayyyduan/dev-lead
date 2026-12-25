@@ -5,7 +5,7 @@
 ## 前置要求
 
 - **操作系统**：macOS 或 Linux。
-- **Python 3.12+**：SQLite WAL 微内核（`core/`）、插件宿主（`core/plugins/`）、9 个内置插件、生命周期 Hook、`install.sh`、`update.sh`、`uninstall.sh` 与工程校验器均只依赖 Python 标准库（含内置 `sqlite3` 与 `urllib.request`），无需安装任何第三方 `pip` 包。
+- **Python 3.12+**：SQLite WAL 微内核（`core/`）、插件宿主（`core/plugins/`）、12 个内置插件（含 3 个云端同步后端）、生命周期 Hook、`install.sh`、`update.sh`、`uninstall.sh` 与工程校验器均只依赖 Python 标准库（含内置 `sqlite3` 与 `urllib.request`），无需安装任何第三方 `pip` 包。
 - **Node.js 20+**：用于运行极薄决策面板网关（零 `npm` 依赖）。若仅在 Antigravity Desktop 中以侧栏 Sidecar 运行，会自动复用宿主内置 Node；脱离桌面端使用独立浏览器面板时需本机具备 `node`。
 - **Git**：用于克隆仓库以及通过 `./update.sh` 执行安全快进更新。
 - **AI 研发客户端（Harness）**：Antigravity、Claude Code、Codex、Cursor 或你自定义的客户端插件。
@@ -20,10 +20,11 @@ cd dev-lead
 ./install.sh
 ```
 
-`v0.6.0` 的 `./install.sh` 改为**清单驱动**（读取 `plugins/builtin/harness-*/` 及用户层 `$DEV_LEAD_HOME/plugins/` 的 `dev-lead-plugin.json`）：直接运行 `./install.sh` 等价于 `./install.sh --harness auto`，会始终安装 Antigravity 配置与规范 Skill（`~/.agents/skills/dev-lead`），同时自动检测本机已存在的 `~/.claude`、`~/.cursor`、`~/.codex`（若 `~/.codebuddy` 存在也会软链 Skill）以及已安装的自定义客户端插件，无损注册各端 Hook，绝不覆盖你原有的其他配置。
+`./install.sh` 由插件清单驱动（读取 `plugins/builtin/harness-*/` 及用户层 `$DEV_LEAD_HOME/plugins/` 的 `dev-lead-plugin.json`）：直接运行 `./install.sh` 等价于 `./install.sh --harness auto`，会始终安装 Antigravity 配置与规范 Skill（`~/.agents/skills/dev-lead`），同时自动检测本机已存在的 `~/.claude`、`~/.cursor`、`~/.codex`（若 `~/.codebuddy` 存在也会软链 Skill）以及已安装的自定义客户端插件，无损注册各端 Hook，绝不覆盖你原有的其他配置。
 
-> **老版本（v0.4.0 / v0.5.0）无损升级**：
-> - 从 **v0.5.0 升到 v0.6.0**：首次读写数据库时会自动通过 SQLite `conn.backup()` 生成 `0600` 热备 `~/.local/share/dev-lead/dev-lead.db.bak-v1`，再幂等新增 4 张隔离插件表，核心 7 张表零结构改动。
+> **老版本（v0.4.0 / v0.5.0 / v0.6.0）无损升级**：
+> - 从 **v0.6.0 升到 v0.7.0**：沿用 Schema v2 零表结构改动，运行 `./update.sh` 快进更新后自动执行 `plugin sync` 即可发现新增的 3 个云端状态同步内置插件，未配置云同步时零网络开销。
+> - 从 **v0.5.0 升到 Schema v2**：首次读写数据库时会自动通过 SQLite `conn.backup()` 生成 `0600` 热备 `~/.local/share/dev-lead/dev-lead.db.bak-v1`，再幂等新增 4 张隔离插件表，核心 7 张表零结构改动。
 > - 从 **v0.4.0 跨版本升级**：首次触发 Hook 或打开面板时会自动执行幂等无损迁移，把旧版散落文件全部导入 `dev-lead.db` 且保留原文件不删；也可随时手动运行 `python3 core/cli.py migrate`。
 
 ### 按客户端指定安装选项
@@ -91,7 +92,7 @@ cd dev-lead
 - 在 **Claude Code / Codex / Cursor** 中，会按客户端能力给出改名提示（如 `/rename`），无改名能力则静默跳过。
 - 改名确认后会记入 SQLite `session_bindings`，后续日常对话或 `/compact` 恢复不会反复打扰。
 
-### 第 3 步：首轮补齐负责范围（并按需体检插件）
+### 第 3 步：首轮补齐负责范围（并按需体检插件 / 开启云同步）
 
 新创建的实例在负责范围与关键词处为占位状态。首轮直接告诉大管家这个实例的职责边界，例如：
 
@@ -101,12 +102,15 @@ cd dev-lead
 
 大管家会调用 `core/cli.py instance upsert` 将职责范围、适用仓库与关键词写入 `dev-lead.db`，并自动刷新只读 `state.md`。以后新开空白窗口，即使记不清实例名字，直接发 `/dev-lead 排查退款回调超时`，Hook 也能零 Token 精准推荐回到 `daily-bugs`。
 
-如果你想顺手看看内置 9 个插件的就绪状态，或启用 Git / 真机安全闸门，在终端跑两行即可：
+如果你想顺手看看内置 12 个插件的就绪状态，或查看可用的云端状态同步后端，在终端跑几行即可（纯本地只读，零网络请求）：
 
 ```bash
 python3 core/cli.py plugin sync
 python3 core/cli.py plugin doctor
+python3 core/cli.py sync backends
 ```
+
+> 若要在多台电脑之间同步大管家账本，可直接翻到第 3 章「多机云端状态同步」复制 GitHub / S3 / WebDAV 现成配置命令。
 
 ### 第 4 步：派发首单、拍板与简报收菜
 
@@ -135,7 +139,7 @@ python3 core/cli.py plugin doctor
 | `/dev-lead <自然语言任务>` | 在未绑定会话中按当前目录与任务关键词自动匹配推荐最合适的领域大管家 |
 | `/compact` 或 `/compact /dev-lead` | 压缩当前会话上下文，Hook 会在压缩后自动从磁盘接回完整大管家状态与规则 |
 
-### 命令行工具、插件管理与决策面板入口
+### 命令行工具、云同步、插件管理与决策面板入口
 
 | 入口 / 命令 | 用途 |
 |---|---|
@@ -144,6 +148,10 @@ python3 core/cli.py plugin doctor
 | `./scripts/dev-lead-panel.sh --background --open` | 后台启动独立决策面板并打开浏览器（PID 记录在 `~/.local/share/dev-lead/.panel-standalone.pid`） |
 | `./scripts/dev-lead-panel.sh --port 4310 --print-url` | 指定 `127.0.0.1` 端口并仅打印带 Token 的就绪 URL |
 | `./update.sh --check` / `./update.sh` / `./update.sh --force-sync` | 只读检查更新 / 安全快进更新 / 强制同步本地插件副本（成功后自动幂等执行 `plugin sync`） |
+| `python3 core/cli.py sync backends \| status` | 零网络查看可用云同步后端（及环境变量就绪度）/ 纯本地查看当前同步状态与上次同步信息 |
+| `python3 core/cli.py sync configure --backend <id> --set k=v` | 配置并激活同步后端（自动拦截明文凭据键；传 `--disable` 停用并清理面板同步卡） |
+| `python3 core/cli.py sync probe \| pull \| push \| now` | 探测连通与风险 / 拉取合并 / CAS 冲突重试推送 / 双向一键同步（均支持 `--dry-run` 预览） |
+| `python3 core/cli.py sync export --out <file>` / `import --in <file>` | 离线导出 `0600` 便携快照 JSON / 校验并确定性合并离线快照（支持 `--dry-run`） |
 | `python3 core/cli.py plugin sync \| list \| doctor` | 同步发现三层插件 / 查看全部插件状态与兼容结果 / 一键全量体检并输出修复建议 |
 | `python3 core/cli.py plugin enable \| disable <id>` | 启用或停用指定插件（停用立即清空其面板卡片，保留 KV 与游标） |
 | `python3 core/cli.py plugin trust <id> --workspace <path>` | 显式信任工作区 `.dev-lead/plugins/` 下的可执行插件并锁定目录 SHA-256 指纹 |

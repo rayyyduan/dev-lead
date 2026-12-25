@@ -1,12 +1,12 @@
-# 配置偏好、私有插件与工程规范
+# 配置偏好、云同步变量、私有插件与工程规范
 
-> 掌握全局偏好配置、多端回复风格自动降级、安全快进自动更新护栏、从示范模板开发私有插件（`plugins/examples/local-daily-brief/`），以及 `dev-lead` 仓库自身的零外部依赖、100 文件零豁免工程纪律。
+> 掌握全局偏好配置、完整环境变量与云端状态同步凭据/配置键对照表、多端回复风格自动降级、安全快进自动更新护栏、从示范模板开发私有插件（`plugins/examples/local-daily-brief/`），以及 `dev-lead` 仓库自身的零外部依赖、112 文件零豁免工程纪律。
 
 ## 全局偏好（`preferences.md`）与环境变量
 
 ### `preferences.md` 可配项
 
-首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板，所有大管家实例共享这份纯 Markdown 配置。你可以随时用任意编辑器修改它——保存后，其他活跃大管家在下一轮 Hook 触发时会自动通过 SHA-256 哈希比对发现变更，并注入 `[dev-lead 全局偏好同步]` 即时生效，同时面板 `.rev` 监听器也会感知 `preferences.md` 更新。
+首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板，所有大管家实例共享这份纯 Markdown 配置。你可以随时用任意编辑器修改它——保存后，其他活跃大管家在下一轮 Hook 触发时会自动通过 SHA-256 哈希比对发现变更，并注入 `[dev-lead 全局偏好同步]` 即时生效，同时面板 `.rev` 监听器也会感知 `preferences.md` 更新。若已配置云端状态同步，`preferences.md` 也会按上次同步基线 SHA-256 做三方合并；两台机器同时改动时保留较新版并把被覆盖内容全文备份至 `preferences.conflict-<timestamp_ms>.md`。
 
 可配置的核心项包括：
 
@@ -56,7 +56,17 @@
 | `DEV_LEAD_GITHUB_REPOS` / `DEV_LEAD_STALE_PR_HOURS` / `DEV_LEAD_GH_BIN` | 无 / `24` / `gh` | `builtin.github-intake` 同步目标仓库、滞留 PR 小时阈值与 `gh` 可执行路径 |
 | `DEV_LEAD_PATROL_REPO` | 当前工作区 | `builtin.repo-health-patrol` 巡检的目标仓库路径 |
 
-> `subprocess_stdio` 插件执行时会强制清洗环境变量：只透传安全基础变量、`DEV_LEAD_HOME` 以及插件清单中声明且已批准的 `permissions.env`，始终剥离 `ANTIGRAVITY_SIDECAR_UI_TOKEN`、`AWS_*`、`OPENAI_*` 等敏感密钥。
+### 云端状态同步环境变量与配置键对照表
+
+云同步后端严格贯彻**凭据绝不落盘**铁律：`sync configure` 会直接拒绝包含 `token`、`secret`、`password`、`passwd`、`pwd`、`accessKey`/`access_key`、`secretKey`/`secret_key`、`apiKey`、`privateKey`、`authHeader`、`authorization`、`credential`、`bearer`、`cookie` 的配置键，所有凭据统一通过环境变量传入（三插件均额外透传代理变量 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`）：
+
+| 后端插件 / ID | 非敏感配置键（`sync configure --set`） | 鉴权环境变量与读取优先级 |
+|---|---|---|
+| `builtin.sync-github`（`github`） | `repo`（必填，`owner/repo`）、`branch`（默认 `main`）、`path`（默认 `dev-lead/state.v1.json`）、`apiBaseUrl`（默认 `https://api.github.com`）、`authMode`（`auto`/`token`/`gh`，默认 `auto`）、`allowInsecureHttp`（默认 `false`） | `DEV_LEAD_SYNC_GITHUB_TOKEN` → `GITHUB_TOKEN` → `GH_TOKEN`；未设且 `authMode=auto` 或 `gh` 时调用本机 `gh` CLI（支持 `GH_HOST`、`GH_CONFIG_DIR`、`DEV_LEAD_GH_BIN`） |
+| `builtin.sync-s3`（`s3`） | `bucket`（必填）、`key`（默认 `dev-lead/state.v1.json`）、`region`（默认 `us-east-1`，R2 填 `auto`）、`endpoint`（留空连 AWS S3）、`pathStyle`（自定义 `endpoint` 下默认 `true`，OSS 等可显式设 `false`）、`allowInsecureHttp`（默认 `false`） | Access Key：`DEV_LEAD_SYNC_S3_ACCESS_KEY_ID` → `AWS_ACCESS_KEY_ID`；Secret Key：`DEV_LEAD_SYNC_S3_SECRET_ACCESS_KEY` → `AWS_SECRET_ACCESS_KEY`；可选 STS 临时令牌：`DEV_LEAD_SYNC_S3_SESSION_TOKEN` → `AWS_SESSION_TOKEN` |
+| `builtin.sync-webdav`（`webdav`） | `baseUrl`（必填，如 `https://dav.jianguoyun.com/dav/dev-lead`）、`path`（默认 `state.v1.json`）、`username`（可选非敏感登录名）、`allowInsecureHttp`（默认 `false`） | Bearer 模式（优先）：`DEV_LEAD_SYNC_WEBDAV_TOKEN`；Basic 模式：`DEV_LEAD_SYNC_WEBDAV_PASSWORD`（必填）+ `DEV_LEAD_SYNC_WEBDAV_USERNAME`（回退配置 `username`） |
+
+> `subprocess_stdio` 插件执行时会强制清洗环境变量：只透传安全基础变量、`DEV_LEAD_HOME` 以及插件清单中声明且已批准的 `permissions.env`，始终剥离 `ANTIGRAVITY_SIDECAR_UI_TOKEN` 与未申报密钥；云同步插件上限为 4 MiB（`MAX_SYNC_STDOUT_BYTES`），单次 HTTP 超时 15s、子进程超时 20s。
 
 ## 三种回复风格预设、多端自动降级与 KaTeX 防炸铁律
 
@@ -225,7 +235,7 @@ python3 core/cli.py plugin uninstall local.daily-brief --purge-data
 
 ### 零历史豁免单文件行数上限、插件清单机检与三道门禁
 
-全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端共 **100 份源码文件全部严格 ≤ 500 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **10 份 `dev-lead-plugin.json` 清单**。克隆仓库后执行一次即可启用本地门禁：
+全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端共 **112 份源码文件全部严格 ≤ 500 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **13 份 `dev-lead-plugin.json` 清单**（含 `contributes.syncBackends` 字段校验）。克隆仓库后执行一次即可启用本地门禁：
 
 ```bash
 git config core.hooksPath .githooks
@@ -235,5 +245,5 @@ git config core.hooksPath .githooks
 |---|---|
 | **`.githooks/pre-commit`** | 运行 `scripts/check-standards.py --staged`，阻断 `.owner`、`.owner.json`、`.env`、`*.pem`、`*.key` 等敏感/运行态文件、> 1 MiB 大文件、Shell CRLF 换行，并对暂存 Shell 脚本执行 `bash -n`。 |
 | **`.githooks/commit-msg`** | 运行 `scripts/check-standards.py --commit-msg`，校验 Conventional Commits 标题格式。 |
-| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、三处版本号强一致、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、100 份源码 ≤ 500 行零豁免上限、10 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
+| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、三处版本号强一致、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、112 份源码 ≤ 500 行零豁免上限、13 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
 | **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（含插件清单与提交范围检查）、全部 7 份 Shell 脚本 `bash -n`、3 份面板 JSON 清单校验、双页官网构建烟雾测试、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |

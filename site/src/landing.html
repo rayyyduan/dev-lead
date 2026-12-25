@@ -129,7 +129,7 @@
         <p class="hero-kicker">MULTI-HARNESS DEV LEAD WORKFLOW · v{{VERSION}}</p>
         <h1 class="hero-title" id="hero-title">让 AI 研发，从此只留拍板与结果</h1>
         <p class="hero-subtitle">
-          把查源码、改代码和跑测试交给子代理，主对话只看 8 行简报、按需拍板。底层用本地 SQLite WAL 微内核加插件体系（新增功能 = 新增插件），进度自动投影只读 Markdown 视图，压缩或换窗口都能接着干，在 Antigravity、Claude Code、Codex 和 Cursor 之间直接切换接管。
+          把查源码、改代码和跑测试交给子代理，主对话只看 8 行简报、按需拍板。底层用本地 SQLite WAL 微内核加插件体系（新增功能 = 新增插件），自带 GitHub / S3 / WebDAV 多机云端状态同步与离线导入导出，压缩、换窗口、换客户端或换电脑都能接着干。
         </p>
         <div class="hero-cta-row">
           <a class="btn-primary" href="#install">30 秒安装上手</a>
@@ -138,9 +138,9 @@
         <p class="hero-facts">
           <span>零 npm / pip 运行时依赖</span>
           <span class="fact-dot" aria-hidden="true">·</span>
-          <span>微内核插件化 · 内置 9 插件可扩展</span>
+          <span>多机云端状态同步 · 自带 GitHub / S3 / WebDAV</span>
           <span class="fact-dot" aria-hidden="true">·</span>
-          <span>四端共用 <code>~/.local/share/dev-lead/</code></span>
+          <span>内置 12 插件可扩展</span>
           <span class="fact-dot" aria-hidden="true">·</span>
           <span>{{CHAPTER_COUNT}} 章说明书与代码同源维护</span>
         </p>
@@ -269,8 +269,8 @@
                 <span>选项和证据分开，看一眼截图或完整报告要到处找路径；手滑发错决定，只能硬着头皮等它跑歪。</span>
               </li>
               <li>
-                <strong>换一个 AI 客户端等于重头再来</strong>
-                <span>在桌面 IDE 开的坑，切到终端 Claude Code 或 Codex 没法接着管，两个窗口同时改状态还会互相覆盖。</span>
+                <strong>换客户端或换电脑等于重头再来</strong>
+                <span>在桌面 IDE 开的坑，切到终端 Claude Code 或 Codex 没法接着管；换台电脑干活，直接拿网盘拷贝数据库又容易损坏 WAL 并串乱本机路径。</span>
               </li>
               <li>
                 <strong>想加团队规则或通知，改源码一升级就冲突</strong>
@@ -298,12 +298,12 @@
                 <span>详报、截图、录屏同屏点开就看；带 <code>★</code> 推荐项一键「直接发」，5 秒内点撤销或按 <code>Z</code> 就能收回，不发给大管家。</span>
               </li>
               <li>
-                <strong>四端共享单内核 + PreToolUse 硬闸门，随时接管不撞单</strong>
-                <span>Antigravity、Claude Code、Codex、Cursor 共用 <code>~/.local/share/dev-lead/</code>，事务唯一索引与 4 类硬闸门自动拦住旧窗口误写和撞单。</span>
+                <strong>四端共享单内核 + 多机云端状态同步，随时接管不撞单</strong>
+                <span>四端共用 <code>~/.local/share/dev-lead/</code> 与 4 类硬闸门；自带 GitHub / S3 / WebDAV 同步插件，剥离本机路径与会话 ID，多台电脑无损合并账本。</span>
               </li>
               <li>
                 <strong>微内核插件化：新增功能 = 新增插件</strong>
-                <span>内置 9 个官方插件开箱即用；私有插件放在 <code>~/.local/share/dev-lead/plugins/</code>，带受控 4 槽位面板卡片，跟 <code>./update.sh</code> 升级互不打架。</span>
+                <span>内置 12 个官方插件开箱即用；私有插件放在 <code>~/.local/share/dev-lead/plugins/</code>，带受控 4 槽位面板卡片，跟 <code>./update.sh</code> 升级互不打架。</span>
               </li>
             </ul>
           </div>
@@ -373,19 +373,17 @@
           <article class="story-item">
             <div class="story-copy">
               <span class="story-num">04</span>
-              <h3 class="story-title">四端共享微内核，新增功能直接装插件</h3>
-              <p class="story-desc">上午在 Antigravity 定方案，下午切到 Claude Code 或 Codex 接着推，四端共用同一内核与 <code>PreToolUse</code> 安全闸门；想接团队日报、GitHub 滞留 PR 或飞书通知，放进 <code>~/.local/share/dev-lead/plugins/</code> 就能跑，升级主仓库零冲突。</p>
-              <a class="story-link" href="docs.html#05-ops-and-standards">查看私有插件开发与配置 →</a>
+              <h3 class="story-title">多机云端状态同步：自带 GitHub / S3 / WebDAV</h3>
+              <p class="story-desc">上午在公司电脑用 Antigravity 定方案，晚上回家在笔记本用 Claude Code 或 Codex 接着推。内置零依赖 GitHub / S3 / WebDAV 同步插件，导出自动剥离本机路径与会话 ID，凭据绝不落盘，支持 90 天墓碑防复活、CAS 冲突自动重试、同步前 <code>0600</code> 热备与面板一键「立即同步」。</p>
+              <a class="story-link" href="docs.html#03-workflows">查看多机云同步配置与示例 →</a>
             </div>
-            <div class="story-snippet" aria-label="微内核状态与插件目录示意">
-              <div class="snippet-bar"><span>~/.local/share/dev-lead/</span><span>Schema v2 · 0600 保护</span></div>
-              <pre><code>├── dev-lead.db      # SQLite WAL 微内核（7 核心表 + 4 插件隔离表）
-├── .rev             # 单文件变更信号（驱动面板 80ms 防抖推送 SSE）
-├── preferences.md   # 全局偏好与受保护设备红线（纯 Markdown，可手改）
-├── plugins/         # 你的私有插件（与 ./update.sh 仓库升级完全隔离）
-└── frontend/
-    ├── state.md     # 自动刷新的只读 Markdown 进度视图
-    └── reports/     # 完整报告 *.md 与 ≤ 8 行简报 *.summary.md</code></pre>
+            <div class="story-snippet" aria-label="云端状态同步命令示意">
+              <div class="snippet-bar"><span>多机云端状态同步 CLI</span><span>零凭据落盘 · 强制 HTTPS</span></div>
+              <pre><code>$ python3 core/cli.py sync configure --backend github \
+    --set repo=your-name/dev-lead-state --set branch=main
+$ python3 core/cli.py sync probe   # 检查连通与私有库安全
+$ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
+# 离线迁移：sync export --out snap.json / sync import --in snap.json</code></pre>
             </div>
           </article>
         </div>
@@ -451,21 +449,21 @@
               <span class="manifesto-num">01</span>
               <h3 class="manifesto-title">零外部运行时依赖</h3>
             </div>
-            <p class="manifesto-desc">SQLite WAL 微内核、插件宿主、内置 9 插件和官网编译器只用 Python 3.12+ 标准库，极薄决策面板网关只用 Node 20+ 原生模块，不装 <code>node_modules</code>，也不拖第三方 <code>pip</code> 包。</p>
+            <p class="manifesto-desc">SQLite WAL 微内核、插件宿主、内置 12 插件（含纯标准库 AWS SigV4 / GitHub / WebDAV 同步）和官网编译器只用 Python 3.12+ 标准库，极薄决策面板网关只用 Node 20+ 原生模块，不装 <code>node_modules</code>，也不拖第三方 <code>pip</code> 包。</p>
           </div>
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">02</span>
-              <h3 class="manifesto-title">微内核插件化：新增功能 = 新增插件</h3>
+              <h3 class="manifesto-title">多机云端状态同步：按需安全合并</h3>
             </div>
-            <p class="manifesto-desc">核心 7 表与 4 条硬闸门永久留在内核，插件独享 4 张隔离表与面板 4 槽位受控卡片；工作区可执行插件默认需显式信任锁 SHA-256，<code>--purge-data</code> 卸载零残留。</p>
+            <p class="manifesto-desc">默认纯本地零网络；启用 GitHub / S3 / WebDAV 后只同步便携账本，凭据强制走环境变量、默认强制 HTTPS，附带 90 天墓碑防复活、CAS 冲突自动重试、<code>preferences.conflict</code> 全文留档与面板一键「立即同步」。</p>
           </div>
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">03</span>
-              <h3 class="manifesto-title">本地优先，零历史技术债</h3>
+              <h3 class="manifesto-title">微内核插件化，零历史技术债</h3>
             </div>
-            <p class="manifesto-desc">状态集中在 <code>0600</code> 权限本机 <code>dev-lead.db</code>，面板仅监听 <code>127.0.0.1</code> 并带 Token / Cookie 校验；全仓 100 份源码严格 ≤ 500 行、10 份插件清单全量机检。</p>
+            <p class="manifesto-desc">核心 7 表与 4 条硬闸门永久留在内核，工作区可执行插件默认锁 SHA-256 信任墙、<code>--purge-data</code> 卸载零残留；全仓 112 份源码严格 ≤ 500 行、13 份插件清单全量机检。</p>
           </div>
         </div>
       </div>

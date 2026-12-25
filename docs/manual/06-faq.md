@@ -1,6 +1,6 @@
 # 常见问题与排障速查
 
-> 覆盖压缩与换窗恢复、内核与插件 `PreToolUse` 硬闸门拦截、插件 `untrusted`/熔断/卸载排障、非 Antigravity 端拍板、只读 `state.md` 与 `preferences.md` 区分、Schema v2 升级热备回滚与彻底卸载的直接可执行排查方案。
+> 覆盖压缩与换窗恢复、内核与插件 `PreToolUse` 硬闸门拦截、插件 `untrusted`/熔断/卸载排障、云端状态同步报错与冲突恢复、非 Antigravity 端拍板、只读 `state.md` 与 `preferences.md` 区分、热备回滚与彻底卸载的直接可执行排查方案。
 
 ## 1. 压缩或换新窗口后，怎么无损恢复大管家？
 
@@ -61,7 +61,56 @@ python3 core/cli.py plugin doctor
 | 按钮点击返回 `403` | 请求的 `action` 不在该插件清单 `contributes.panelSlots[*].allowedActions` 白名单中，或未携带有效 Token/Cookie | 检查插件清单的 `allowedActions` 声明并执行 `python3 core/cli.py plugin sync` 刷新索引 |
 | 想彻底删掉某个私有插件且不留残留 | 普通 `uninstall` 默认保留 `plugin_kv` 以便后续重装复用配置 | 加 `--purge-data` 参数：`python3 core/cli.py plugin uninstall <id> --purge-data`（单事务清空 4 张插件表与私有目录，绝不动核心 7 张业务表） |
 
-## 4. 在 Claude Code / Codex / Cursor 下怎么用决策面板和拍板？
+## 4. 云端状态同步报错、版本冲突或出现 `preferences.conflict-*.md` 怎么办？
+
+先用两条纯本地/无副作用命令看清当前状态与远端连通性：
+
+```bash
+python3 core/cli.py sync status
+python3 core/cli.py sync probe
+```
+
+### 常见同步报错与解法
+
+| 现象 / 报错 | 原因 | 解决方法 |
+|---|---|---|
+| `sync configure` 报错「拒绝在明文配置中保存敏感键」 | 试图通过 `--set` 或 `--config-json` 把 `token`/`password`/`secret`/`accessKey`/`secretKey` 写入 SQLite 配置 | 去掉敏感配置键，按提示改为 `export` 对应环境变量（完整变量名见第 5 章对照表），然后用 `sync probe` 校验 |
+| 提示「默认强制使用 HTTPS，已拒绝明文 `http://`」或「禁止内嵌用户名或密码」 | 远端 URL 使用了明文 `http://` 或写了 `https://user:pass@host` | 正式环境改用 `https://` 并去掉 URL 内嵌凭据；仅在本地联调（如本机 MinIO `http://127.0.0.1:9000`）时显式追加 `--set allowInsecureHttp=true` |
+| `sync probe` 提示 GitHub 仓库是公开仓库（public） | 目标仓库可见性为 public，快照会暴露任务标题与决策记录 | 立刻把仓库改为 Private 或另建私有库，再重新运行 `sync configure --backend github --set repo=<私有库>` |
+| 推送遇连续版本冲突（GitHub 409/422、S3 412/409、WebDAV 412/423） | 多台机器正在高频并发写同一远端对象，内核自动执行了 3 次 `fetch → 合并 → 重试 put` 后仍被抢写 | 稍等几秒再执行 `python3 core/cli.py sync now`（或在面板 `cloud-sync` 卡片点「立即同步」），合并无损不丢数据 |
+| S3 后端返回 `HTTP 501` 提示不支持条件写 | 该对象存储版本未实现 `If-Match` / `If-None-Match` 条件写头，内核为防并发静默覆盖拒绝盲写 | 升级服务端版本或改用支持条件写的存储（如 AWS S3 / Cloudflare R2 / 新版 MinIO / 坚果云 WebDAV / GitHub） |
+| 提示 `minReaderEnvelopeVersion` 过高（`SyncVersionError`）或 `contentSha256` 校验失败（`SyncIntegrityError`） | 远端快照由更新版内核生成（Fail-Closed 拒载），或远端文件被手动改坏/传输截断 | 版本过旧时先运行 `./update.sh` 升级；若远端文件损坏，先用 `sync export --out ~/backup.json` 留底，确认本机状态完好后排查远端对象 |
+
+### 冲突恢复与秒级回滚
+
+1. **处理 `preferences.conflict-<timestamp_ms>.md`**：
+   - 当两台机器在两次同步之间同时修改了 `preferences.md`，内核会自动保留较新版本，并把被覆盖的完整内容写入 `~/.local/share/dev-lead/preferences.conflict-<timestamp_ms>.md`（`0600` 权限）。
+   - 用 `diff` 比对两份文件，把需要留下的规则合进 `~/.local/share/dev-lead/preferences.md`，删掉冲突备份文件后再执行一次 `python3 core/cli.py sync now` 即可双端对齐：
+     ```bash
+     diff -u ~/.local/share/dev-lead/preferences.md ~/.local/share/dev-lead/preferences.conflict-*.md
+     # 手动合并完成后删除冲突备份并同步
+     rm ~/.local/share/dev-lead/preferences.conflict-*.md
+     python3 core/cli.py sync now
+     ```
+2. **查看并发 `ext_ref` 去重记录（`task_ext_ref_conflict`）**：
+   - 两台机器同时新建了相同外部单号（如 `#1042`）的进行中任务时，内核会自动保留胜出任务，把重复任务标为 `cancelled` 并在其子行注明 `[云同步去重] ...`，同时把详情记入 `sync status` 的 `lastConflicts`。确认无误无需手动操作；如需改由另一大管家跟进，直接执行 `core/cli.py handoff`。
+3. **合并后想秒级回滚到同步前状态**：
+   - 每次真正落盘前，内核都会自动用 `conn.backup()` 生成滚动热备 `~/.local/share/dev-lead/dev-lead.db.bak-pre-sync`（`0600`）。如需还原，先停掉面板进程再替换数据库文件：
+     ```bash
+     # 1. 若独立面板在运行，先停止服务
+     [ -f ~/.local/share/dev-lead/.panel-standalone.pid ] && kill "$(cat ~/.local/share/dev-lead/.panel-standalone.pid)" 2>/dev/null || true
+
+     # 2. 用同步前热备恢复（同时清理残留 WAL/SHM）
+     cp ~/.local/share/dev-lead/dev-lead.db.bak-pre-sync ~/.local/share/dev-lead/dev-lead.db
+     rm -f ~/.local/share/dev-lead/dev-lead.db-wal ~/.local/share/dev-lead/dev-lead.db-shm
+     ```
+4. **暂时停用云端同步**：
+   ```bash
+   python3 core/cli.py sync configure --disable
+   ```
+   停用后立刻停止所有网络同步并自动移除面板 `cloud-sync` 卡片，本地业务账本不受任何影响。
+
+## 5. 在 Claude Code / Codex / Cursor 下怎么用决策面板和拍板？
 
 **场景**：不在 Antigravity Desktop 环境，想照常使用可视化决策面板看证据、点选项并把拍板结果送回大管家。
 
@@ -91,7 +140,7 @@ python3 core/cli.py plugin doctor
 4. **（可选）启用 Claude / Codex 非阻塞 CLI 唤醒**：启动面板前设置 `DEV_LEAD_CLAUDE_CLI_DISPATCH=1` 或 `DEV_LEAD_CODEX_CLI_DISPATCH=1`，面板写入 SQLite `inbox` 后会以 `detached + unref()` 非阻塞方式唤醒目标会话，绝不卡死面板接口，也绝不丢单。
 5. **某条拍板长时间卡在「等待大管家消化」**：点面板顶栏右上角脉冲徽章 → 点击对应条目的「**放回队列**」，即可立即释放并记入 SQLite 审计日志。
 
-## 5. 可以直接手动修改 `preferences.md` 或 `state.md` 吗？
+## 6. 可以直接手动修改 `preferences.md` 或 `state.md` 吗？
 
 **两者定位不同，记住一句话即可：`preferences.md` 随时可以手改，`state.md` 仅供只读速览、改状态请走对话、面板或 `core/cli.py`。**
 
@@ -110,7 +159,7 @@ python3 core/cli.py plugin doctor
   ```
 - **不要直接用外部工具手改 `dev-lead.db` 或 `.rev`**：统一通过 `core/cli.py`、面板或大管家对话操作，才能保证事务完整性、只读 `state.md` 同步与面板实时刷新。
 
-## 6. 面板打不开、无法预览本地文件，或界面还是旧版本怎么办？
+## 7. 面板打不开、无法预览本地文件，或界面还是旧版本怎么办？
 
 - **找不到面板地址或独立面板启动异常**：
   ```bash
@@ -128,7 +177,7 @@ python3 core/cli.py plugin doctor
   ```
   然后重新打开侧栏面板；如果你经常修改本仓库代码，建议改用 `./install.sh --link-plugin` 软链安装。
 
-## 7. 执行 `./update.sh` 被跳过（`skipped_dirty` / `skipped_branch` / `skipped_diverged`）怎么办？
+## 8. 执行 `./update.sh` 被跳过（`skipped_dirty` / `skipped_branch` / `skipped_diverged`）怎么办？
 
 这是更新器的安全护栏在保护你的本地代码，绝不会强拉或覆盖未提交修改。按状态码处理即可：
 
@@ -139,9 +188,9 @@ python3 core/cli.py plugin doctor
 | `skipped_diverged` | 本地分支与远程分叉，无法 `merge --ff-only` | 手动运行 `git fetch origin`，按需 `git rebase` 或解决冲突后再同步 |
 | `offline` | 无法访问 Git 远程仓库 | 检查网络或远程权限；离线时仍可用 `./update.sh --force-sync` 同步本地插件副本 |
 
-## 8. 如何无损升级（含 Schema v2 回滚保障）或安全卸载 `dev-lead`？
+## 9. 如何无损升级（含 Schema v2 回滚保障）或安全卸载 `dev-lead`？
 
-### 安全升级与 Schema v2 自动热备
+### 安全升级与热备保障
 
 ```bash
 cd /path/to/dev-lead
@@ -152,11 +201,13 @@ cd /path/to/dev-lead
 # 2. 执行安全快进更新，自动同步已装组件并刷新插件索引
 ./update.sh
 
-# 3.（可选）检查全部插件状态
+# 3.（可选）检查全部插件与云同步后端状态
 python3 core/cli.py plugin doctor
+python3 core/cli.py sync backends
 ```
 
-- **从 v0.5.0 升到 v0.6.0**：Schema v2 只新增 4 张隔离插件表，既有 7 张核心表零改动，且 `min_reader_schema_version = 1`；首次迁移前内核自动调用 SQLite `conn.backup()` 保存 `0600` 热备 `~/.local/share/dev-lead/dev-lead.db.bak-v1`。如需回退至 v0.5.0，直接切回旧版本代码即可安全继续读写核心表，或用热备文件恢复。
+- **从 v0.6.0 升到 v0.7.0**：延续 Schema v2 零表结构变动，升级后自动发现新增的 3 个内置云同步插件，未配置云同步时零网络开销、零行为变更；随时可运行 `sync configure --disable` 停用。
+- **从 v0.5.0 升到 Schema v2**：Schema v2 只新增 4 张隔离插件表，既有 7 张核心表零改动，且 `min_reader_schema_version = 1`；首次迁移前内核自动调用 SQLite `conn.backup()` 保存 `0600` 热备 `~/.local/share/dev-lead/dev-lead.db.bak-v1`。如需回退至 v0.5.0，直接切回旧版本代码即可安全继续读写核心表，或用热备文件恢复。
 - **从 v0.4.0 跨版本升级**：`core/migration.py` 会将原有散落的 `state.md`、`.owner`、`.owner.json`、`.snooze.json`、`.pending-ack.json`、`inbox.jsonl`、`events.jsonl` 与 `.sessions/*` 无损导入 `dev-lead.db`，**原始文件一律完整保留不删除**，重复运行幂等安全。
 
 ### 标准卸载（完整保留历史状态与私有插件）

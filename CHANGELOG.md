@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
+### Added
+
+- **多机云端状态同步内核与 `sync.v1` 插件协议（`core/sync.py`、`core/sync_envelope.py`、`core/sync_merge.py`、`core/plugins/sync_config.py`、`core/plugins/sync_runner.py`、`core/cli_sync_handlers.py`）**：
+  - 保持 SQLite `SCHEMA_VERSION = 2` 零 DDL 变动，同步元数据（`sync.active_backend`、`sync.host_id`、`sync.last_state`）与 90 天保留期删除墓碑（`sync.tombstones`）存入既有 `meta_kv`；未配置云同步时零网络请求、零额外子进程开销。
+  - 落地便携快照信封 `Envelope v1`（`ENVELOPE_VERSION = 1`）：仅导出 `preferences`、`instances`、`tasks`、`decisions`、`inbox`、`tombstones` 等便携业务字段，彻底剥离本机路径（`workspace`、`owner_cwd`、绝对或含 `..` 的 `summary_path`）、本机监听与会话归属（`monitors_json`、`owner_*`、`session_bindings`）、本地运行态（`agent_id`、`pending_ack`）以及 `plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`/`events`；内置 `contentSha256` 常量时间完整性校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫（老内核遇到高版本信封拒绝合并并提示升级，未来新增未知字段宽容忽略）。
+  - 实现确定性无损合并引擎：删除实例/任务/待拍板同事务记录 90 天墓碑防止多机复活；实例合并保留本机字段；任务按 `updated_at_ms` 合并（同时间戳 `done` > `cancelled` > `active`），多机并发新增相同 `ext_ref` 活跃任务时按确定性规则保留胜出者、自动将重复项置为 `cancelled` 并记录冲突，避免触发 SQLite `UNIQUE(ext_ref)` 报错；待拍板已 `resolved`/`cancelled` 不回滚为 `pending`；`inbox` 并集合并且单调保留 `consumed_at_ms`；`preferences.md` 基于上次同步基线 SHA-256 做三方比较，双端分叉时保留较新版并将被覆盖内容完整备份至 `0600` 文件 `preferences.conflict-<timestamp_ms>.md`。
+  - 真正落盘前自动通过 SQLite `conn.backup()` 生成滚动 `0600` 热备 `dev-lead.db.bak-pre-sync`，随后在单个 `BEGIN IMMEDIATE` 事务内写库、记 `sync_pulled` 审计事件、推进 `.rev` 并刷新受影响实例的只读 `state.md`；推送遇远端版本冲突（`conflict: true`）自动执行 `fetch → 合并 → 重新导出 → 重试 put`（CAS 乐观并发，最多 3 次重试），成功后记录 `sync_pushed` 事件；双向 `sync now` 合并后若内容 SHA-256 与远端一致则自动跳过冗余推送。
+  - `sync configure` 严格拦截 `token`/`secret`/`password`/`access_key`/`secret_key`/`api_key`/`private_key`/`authorization`/`bearer`/`cookie` 等敏感配置键，拒绝明文落盘并提示对应环境变量名；接入 `core/cli.py sync backends|status|configure|probe|pull|push|now|export|import` 9 个子命令，并将 `sync` 纳入 18 个核心保留命令清单，新增 `sync.v1` 能力标识与 4 MiB 同步子进程输出上限（`MAX_SYNC_STDOUT_BYTES`）。
+- **3 个零依赖内置云同步后端插件（`plugins/builtin/sync-{github,s3,webdav}/`）**：
+  - 统一通过 `subprocess_stdio` 实现 `sync.probe`、`sync.fetch`、`sync.put` 三个无状态传输操作，永不直接触碰 `dev-lead.db`；三者均使用纯 Python 3.12 标准库，默认强制 HTTPS、拒绝 URL 内嵌账号密码、重定向二次校验 HTTPS、限制 4 MiB 响应上限，并将错误文本中的凭据自动脱敏为 `[已脱敏]`。
+  - `builtin.sync-github`（后端 ID `github`）：支持 GitHub REST Contents API（`DEV_LEAD_SYNC_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`）与本机 `gh` CLI 自动回退（`authMode: auto|token|gh`），兼容 GitHub Enterprise（`apiBaseUrl`），按文件 SHA 检测 409/422 并发冲突，自动读取大文件 Blob，并在探测到公开仓库（public）时输出显式风险警告。
+  - `builtin.sync-s3`（后端 ID `s3`）：纯标准库实现 AWS Signature Version 4（`AWS4-HMAC-SHA256`）签名，兼容 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 与 Backblaze B2；支持自定义 `endpoint`、`pathStyle`（自定义端点默认开启，可显式设 `false` 切 Virtual-Hosted）与 STS 临时会话令牌，使用 `If-Match` / `If-None-Match: *` 条件写检测 412/409 并发冲突并在服务端返回 501 时给出清晰说明。
+  - `builtin.sync-webdav`（后端 ID `webdav`）：兼容坚果云、Nextcloud、群晖等标准 RFC 4918 WebDAV 服务，支持 Bearer Token（优先）与 Basic 鉴权、`HEAD` / `PROPFIND Depth: 0` 双探测、首次推送逐级 `MKCOL` 自动建目录，以及基于 ETag `If-Match` 的 412/423 冲突检测（无 ETag 返回时自动 `HEAD` 补查）。
+- **离线快照导入导出与面板 `cloud-sync` 一键同步卡片**：
+  - 新增 `core/cli.py sync export --out <file>`（`0600` 权限写出便携快照 JSON）与 `core/cli.py sync import --in <file> [--dry-run]`（校验并确定性合并离线快照），断网或跨隔离环境同样可迁移同步状态。
+  - 面板在途总览自动渲染当前已配置同步后端的 `cloud-sync` 总览卡片（`overview_card` 槽位、`key_value` 原语，展示同步后端、上次同步、状态概览与同步状态），切换或停用后端自动清理旧卡片；点击卡片「立即同步」按钮（`allowedActions: ["sync_now"]`）经 `core/plugins/pump.py` 白名单校验直调 `sync_runner.sync_now`，用户自研第三方 `sync.v1` 插件同样原生享受该闭环。
+
+### Changed
+
+- **插件规范校验扩展与全仓指标同步**：`scripts/standards_plugins.py` 新增 `contributes.syncBackends` 清单校验，全仓 `--file-size` 覆盖增至 112 份源码文件（全部 ≤ 500 行，`LEGACY_LINE_LIMITS = {}`），`--plugin-manifests` 机检全仓 13 份 `dev-lead-plugin.json`。
+- **同步 `v0.7.0` 版本与文档官网**：新增 `ADR-0005`（`docs/adr/0005-cloud-state-sync.md`），升级 3 处 SSOT 版本号至 `0.7.0`（`plugin.json`、`package.json`、`server.mjs`），更新架构文档、README、面板文档、6 章产品说明书与双页官网。
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

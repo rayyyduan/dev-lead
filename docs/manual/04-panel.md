@@ -84,7 +84,8 @@
 点击顶栏中央的「**在途**」或按快捷键 `O`，可随时切到全局在途监控雷达（若存在待收菜或疑似停滞任务，Tab 右上角会出现告警圆点）：
 
 - **顶部汇总条**：显示当前范围下的在途任务总数、后台监听总数，以及 **Watchdog 健康摘要胶囊**（`N 待收菜`、`N 疑似停滞`、`N 可启动`）。
-- **插件扩展卡片区（`overview_card` 槽位）**：紧随汇总条下方渲染已启用插件写入的总览卡片（如 `github-intake` 滞留 PR 列表、`repo-health-patrol` 健康巡检卡、`webhook-notifier` 投递状态卡、`local-daily-brief` 今日简报），支持一键点击清单白名单按钮（如「立即刷新」「立即巡检」）。
+- **插件扩展卡片区（`overview_card` 槽位）**：紧随汇总条下方渲染已启用插件写入的总览卡片（如已配置云同步后端的 `cloud-sync`「云端状态同步」卡、`github-intake` 滞留 PR 列表、`repo-health-patrol` 健康巡检卡、`webhook-notifier` 投递状态卡、`local-daily-brief` 今日简报），支持一键点击清单白名单按钮（如「**立即同步**」「立即刷新」「立即巡检」）。
+- **云端状态同步卡片（`cloud-sync`）**：只要通过 `core/cli.py sync configure` 配置了任一同步后端（内置 GitHub / S3 / WebDAV 或自定义 `sync.v1` 插件），总览区就会自动呈现这张 `key_value` 卡片，集中显示**同步后端**、**上次同步时间**、**状态概览**（实例 / 进行中 / 待拍板计数）与**同步状态**（未同步 `info` / 正常 `ready` / 有冲突已留档 `warn` / 同步异常 `danger`）。点击卡片右上角「**立即同步**」（`action: "sync_now"`）会经 `POST /api/plugins/:id/action` 和内核白名单直调 `sync_runner.sync_now` 完成双向拉取、确定性合并与 CAS 推送，成功后通过 SSE 自动刷新界面；切换同步后端或执行 `sync configure --disable` 时会自动清理旧卡片。
 - **实例卡片头**：显示实例名、总管标识（`总管`）、声明式 **Harness 徽章**（由插件清单与快照 `harnesses` 动态驱动，新增第 5 客户端自动呈现）、`当前` 标识、相对更新时间，以及快捷跳转「`N` 项待拍板」和「看会话 ↗」。
 - **职责与环境**：展示 `负责范围`、`工作目录` 与当前后台监听项。
 - **进行中任务与健康徽章**：每条在途任务直接挂载来自 `core/watchdog.py` 的 Watchdog 徽章（`待收菜` 旁提供一键「**看简报**」直连 Quick Look；`疑似停滞 · 时长`；`等 T1, T2`；`可启动`）以及轻量模型 `flash` 标记。
@@ -93,21 +94,21 @@
 
 ## 插件扩展槽位（4 槽位受控 SDUI）
 
-`v0.6.0` 为内置与私有插件开放了**受控服务端驱动界面（Controlled SDUI）**：插件只向 SQLite `plugin_ui_state` 写入声明式 JSON，面板用 `client/render-plugin-slots.js` 与 `styles/plugin-slots.css` 安全渲染，**严禁任何插件向页面注入任意 JS 或 CSS**。
+面板为内置与私有插件开放了**受控服务端驱动界面（Controlled SDUI）**：插件只向 SQLite `plugin_ui_state` 写入声明式 JSON，面板用 `client/render-plugin-slots.js` 与 `styles/plugin-slots.css` 安全渲染，**严禁任何插件向页面注入任意 JS 或 CSS**。
 
 ### 四个语义槽位
 
 | 槽位 ID | 页面落点 | 典型用途 |
 |---|---|---|
 | `topbar_badge` | 顶栏右侧状态胶囊区 | 常驻轻量状态（如「真机保护 ON」）；当任意 `fail_open` 插件连续报错进入熔断冷却时，内核也会在此自动合成「`<插件名> 已熔断`」提醒胶囊 |
-| `overview_card` | 「在途总览」Tab 顶部扩展卡片网格 | 滞留 PR 告警列表、仓库健康巡检统计、Webhook 投递健康状态、本地研发日报卡，可挂载清单白名单动作按钮 |
+| `overview_card` | 「在途总览」Tab 顶部扩展卡片网格 | 云端状态同步卡（`cloud-sync`，带一键「立即同步」）、滞留 PR 告警列表、仓库健康巡检统计、Webhook 投递健康状态、本地研发日报卡，可挂载清单白名单动作按钮 |
 | `decision_meta_row` | 单条待拍板卡片元信息行下方 | 关联外部 PR 状态、CI 检查结果或 Issue 外部链接（按 `lead::decisionId` 或 `*` 精确匹配） |
 | `drawer_tab` | 页面底部可折叠扩展抽屉 | 巡检备忘、长文本 Markdown 简报或辅助只读视图，默认折叠不占主舞台空间 |
 
 ### 6 种受控 v1 原语与安全兼容边界
 
 - **6 种 v1 原语**：`badge`（状态胶囊）、`stat_row`（指标统计行）、`alert_list`（分级告警列表）、`key_value`（键值对条目）、`markdown_card`（复用 `client/markdown.js` 安全渲染）、`link`（安全外链）。
-- **按钮白名单（`allowedActions`）**：点击卡片按钮会发送 `POST /api/plugins/:id/action`（受 Token/Cookie 鉴权与 64 KiB 请求体上限保护）；内核强校验该动作确实声明在插件清单 `contributes.panelSlots[*].allowedActions` 的对应 `(slot, cardId)` 白名单中，越权请求直接返回 `403`。
+- **按钮白名单（`allowedActions`）**：点击卡片按钮会发送 `POST /api/plugins/:id/action`（受 Token/Cookie 鉴权与 64 KiB 请求体上限保护）；内核强校验该动作确实声明在插件清单 `contributes.panelSlots[*].allowedActions` 的对应 `(slot, cardId)` 白名单中，越权请求直接返回 `403`。其中云同步后端声明的 `sync_now` 渲染为「立即同步」并直接触发内核双向同步。
 - **严格防 XSS 与外链过滤**：所有文本经过 `escHtml` 转义，外链仅放行 `http://` 与 `https://`，自动拦截 `javascript:`、`data:`、`vbscript:` 与 `file:`。
 - **未来未知组件安全降级**：如果新版插件写入了当前面板还不认识的新 `kind`（例如未来版本的 `chart_v2`），面板不会报错也不会白屏，而是安全转义展示卡片的 `title` 与必填 `fallbackText`，并附上柔和提示「当前面板版本暂不支持该卡片样式，已按纯文本展示」。老快照没有 `pluginSlots` 时静默隐藏全部空槽。
 

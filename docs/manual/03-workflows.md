@@ -1,6 +1,6 @@
-# 核心工作流、多管家与插件体系
+# 核心工作流、多管家、插件与云端同步
 
-> 从单个任务的调查、隔离执行与简报收菜，到 SQLite WAL Schema v2 微内核、`PreToolUse` 内核红线与插件闸门、内置 9 个插件与管理命令、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
+> 从单个任务的调查、隔离执行与简报收菜，到 SQLite WAL Schema v2 微内核、`PreToolUse` 内核红线与插件闸门、内置 12 个插件、多机云端状态同步（GitHub / S3 / WebDAV + 离线导入导出）、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
 
 ## 单实例完整生命周期
 
@@ -64,9 +64,11 @@
 ~/.local/share/dev-lead/
 ├── dev-lead.db                 # SQLite WAL Schema v2（7 张核心表 + 4 张隔离插件表，0600）
 ├── dev-lead.db.bak-v1          # 从 Schema v1 升级时自动通过 conn.backup() 生成的热备（0600）
+├── dev-lead.db.bak-pre-sync    # 每次云同步拉取/离线导入落盘前自动生成的滚动热备（0600）
 ├── .rev                        # 单文件变更信号（内核事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
 ├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
 ├── preferences.md              # 全局长期偏好、回复风格、自动更新策略与受保护设备红线（纯 Markdown，可手改）
+├── preferences.conflict-*.md   # 多机同步双端修改 preferences.md 时的自动冲突全文备份（0600，按需生成）
 ├── .install-meta.json          # 安装来源仓库、Harness 与安装选项（0600）
 ├── .update-check.json          # 更新检查节流缓存（默认 12 小时节流，0600）
 ├── .panel-url                  # 决策面板运行期写入的带 Token 本机地址（0600）
@@ -80,19 +82,19 @@
 
 > 所有受支持客户端的会话绑定均统一记录在 `dev-lead.db` 的 `session_bindings` 表中（Antigravity 仍兼容旧的 `<artifactDirectoryPath>/scratch/.dev-lead` 自动导入）；普通未绑定对话不会触发任何干扰。
 
-## 微内核插件体系与内置 9 个插件
+## 微内核插件体系与内置 12 个插件
 
-`v0.6.0` 将所有客户端适配、安全规则、外部工单同步、异步通知与健康巡检统一收编到微内核插件底座（`core/plugins/`）。
+`dev-lead` 将客户端适配、云端状态同步、安全规则、外部工单同步、异步通知与健康巡检统一收编到微内核插件底座（`core/plugins/`）。
 
 ### 三层发现与安全信任墙
 
 插件按固定顺序三层发现，同 ID 遵循「内置不可覆盖」铁律：
 
-1. **内置层（`plugins/builtin/`）**：随仓库交付的 9 个官方插件，`builtin.*` 命名空间严禁外部覆写。
+1. **内置层（`plugins/builtin/`）**：随仓库交付的 12 个官方插件，`builtin.*` 命名空间严禁外部覆写。
 2. **用户层（`$DEV_LEAD_HOME/plugins/`）**：你在本机安装或自研的私有插件，与仓库 `./update.sh` 升级完全隔离。
 3. **工作区层（`<workspace>/.dev-lead/plugins/`）**：随项目仓库共享的团队插件——纯 `declarative` 声明式规则可直接生效；凡包含可执行代码（`inproc_python` / `subprocess_stdio`）的插件默认置为 `untrusted` 挂起，必须人工核查后执行 `python3 core/cli.py plugin trust <id> --workspace <path>` 锁定目录树 SHA-256 指纹，文件一旦被改动立即自动退回 `untrusted`。
 
-### 内置 9 个插件速查
+### 内置 12 个插件速查
 
 | 插件 ID | 类别 | 运行形态 / 策略 | 核心能力与入口 |
 |---|---|---|---|
@@ -100,13 +102,16 @@
 | `builtin.harness-claude` | 客户端 | `inproc_python` / `fail_open` | Claude Code Hook、transcript 增量扫描、SQLite `inbox` 与可选 CLI 唤醒 |
 | `builtin.harness-codex` | 客户端 | `inproc_python` / `fail_open` | OpenAI Codex Hook、rollout 增量扫描、SQLite `inbox` 与可选 CLI 唤醒 |
 | `builtin.harness-cursor` | 客户端 | `inproc_python` / `fail_open` | Cursor `beforeSubmitPrompt` / `preToolUse` 与 SQLite `inbox` 投递 |
+| `builtin.sync-github` | 云同步 | `subprocess_stdio` / `fail_open` | GitHub Contents API Token / 本机 `gh` CLI 自动回退，SHA 409/422 冲突检测、公开库警告；后端 ID `github`，面板按钮 `sync_now` |
+| `builtin.sync-s3` | 云同步 | `subprocess_stdio` / `fail_open` | 纯标准库 AWS SigV4，兼容 AWS S3 / R2 / MinIO / 阿里云 OSS / 腾讯云 COS / B2，`If-Match`/`If-None-Match` 条件写；后端 ID `s3`，面板按钮 `sync_now` |
+| `builtin.sync-webdav` | 云同步 | `subprocess_stdio` / `fail_open` | 兼容坚果云 / Nextcloud / 群晖等标准 WebDAV，Bearer / Basic 鉴权、逐级 `MKCOL` 建目录与 ETag 冲突检测；后端 ID `webdav`，面板按钮 `sync_now` |
 | `builtin.git-safety-gate` | 安全闸门 | `declarative` / `fail_open` | < 2ms 零代码拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`（放行 `.env.example/.sample/.template`） |
 | `builtin.protected-device-guard` | 安全闸门 | `inproc_python` / `fail_closed` | 读取 `preferences.md` 受保护设备与插件配置，硬拦截未经同意的 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 操作（放行只读列举） |
 | `builtin.github-intake` | 工单 + 巡检 | `subprocess_stdio` / `fail_open` | 调本机 `gh` 拉取指派 Issue 经 `effects.intake` 防撞单入库、巡检滞留 PR 写总览卡；命令 `core/cli.py x github-sync`，面板按钮 `refresh_now` |
 | `builtin.webhook-notifier` | 异步通知 | `subprocess_stdio` / `fail_open` | 经游标异步事件泵订阅 `decision_created`/`decision_sent`/`task_stalled`/`patrol_alert`，纯 `urllib.request` 推飞书/Slack/通用 Webhook；面板按钮 `test_ping` |
 | `builtin.repo-health-patrol` | 仓库巡检 | `subprocess_stdio` / `fail_open` | 巡检 > 450 行源码预警、文档 AI 套话回潮、已合入孤儿分支与多余 worktree 并写总览卡；命令 `core/cli.py x health-patrol`，面板按钮 `run_now` |
 
-> 想写自己的私有插件，直接参考仓库自带的示范模板 `plugins/examples/local-daily-brief/`（第 5 章有一步步安装与开发示例）。
+> 想写自己的私有插件（包括接入第 4 种自定义云同步后端），可参考仓库自带示范模板 `plugins/examples/local-daily-brief/` 与内置 `plugins/builtin/sync-*/`（第 5 章有一步步安装与开发说明）。
 
 ### 插件管理命令与扩展子命令 `x <cmd>`
 
@@ -138,7 +143,141 @@ python3 core/cli.py x health-patrol                      # 执行 repo-health-pa
 python3 core/cli.py x daily-brief --lead dev-lead-core   # 执行 local-daily-brief 日报命令
 ```
 
-> 内核锁定了 `migrate`、`task`、`decision`、`gate`、`intake`、`plugin`、`x` 等 17 个保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
+> 内核锁定了 `migrate`、`task`、`decision`、`gate`、`intake`、`plugin`、`sync`、`x` 等 18 个保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
+
+## 多机云端状态同步（GitHub / S3 / WebDAV 与离线导入导出）
+
+在公司电脑、家用电脑、云端开发机之间切换时，切勿直接把 `dev-lead.db` 丢进同步盘覆盖（会破坏 SQLite WAL 并把本机路径、会话归属串到另一台机器）。`v0.7.0` 内置了零外部依赖的 **`sync.v1` 云端状态同步体系**：默认纯本地、零网络；启用后按需显式同步，内核独占 SQLite 写权，存储后端插件只做纯传输。
+
+### 同步边界：哪些数据会同步，哪些坚决留在本机
+
+| 范围 | 具体内容 |
+|---|---|
+| **同步的便携业务账本** | `preferences.md`、`instances`（实例名/角色/范围/仓库列表/关键词/人设/关键决策）、`tasks`（任务号/标题/状态/`ext_ref`/依赖/子行/模型档位/安全相对 `summary_path`）、`decisions`（待拍板与已结单结论）、`inbox`（消息与消费时间戳）、`tombstones`（90 天删除墓碑） |
+| **自动剥离的本机专属状态** | 实例的 `workspace`、`owner_cwd`、`monitors_json`、`owner_session`、`owner_harness`、`owner_updated_at_ms`；任务的 `agent_id` 与绝对或含 `..` 的 `summary_path`；待拍板的 `pending_ack`；收件箱 `meta` 中的 `cwd`/`sessionId`/`conversationId`/`owner`/`workspace`；以及 `session_bindings`、`events`、`plugins`、`plugin_kv`、`plugin_ui_state`、`plugin_cursors` 表 |
+
+> 每台机器只生成匿名随机 `sync.host_id`（形如 `host-<12位十六进制>`），绝不把主机名、系统用户名或内网 IP 写进云端快照。
+
+### 复制即用：三大内置同步后端快速配置
+
+所有凭据（Token / Access Key / Secret Key / 密码）**强制仅从环境变量读取**，`sync configure` 会硬拦截任何敏感键防止明文落盘；所有远程地址默认强制 HTTPS，报错信息自动脱敏为 `[已脱敏]`。
+
+#### 1. GitHub 私有仓库（`builtin.sync-github`，后端 ID `github`）
+
+强烈建议新建一个**私有仓库**（如 `your-name/dev-lead-state`）。`authMode` 默认 `auto`：优先读取 `DEV_LEAD_SYNC_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`，若未设置则自动回退本机已登录的 `gh` CLI。
+
+```bash
+# 方式 A：直接复用本机已登录的 gh CLI（零额外 Token 配置）
+python3 core/cli.py sync configure --backend github \
+  --set repo=your-name/dev-lead-state \
+  --set branch=main \
+  --set path=dev-lead/state.v1.json
+
+# 方式 B：使用环境变量 Token（如 Fine-grained PAT，仅授予目标私有库 Contents Read & Write）
+export DEV_LEAD_SYNC_GITHUB_TOKEN="github_pat_xxx"
+python3 core/cli.py sync configure --backend github \
+  --set repo=your-name/dev-lead-state \
+  --set authMode=token
+
+# 探测连通性与仓库隐私检查（公开库会输出明确安全告警），随后执行首次双向同步
+python3 core/cli.py sync probe
+python3 core/cli.py sync now
+```
+
+> 使用 GitHub Enterprise 时可追加 `--set apiBaseUrl=https://ghe.example.com/api/v3`；如用 `gh` CLI 走企业实例，同时设置 `GH_HOST`。
+
+#### 2. S3 兼容对象存储（`builtin.sync-s3`，后端 ID `s3`）
+
+纯 Python 标准库实现 AWS SigV4（`AWS4-HMAC-SHA256`）签名，无需 `boto3`。自定义 `endpoint` 下默认开启 `pathStyle=true`；对要求虚拟主机样式寻址的服务（如阿里云 OSS）显式传 `--set pathStyle=false` 即可。
+
+```bash
+# 通用凭据环境变量（也兼容回退 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN）
+export DEV_LEAD_SYNC_S3_ACCESS_KEY_ID="<your-access-key-id>"
+export DEV_LEAD_SYNC_S3_SECRET_ACCESS_KEY="<your-secret-access-key>"
+
+# 示例 A：Cloudflare R2（region 填 auto）
+python3 core/cli.py sync configure --backend s3 \
+  --set bucket=my-dev-lead-sync \
+  --set key=dev-lead/state.v1.json \
+  --set region=auto \
+  --set endpoint=https://<account-id>.r2.cloudflarestorage.com
+
+# 示例 B：阿里云 OSS（开启虚拟主机样式 pathStyle=false）
+python3 core/cli.py sync configure --backend s3 \
+  --set bucket=my-dev-lead-sync \
+  --set region=oss-cn-hangzhou \
+  --set endpoint=https://oss-cn-hangzhou.aliyuncs.com \
+  --set pathStyle=false
+
+# 示例 C：自建 MinIO（HTTPS 推荐；仅本机调试明文 http:// 时需显式开启 allowInsecureHttp=true）
+python3 core/cli.py sync configure --backend s3 \
+  --set bucket=dev-lead-sync \
+  --set region=us-east-1 \
+  --set endpoint=https://minio.example.com
+# 本机调试 MinIO：--set endpoint=http://127.0.0.1:9000 --set allowInsecureHttp=true
+
+# 示例 D：原生 AWS S3（endpoint 留空即连 AWS 官方端点）
+python3 core/cli.py sync configure --backend s3 \
+  --set bucket=my-dev-lead-sync \
+  --set region=ap-southeast-1
+
+# 探测并双向同步
+python3 core/cli.py sync probe
+python3 core/cli.py sync now
+```
+
+#### 3. WebDAV 网盘（`builtin.sync-webdav`，后端 ID `webdav`）
+
+支持 Bearer Token（`DEV_LEAD_SYNC_WEBDAV_TOKEN`，优先）与 Basic 鉴权（`DEV_LEAD_SYNC_WEBDAV_USERNAME` 或非敏感配置 `username` + `DEV_LEAD_SYNC_WEBDAV_PASSWORD`），首次推送自动逐级 `MKCOL` 建目录。
+
+```bash
+# 示例 A：坚果云（使用坚果云「第三方应用管理」生成的应用专用密码）
+export DEV_LEAD_SYNC_WEBDAV_USERNAME="you@example.com"
+export DEV_LEAD_SYNC_WEBDAV_PASSWORD="<jianguoyun-app-password>"
+python3 core/cli.py sync configure --backend webdav \
+  --set baseUrl=https://dav.jianguoyun.com/dav/dev-lead \
+  --set path=state.v1.json
+
+# 示例 B：Nextcloud（Basic 应用密码模式；若用 Bearer Token 改为 export DEV_LEAD_SYNC_WEBDAV_TOKEN="..."）
+export DEV_LEAD_SYNC_WEBDAV_USERNAME="alice"
+export DEV_LEAD_SYNC_WEBDAV_PASSWORD="<nextcloud-app-password>"
+python3 core/cli.py sync configure --backend webdav \
+  --set baseUrl=https://cloud.example.com/remote.php/dav/files/alice/dev-lead \
+  --set path=state.v1.json
+
+# 探测并双向同步
+python3 core/cli.py sync probe
+python3 core/cli.py sync now
+```
+
+### 全部 9 个 `sync` 子命令速查
+
+```bash
+python3 core/cli.py sync backends                         # 零网络列出所有已发现同步后端与环境变量就绪度
+python3 core/cli.py sync status                           # 纯本地只读查看当前同步后端、上次时间、远端版本与实体计数
+python3 core/cli.py sync configure --backend <id> --set k=v  # 保存非敏感配置并设为当前同步后端（也支持 --config-json）
+python3 core/cli.py sync configure --disable              # 停用云端同步并自动清理面板 cloud-sync 卡片
+python3 core/cli.py sync probe [--backend <id>]           # 探测远端连通性、鉴权与安全告警（零读写副作用）
+python3 core/cli.py sync pull [--dry-run]                 # 拉取远端快照并确定性合并到本地（加 --dry-run 只预览不写盘）
+python3 core/cli.py sync push [--dry-run] [--message "..."] # 导出并推送快照，遇版本冲突自动 pull->merge->retry（最多 3 次）
+python3 core/cli.py sync now [--dry-run] [--message "..."]  # 推荐日常用法：拉取 -> 合并 -> 推送（合并后哈希一致则跳过冗余推送）
+python3 core/cli.py sync export --out ~/snapshot.json     # 离线导出 0600 便携快照 JSON
+python3 core/cli.py sync import --in ~/snapshot.json [--dry-run]  # 离线校验并合并快照 JSON（写前自动做 0600 热备）
+```
+
+> 在另一台机器配置好同一后端与凭据后，运行一次 `python3 core/cli.py sync now`（或在决策面板「在途总览」的 `cloud-sync` 卡片点击「**立即同步**」）即可无损合入全部大管家账本，再按需在本地为各实例绑定本机工作目录。
+
+### 合并规则、冲突保护与并发安全机制
+
+- **信封完整性与前向安全守卫**：快照信封（`Envelope v1`）携带 `contentSha256` 与 `minReaderEnvelopeVersion`；内容被篡改或截断直接拒载；旧内核遇到高版本信封要求更高读取版本时 Fail-Closed 拒绝合并并提示运行 `./update.sh`，未来新增未知字段则宽容忽略。
+- **落盘前 `0600` 自动热备 + 单事务原子写库**：每次真正合并落盘前，内核都会先用 `conn.backup()` 生成滚动热备 `~/.local/share/dev-lead/dev-lead.db.bak-pre-sync`（`0600`），随后在单个 `BEGIN IMMEDIATE` 事务中写库、记 `sync_pulled` 审计事件、推进 `.rev` 并刷新受影响实例的只读 `state.md`。
+- **90 天删除墓碑防复活**：删除实例、任务或待拍板时，同事务在 `meta_kv['sync.tombstones']` 写入 90 天保留期墓碑；另一台机器即使还留着旧记录，合并时也不会复活已删条目。
+- **确定性无损合并与 `ext_ref` 并发去重**：
+  - 实例合并保留各自机器的 `workspace`/`monitors`/`owner_*`；
+  - 任务按 `updated_at_ms` 合并（同时间戳 `done` > `cancelled` > `active`）；若两台机器并发新建了相同 `ext_ref` 的活跃任务，按确定性规则保留胜出者、自动将重复项标为 `cancelled` 并记录 `task_ext_ref_conflict`，绝不触发 SQLite `UNIQUE(ext_ref)` 报错；
+  - 待拍板已 `resolved`/`cancelled` 绝不回滚为 `pending`；`inbox` 按 `id` 并集并单调保留最早 `consumed_at_ms`；
+  - `preferences.md` 基于上次同步基线 SHA-256 做三方比对：单端修改自动采纳；双端同时修改时保留较新版，并把被覆盖全文完整备份至 `~/.local/share/dev-lead/preferences.conflict-<timestamp_ms>.md`（`0600`），冲突零丢字。
+- **CAS 乐观并发自动重试**：推送遇到远端版本已更新（GitHub 409/422 SHA 冲突、S3 412/409 条件写冲突、WebDAV 412/423 ETag/锁冲突）时，内核自动执行 `fetch → 确定性合并 → 重新导出 → 重试 put`（最多 3 次），防止多机并发推送互相覆盖。
 
 ## 多实例并行、`PreToolUse` 硬闸门链与事务防撞单
 
