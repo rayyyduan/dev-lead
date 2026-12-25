@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import signal
 import socket
 import stat
 import subprocess
@@ -11,13 +14,17 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_PATH = REPO_ROOT / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "server.mjs"
+HOOK_SRC = REPO_ROOT / "hooks" / "dev-lead-hook.py"
 INSTALL_SH = REPO_ROOT / "install.sh"
 UNINSTALL_SH = REPO_ROOT / "uninstall.sh"
+UPDATE_SH = REPO_ROOT / "update.sh"
+PANEL_LAUNCHER_SH = REPO_ROOT / "scripts" / "dev-lead-panel.sh"
 
 
 def _http_request(
@@ -235,12 +242,13 @@ class SidecarServerTest(unittest.TestCase):
         self.assertEqual(status_416, 416)
         self.assertEqual(hdrs_416.get("content-range"), f"bytes */{len(self.media_bytes)}")
 
-        # 9. Path traversal outside DEV_LEAD_HOME is blocked
-        status_trav, _, _ = _http_request(
-            f"{base_url}/api/media?path=../../etc/passwd",
-            headers={"X-Sidecar-Token": self.token},
-        )
-        self.assertEqual(status_trav, 404)
+        # 9. Path traversal, dotfiles (.panel-url/.owner), and non-media files (state.md) are blocked on /api/media
+        for blocked in ("../../etc/passwd", ".panel-url", "daily-bugs/.owner", "daily-bugs/state.md"):
+            status_blk, _, _ = _http_request(
+                f"{base_url}/api/media?path={blocked}",
+                headers={"X-Sidecar-Token": self.token},
+            )
+            self.assertEqual(status_blk, 404, f"/api/media must block {blocked}")
 
         # 10. Graceful shutdown cleans up .panel-url
         self.proc.terminate()
@@ -264,12 +272,20 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             user_data.parent.mkdir(parents=True, exist_ok=True)
             user_data.write_text("# my-proj\n", encoding="utf-8")
 
+            # Only pre-create .claude and .cursor; .codebuddy and .codex should NOT be polluted by default.
+            (fake_home / ".claude").mkdir(parents=True, exist_ok=True)
+            (fake_home / ".cursor").mkdir(parents=True, exist_ok=True)
+
             env = dict(os.environ)
             env["HOME"] = str(fake_home)
             env.pop("ANTIGRAVITY_CONFIG_DIR", None)
+            env.pop("DEV_LEAD_HOME", None)
             env.pop("DEV_LEAD_SKILL_DIR", None)
+            env.pop("DEV_LEAD_LINK_ALL_CLIENTS", None)
+            env.pop("DEV_LEAD_LINK_PLUGIN", None)
+            env.pop("DEV_LEAD_HARNESS", None)
 
-            # Run install.sh twice (idempotency check)
+            # Run default install.sh twice (idempotency check)
             for _ in range(2):
                 subprocess.run(["bash", str(INSTALL_SH)], env=env, check=True, capture_output=True, text=True)
 
@@ -277,13 +293,20 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             self.assertTrue(agents_skill.is_symlink())
             self.assertEqual(agents_skill.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
             self.assertTrue((agents_skill / "SKILL.md").is_file())
-            for client in (".claude", ".codebuddy", ".cursor", ".codex"):
-                client_link = fake_home / client / "skills" / "dev-lead"
+
+            for existing_client in (".claude", ".cursor"):
+                client_link = fake_home / existing_client / "skills" / "dev-lead"
                 self.assertTrue(client_link.is_symlink())
                 self.assertEqual(client_link.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+            for absent_client in (".codebuddy", ".codex"):
+                self.assertFalse((fake_home / absent_client).exists())
 
-            self.assertTrue((cfg / "plugins" / "dev-lead-panel" / "plugin.json").is_file())
-            self.assertTrue((cfg / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "sidecar.json").is_file())
+            plugin_dst = cfg / "plugins" / "dev-lead-panel"
+            self.assertTrue((plugin_dst / "plugin.json").is_file())
+            self.assertFalse(plugin_dst.is_symlink())
+            self.assertTrue((plugin_dst / "sidecars" / "panel" / "sidecar.json").is_file())
+            self.assertTrue((plugin_dst / "sidecars" / "panel" / "lib" / "http" / "router.mjs").is_file())
+            self.assertTrue((plugin_dst / "sidecars" / "panel" / "client" / "store.js").is_file())
             self.assertTrue((cfg / "plugins" / "other-plugin" / "plugin.json").is_file())
 
             hooks_after_install = json.loads((cfg / "hooks.json").read_text(encoding="utf-8"))
@@ -305,6 +328,21 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(hook_proc.stdout), {})
 
+            # Test --all-clients and --link-plugin flags
+            subprocess.run(
+                ["bash", str(INSTALL_SH), "--all-clients", "--link-plugin"],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for client in (".claude", ".codebuddy", ".cursor", ".codex"):
+                client_link = fake_home / client / "skills" / "dev-lead"
+                self.assertTrue(client_link.is_symlink())
+                self.assertEqual(client_link.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+            self.assertTrue(plugin_dst.is_symlink())
+            self.assertEqual(plugin_dst.resolve(), (REPO_ROOT / "plugins" / "dev-lead-panel").resolve())
+
             # Run uninstall.sh twice (idempotency check)
             for _ in range(2):
                 subprocess.run(["bash", str(UNINSTALL_SH)], env=env, check=True, capture_output=True, text=True)
@@ -313,7 +351,8 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             for client in (".claude", ".codebuddy", ".cursor", ".codex"):
                 client_link = fake_home / client / "skills" / "dev-lead"
                 self.assertFalse(client_link.exists() or client_link.is_symlink())
-            self.assertFalse((cfg / "plugins" / "dev-lead-panel").exists())
+            self.assertFalse(plugin_dst.exists() or plugin_dst.is_symlink())
+            self.assertTrue((REPO_ROOT / "plugins" / "dev-lead-panel" / "plugin.json").is_file())
             self.assertTrue((cfg / "plugins" / "other-plugin" / "plugin.json").is_file())
             self.assertTrue(user_data.is_file())
             self.assertTrue((REPO_ROOT / "hooks" / "dev-lead-hook.py").is_file())
@@ -321,6 +360,480 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             hooks_after_uninstall = json.loads((cfg / "hooks.json").read_text(encoding="utf-8"))
             self.assertIn("other-hook", hooks_after_uninstall)
             self.assertNotIn("dev-lead", hooks_after_uninstall)
+
+    @staticmethod
+    def _clean_sandbox_env(fake_home: Path) -> dict[str, str]:
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+        for key in (
+            "ANTIGRAVITY_CONFIG_DIR",
+            "DEV_LEAD_HOME",
+            "DEV_LEAD_SKILL_DIR",
+            "DEV_LEAD_LINK_ALL_CLIENTS",
+            "DEV_LEAD_LINK_PLUGIN",
+            "DEV_LEAD_HARNESS",
+            "DEV_LEAD_PANEL_PORT",
+            "ANTIGRAVITY_SIDECAR_WEB_PORT",
+            "ANTIGRAVITY_SIDECAR_UI_TOKEN",
+        ):
+            env.pop(key, None)
+        return env
+
+    @staticmethod
+    def _extract_claude_commands(entries: list) -> list[str]:
+        cmds: list[str] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            if isinstance(item.get("hooks"), list):
+                for sub in item["hooks"]:
+                    if isinstance(sub, dict) and isinstance(sub.get("command"), str):
+                        cmds.append(sub["command"])
+            elif isinstance(item.get("command"), str):
+                cmds.append(item["command"])
+        return cmds
+
+    def test_multi_harness_non_destructive_idempotent_install_and_uninstall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            env = self._clean_sandbox_env(fake_home)
+
+            # Seed pre-existing user configs in all 4 harness directories + persistent state data.
+            agy_hooks = fake_home / ".gemini" / "config" / "hooks.json"
+            agy_hooks.parent.mkdir(parents=True, exist_ok=True)
+            agy_hooks.write_text(
+                json.dumps(
+                    {"other-agy-hook": {"PreInvocation": [{"type": "command", "command": "/bin/agy-user"}]}},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            claude_settings = fake_home / ".claude" / "settings.json"
+            claude_settings.parent.mkdir(parents=True, exist_ok=True)
+            claude_settings.write_text(
+                json.dumps(
+                    {
+                        "model": "claude-opus-4-6",
+                        "permissions": {"allow": ["Bash(git status)"]},
+                        "hooks": {
+                            "UserPromptSubmit": [
+                                {"hooks": [{"type": "command", "command": "/usr/local/bin/claude-user-prompt"}]}
+                            ],
+                            "SessionStart": [
+                                {
+                                    "matcher": "startup",
+                                    "hooks": [{"type": "command", "command": "/usr/local/bin/claude-user-start"}],
+                                }
+                            ],
+                            "PreToolUse": [
+                                {
+                                    "matcher": "Bash",
+                                    "hooks": [{"type": "command", "command": "/usr/local/bin/claude-bash-guard"}],
+                                },
+                                {
+                                    "matcher": "*",
+                                    "hooks": [
+                                        {"type": "command", "command": "/usr/local/bin/claude-mixed-user"},
+                                        {"type": "command", "command": "/stale/path/dev-lead-hook.py --harness claude"},
+                                    ],
+                                },
+                            ],
+                            "PostToolUse": [
+                                {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/claude-post"}]}
+                            ],
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            cursor_hooks = fake_home / ".cursor" / "hooks.json"
+            cursor_hooks.parent.mkdir(parents=True, exist_ok=True)
+            cursor_hooks.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "customCursorKey": "preserve-me",
+                        "hooks": {
+                            "beforeSubmitPrompt": [
+                                {"command": "/usr/local/bin/cursor-user-prompt"},
+                                {"command": "/stale/path/dev-lead-hook.py --harness cursor"},
+                            ],
+                            "preToolUse": [{"command": "/usr/local/bin/cursor-user-tool"}],
+                            "afterFileEdit": [{"command": "/usr/local/bin/cursor-fmt"}],
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            codex_hooks = fake_home / ".codex" / "hooks.json"
+            codex_hooks.parent.mkdir(parents=True, exist_ok=True)
+            codex_hooks.write_text(
+                json.dumps(
+                    {"user-codex-hook": {"PreToolUse": [{"type": "command", "command": "/usr/local/bin/codex-audit"}]}},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            user_state = fake_home / ".local" / "share" / "dev-lead" / "alpha" / "state.md"
+            user_state.parent.mkdir(parents=True, exist_ok=True)
+            user_state.write_text("# alpha\n", encoding="utf-8")
+
+            # Run default install.sh twice -> auto-detects all 4 harnesses, idempotent, zero duplicates.
+            for _ in range(2):
+                subprocess.run(["bash", str(INSTALL_SH)], env=env, check=True, capture_output=True, text=True)
+
+            expected_claude_cmd = f"{shlex.quote(str(HOOK_SRC))} --harness claude"
+            expected_cursor_cmd = f"{shlex.quote(str(HOOK_SRC))} --harness cursor"
+            expected_codex_cmd = f"{shlex.quote(str(HOOK_SRC))} --harness codex"
+
+            # 1) Antigravity hooks.json
+            agy_data = json.loads(agy_hooks.read_text(encoding="utf-8"))
+            self.assertIn("other-agy-hook", agy_data)
+            self.assertEqual(agy_data["dev-lead"]["PreInvocation"][0]["command"], str(HOOK_SRC))
+
+            # 2) Claude Code settings.json
+            claude_data = json.loads(claude_settings.read_text(encoding="utf-8"))
+            self.assertEqual(claude_data["model"], "claude-opus-4-6")
+            self.assertEqual(claude_data["permissions"], {"allow": ["Bash(git status)"]})
+            self.assertEqual(
+                self._extract_claude_commands(claude_data["hooks"]["PostToolUse"]),
+                ["/usr/local/bin/claude-post"],
+            )
+            for ev, expected_user_cmds in (
+                ("UserPromptSubmit", ["/usr/local/bin/claude-user-prompt"]),
+                ("SessionStart", ["/usr/local/bin/claude-user-start"]),
+                ("PreToolUse", ["/usr/local/bin/claude-bash-guard", "/usr/local/bin/claude-mixed-user"]),
+            ):
+                cmds = self._extract_claude_commands(claude_data["hooks"][ev])
+                for user_cmd in expected_user_cmds:
+                    self.assertIn(user_cmd, cmds)
+                dl_cmds = [c for c in cmds if "dev-lead-hook.py" in c]
+                self.assertEqual(dl_cmds, [expected_claude_cmd], f"Expected single idempotent entry in Claude {ev}")
+
+            # 3) Cursor hooks.json
+            cursor_data = json.loads(cursor_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(cursor_data["version"], 1)
+            self.assertEqual(cursor_data["customCursorKey"], "preserve-me")
+            self.assertEqual(cursor_data["hooks"]["afterFileEdit"], [{"command": "/usr/local/bin/cursor-fmt"}])
+            for ev, user_cmd in (
+                ("beforeSubmitPrompt", "/usr/local/bin/cursor-user-prompt"),
+                ("preToolUse", "/usr/local/bin/cursor-user-tool"),
+            ):
+                entries = cursor_data["hooks"][ev]
+                cmds = [e["command"] for e in entries if isinstance(e, dict) and "command" in e]
+                self.assertIn(user_cmd, cmds)
+                dl_cmds = [c for c in cmds if "dev-lead-hook.py" in c]
+                self.assertEqual(dl_cmds, [expected_cursor_cmd], f"Expected single idempotent entry in Cursor {ev}")
+
+            # 4) Codex hooks.json
+            codex_data = json.loads(codex_hooks.read_text(encoding="utf-8"))
+            self.assertIn("user-codex-hook", codex_data)
+            self.assertEqual(codex_data["dev-lead"]["UserPromptSubmit"][0]["command"], expected_codex_cmd)
+            self.assertEqual(codex_data["dev-lead"]["PreToolUse"][0]["hooks"][0]["command"], expected_codex_cmd)
+            self.assertEqual(codex_data["dev-lead"]["SessionStart"][0]["hooks"][0]["command"], expected_codex_cmd)
+
+            # 5) .install-meta.json records harnesses list cleanly
+            meta_path = fake_home / ".local" / "share" / "dev-lead" / ".install-meta.json"
+            self.assertEqual(stat.S_IMODE(meta_path.stat().st_mode), 0o600)
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(meta["harnesses"], ["antigravity", "claude", "cursor", "codex"])
+
+            # 6) Every registered external command executes cleanly with stdin/stdout contract
+            for cmd_str in (expected_claude_cmd, expected_cursor_cmd, expected_codex_cmd):
+                proc = subprocess.run(
+                    shlex.split(cmd_str),
+                    input="{}",
+                    text=True,
+                    capture_output=True,
+                    env=env,
+                    check=True,
+                )
+                self.assertEqual(json.loads(proc.stdout), {})
+
+            # Run uninstall.sh twice -> removes ONLY dev-lead entries, preserves all user configs & data.
+            for _ in range(2):
+                subprocess.run(["bash", str(UNINSTALL_SH)], env=env, check=True, capture_output=True, text=True)
+
+            agy_after = json.loads(agy_hooks.read_text(encoding="utf-8"))
+            self.assertIn("other-agy-hook", agy_after)
+            self.assertNotIn("dev-lead", agy_after)
+
+            claude_after = json.loads(claude_settings.read_text(encoding="utf-8"))
+            self.assertEqual(claude_after["model"], "claude-opus-4-6")
+            self.assertEqual(claude_after["permissions"], {"allow": ["Bash(git status)"]})
+            self.assertNotIn("dev-lead-hook.py", claude_settings.read_text(encoding="utf-8"))
+            self.assertEqual(
+                self._extract_claude_commands(claude_after["hooks"]["UserPromptSubmit"]),
+                ["/usr/local/bin/claude-user-prompt"],
+            )
+            self.assertEqual(
+                self._extract_claude_commands(claude_after["hooks"]["SessionStart"]),
+                ["/usr/local/bin/claude-user-start"],
+            )
+            self.assertEqual(
+                self._extract_claude_commands(claude_after["hooks"]["PreToolUse"]),
+                ["/usr/local/bin/claude-bash-guard", "/usr/local/bin/claude-mixed-user"],
+            )
+            self.assertEqual(
+                self._extract_claude_commands(claude_after["hooks"]["PostToolUse"]),
+                ["/usr/local/bin/claude-post"],
+            )
+
+            cursor_after = json.loads(cursor_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(cursor_after["version"], 1)
+            self.assertEqual(cursor_after["customCursorKey"], "preserve-me")
+            self.assertNotIn("dev-lead-hook.py", cursor_hooks.read_text(encoding="utf-8"))
+            self.assertEqual(
+                cursor_after["hooks"]["beforeSubmitPrompt"], [{"command": "/usr/local/bin/cursor-user-prompt"}]
+            )
+            self.assertEqual(cursor_after["hooks"]["preToolUse"], [{"command": "/usr/local/bin/cursor-user-tool"}])
+            self.assertEqual(cursor_after["hooks"]["afterFileEdit"], [{"command": "/usr/local/bin/cursor-fmt"}])
+
+            codex_after = json.loads(codex_hooks.read_text(encoding="utf-8"))
+            self.assertIn("user-codex-hook", codex_after)
+            self.assertNotIn("dev-lead", codex_after)
+
+            # Skill symlinks removed; user state data preserved.
+            self.assertFalse((fake_home / ".agents" / "skills" / "dev-lead").exists())
+            for client in (".claude", ".cursor", ".codex"):
+                link = fake_home / client / "skills" / "dev-lead"
+                self.assertFalse(link.exists() or link.is_symlink())
+            self.assertTrue(user_state.is_file())
+            self.assertEqual(user_state.read_text(encoding="utf-8"), "# alpha\n")
+
+    def test_explicit_harness_claude_cursor_exact_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            env = self._clean_sandbox_env(fake_home)
+
+            # Pre-seed .codex and .gemini/config so we prove --harness claude,cursor does NOT touch them.
+            codex_hooks = fake_home / ".codex" / "hooks.json"
+            codex_hooks.parent.mkdir(parents=True, exist_ok=True)
+            codex_orig = json.dumps({"other-codex": {"PreToolUse": []}}, indent=2) + "\n"
+            codex_hooks.write_text(codex_orig, encoding="utf-8")
+
+            agy_hooks = fake_home / ".gemini" / "config" / "hooks.json"
+            agy_hooks.parent.mkdir(parents=True, exist_ok=True)
+            agy_orig = json.dumps({"other-agy": {"PreInvocation": []}}, indent=2) + "\n"
+            agy_hooks.write_text(agy_orig, encoding="utf-8")
+
+            # Run --harness claude,cursor twice (even though ~/.claude and ~/.cursor do not exist yet).
+            for _ in range(2):
+                subprocess.run(
+                    ["bash", str(INSTALL_SH), "--harness", "claude,cursor"],
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # Canonical skill + claude & cursor skills and hooks installed.
+            self.assertTrue((fake_home / ".agents" / "skills" / "dev-lead").is_symlink())
+            for client in (".claude", ".cursor"):
+                link = fake_home / client / "skills" / "dev-lead"
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+
+            claude_data = json.loads((fake_home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            for ev in ("UserPromptSubmit", "SessionStart", "PreToolUse"):
+                cmds = self._extract_claude_commands(claude_data["hooks"][ev])
+                self.assertEqual(cmds, [f"{shlex.quote(str(HOOK_SRC))} --harness claude"])
+
+            cursor_data = json.loads((fake_home / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertEqual(cursor_data["version"], 1)
+            for ev in ("beforeSubmitPrompt", "preToolUse"):
+                self.assertEqual(
+                    cursor_data["hooks"][ev],
+                    [{"command": f"{shlex.quote(str(HOOK_SRC))} --harness cursor"}],
+                )
+
+            # Codex and Antigravity MUST remain untouched!
+            self.assertEqual(codex_hooks.read_text(encoding="utf-8"), codex_orig)
+            self.assertFalse((fake_home / ".codex" / "skills" / "dev-lead").exists())
+            self.assertEqual(agy_hooks.read_text(encoding="utf-8"), agy_orig)
+            self.assertFalse((fake_home / ".gemini" / "config" / "plugins" / "dev-lead-panel").exists())
+
+            # Metadata records exact selected harnesses.
+            meta_path = fake_home / ".local" / "share" / "dev-lead" / ".install-meta.json"
+            meta = json.loads(meta_path.read_text("utf-8"))
+            self.assertEqual(meta["harnesses"], ["claude", "cursor"])
+            self.assertFalse(meta["linkAllClients"])
+
+            # update.sh --force-sync reuses harnesses from .install-meta.json without touching codex/antigravity.
+            sync_proc = subprocess.run(
+                ["bash", str(UPDATE_SH), "--force-sync", "--json"],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            sync_res = json.loads(sync_proc.stdout)
+            self.assertTrue(sync_res["ok"])
+            self.assertEqual(sync_res["status"], "synced_local")
+            self.assertEqual(codex_hooks.read_text(encoding="utf-8"), codex_orig)
+            self.assertEqual(agy_hooks.read_text(encoding="utf-8"), agy_orig)
+            self.assertFalse((fake_home / ".gemini" / "config" / "plugins" / "dev-lead-panel").exists())
+            meta_after_sync = json.loads(meta_path.read_text("utf-8"))
+            self.assertEqual(meta_after_sync["harnesses"], ["claude", "cursor"])
+
+            # Invalid harness value fails cleanly with exit code 2.
+            bad = subprocess.run(
+                ["bash", str(INSTALL_SH), "--harness", "not-a-harness"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad.returncode, 2)
+
+    def test_shell_scripts_syntax_and_executable(self) -> None:
+        self.assertTrue(os.access(PANEL_LAUNCHER_SH, os.X_OK), "scripts/dev-lead-panel.sh must be executable")
+        subprocess.run(
+            ["bash", "-n", str(INSTALL_SH), str(UNINSTALL_SH), str(UPDATE_SH), str(PANEL_LAUNCHER_SH)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_standalone_panel_launcher_foreground_and_background(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            dev_lead_home = root / "dev-lead-home"
+            env = self._clean_sandbox_env(root)
+            env["DEV_LEAD_HOME"] = str(dev_lead_home)
+
+            # 1) --help succeeds and documents expected flags.
+            help_res = subprocess.run(
+                [str(PANEL_LAUNCHER_SH), "--help"],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for flag in ("--port", "--open", "--print-url"):
+                self.assertIn(flag, help_res.stdout)
+
+            # 2) Invalid port exits with status 2.
+            bad_port = subprocess.run(
+                [str(PANEL_LAUNCHER_SH), "--port", "99999"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_port.returncode, 2)
+
+            # 3) Foreground launch with auto-generated 24-byte hex token & random free port via --print-url.
+            fg_proc = subprocess.Popen(
+                [str(PANEL_LAUNCHER_SH), "--print-url"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert fg_proc.stdout is not None
+                url_line = fg_proc.stdout.readline().strip()
+                self.assertTrue(url_line.startswith("http://127.0.0.1:"), f"Unexpected URL line: {url_line!r}")
+                parsed = urllib.parse.urlparse(url_line)
+                qs = urllib.parse.parse_qs(parsed.query)
+                token = qs.get("token", [""])[0]
+                self.assertRegex(token, r"^[0-9a-f]{48}$")
+                self.assertEqual((dev_lead_home / ".panel-url").read_text(encoding="utf-8").strip(), url_line)
+                self.assertEqual(stat.S_IMODE((dev_lead_home / ".panel-url").stat().st_mode), 0o600)
+
+                base_url = f"http://127.0.0.1:{parsed.port}"
+                st_health, _, health_body = _http_request(f"{base_url}/health")
+                self.assertEqual(st_health, 200)
+                self.assertTrue(json.loads(health_body)["ok"])
+
+                st_unauth, _, _ = _http_request(f"{base_url}/api/state")
+                self.assertEqual(st_unauth, 401)
+                st_auth, _, _ = _http_request(f"{base_url}/api/state", headers={"X-Sidecar-Token": token})
+                self.assertEqual(st_auth, 200)
+            finally:
+                if fg_proc.poll() is None:
+                    fg_proc.terminate()
+                    try:
+                        fg_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        fg_proc.kill()
+                        fg_proc.wait(timeout=5)
+                if fg_proc.stdout:
+                    fg_proc.stdout.close()
+                if fg_proc.stderr:
+                    fg_proc.stderr.close()
+
+            self.assertFalse((dev_lead_home / ".panel-url").exists())
+
+            # 4) Background launch with explicit --port, --print-url, and --open (using mock opener on PATH).
+            mock_bin = root / "mock-bin"
+            mock_bin.mkdir(parents=True, exist_ok=True)
+            opened_record = root / "opened-url.txt"
+            for opener_name in ("xdg-open", "open"):
+                opener = mock_bin / opener_name
+                opener.write_text(
+                    f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" > {shlex.quote(str(opened_record))}\n',
+                    encoding="utf-8",
+                )
+                opener.chmod(0o755)
+
+            bg_port = _pick_free_port()
+            bg_env = dict(env)
+            bg_env["PATH"] = f"{mock_bin}:{os.environ.get('PATH', '')}"
+            bg_pid: int | None = None
+            try:
+                bg_res = subprocess.run(
+                    [str(PANEL_LAUNCHER_SH), "--background", "--port", str(bg_port), "--print-url", "--open"],
+                    env=bg_env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                bg_url = bg_res.stdout.strip()
+                self.assertTrue(bg_url.startswith(f"http://127.0.0.1:{bg_port}/?token="))
+                bg_token = urllib.parse.parse_qs(urllib.parse.urlparse(bg_url).query)["token"][0]
+                self.assertRegex(bg_token, r"^[0-9a-f]{48}$")
+
+                pid_file = dev_lead_home / ".panel-standalone.pid"
+                self.assertTrue(pid_file.is_file())
+                bg_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+                # Wait briefly for background mock opener to write opened_record.
+                deadline = time.time() + 3.0
+                while time.time() < deadline and not opened_record.is_file():
+                    time.sleep(0.05)
+                self.assertTrue(opened_record.is_file(), "--open should invoke platform opener with .panel-url")
+                self.assertEqual(opened_record.read_text(encoding="utf-8").strip(), bg_url)
+
+                st_bg, _, bg_body = _http_request(f"http://127.0.0.1:{bg_port}/health")
+                self.assertEqual(st_bg, 200)
+                self.assertEqual(json.loads(bg_body)["port"], bg_port)
+            finally:
+                if bg_pid is not None:
+                    try:
+                        os.kill(bg_pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline:
+                        try:
+                            os.kill(bg_pid, 0)
+                            time.sleep(0.05)
+                        except ProcessLookupError:
+                            break
+            self.assertFalse((dev_lead_home / ".panel-url").exists())
 
 
 if __name__ == "__main__":
