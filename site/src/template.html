@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="{{SITE_DESCRIPTION}}">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%3E%3Crect%20x%3D%274%27%20y%3D%274%27%20width%3D%2756%27%20height%3D%2756%27%20rx%3D%2714%27%20fill%3D%27%231c1915%27%20stroke%3D%27%23d69b5a%27%20stroke-width%3D%273%27%2F%3E%3Cpath%20d%3D%27M17%2026%20L23%2015%20L29%2023%20H35%20L41%2015%20L47%2026%20V39%20C47%2046%2040%2050%2032%2050%20C24%2050%2017%2046%2017%2039%20Z%27%20fill%3D%27%23d69b5a%27%2F%3E%3Ccircle%20cx%3D%2726%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3Ccircle%20cx%3D%2738%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3C%2Fsvg%3E">
+  <title>dev-lead v{{VERSION}} — 研发大管家产品说明书</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var q = params.get('theme');
+      var theme = (q === 'dark' || q === 'light') ? q : null;
+      if (!theme) {
+        try {
+          var saved = localStorage.getItem('dev-lead-site-theme');
+          if (saved === 'dark' || saved === 'light') theme = saved;
+        } catch (e) {}
+      }
+      if (!theme) {
+        theme = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          ? 'dark'
+          : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+  <style>
+{{INLINE_CSS}}
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#article-main">跳至正文内容</a>
+
+  <header class="site-header" role="banner">
+    <div class="header-inner">
+      <div class="header-left">
+        <button
+          type="button"
+          class="icon-btn mobile-menu-btn"
+          id="mobile-menu-btn"
+          aria-label="打开章节目录"
+          aria-controls="mobile-drawer"
+          aria-expanded="false"
+        >
+          <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="5.5" x2="17" y2="5.5"></line>
+            <line x1="3" y1="10" x2="17" y2="10"></line>
+            <line x1="3" y1="14.5" x2="17" y2="14.5"></line>
+          </svg>
+        </button>
+
+        <a class="brand" href="#top" id="brand-home">
+          <span class="brand-emoji" aria-hidden="true">🐱</span>
+          <span class="brand-name">dev-lead</span>
+          <span class="version-tag" title="当前文档版本">v{{VERSION}}</span>
+        </a>
+      </div>
+
+      <div class="header-right">
+        <button
+          type="button"
+          class="search-trigger"
+          id="search-trigger"
+          aria-label="全文搜索说明书"
+          aria-keyshortcuts="Control+K Meta+K"
+        >
+          <svg class="ico ico-search" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8.8" cy="8.8" r="5.6"></circle>
+            <line x1="13" y1="13" x2="17" y2="17"></line>
+          </svg>
+          <span class="search-trigger-label">搜索说明书…</span>
+          <kbd class="search-kbd" id="search-kbd">⌘K</kbd>
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn theme-toggle"
+          id="theme-toggle"
+          aria-label="切换浅色或深色主题"
+          title="切换主题"
+        >
+          <svg class="ico ico-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.4"></circle>
+            <line x1="10" y1="2.4" x2="10" y2="4.2"></line>
+            <line x1="10" y1="15.8" x2="10" y2="17.6"></line>
+            <line x1="2.4" y1="10" x2="4.2" y2="10"></line>
+            <line x1="15.8" y1="10" x2="17.6" y2="10"></line>
+            <line x1="4.6" y1="4.6" x2="5.9" y2="5.9"></line>
+            <line x1="14.1" y1="14.1" x2="15.4" y2="15.4"></line>
+            <line x1="15.4" y1="4.6" x2="14.1" y2="5.9"></line>
+            <line x1="5.9" y1="14.1" x2="4.6" y2="15.4"></line>
+          </svg>
+          <svg class="ico ico-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16.4 11.7A6.6 6.6 0 0 1 8.3 3.6a6.7 6.7 0 1 0 8.1 8.1Z"></path>
+          </svg>
+        </button>
+
+        <a
+          class="repo-link"
+          href="{{REPO_URL}}"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="打开 GitHub 仓库"
+          title="GitHub 仓库"
+        >
+          <svg class="ico" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.07.56-.18.56-.39v-1.4c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.05-.5.05-.5.83.06 1.26.85 1.26.85.73 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.06 0-.9.32-1.63.85-2.2-.08-.21-.37-1.04.08-2.17 0 0 .69-.22 2.26.84a7.86 7.86 0 0 1 4.12 0c1.57-1.06 2.26-.84 2.26-.84.45 1.13.16 1.96.08 2.17.53.57.85 1.3.85 2.2 0 3.16-1.92 3.85-3.75 4.05.3.26.56.76.56 1.54v2.28c0 .22.15.47.57.39A8.2 8.2 0 0 0 10 1.8Z"></path>
+          </svg>
+          <span class="repo-link-text">GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Top Drawer Navigation -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop" aria-hidden="true"></div>
+  <nav class="mobile-drawer hidden" id="mobile-drawer" aria-label="移动端章节目录">
+    <div class="mobile-drawer-header">
+      <span class="drawer-title">说明书章节</span>
+      <span class="drawer-count">{{CHAPTER_COUNT}} 章</span>
+    </div>
+    <ol class="chapter-list mobile-chapter-list" id="mobile-chapter-list">
+{{INITIAL_NAV_HTML}}
+    </ol>
+  </nav>
+
+  <!-- Compact Editorial Hero -->
+  <section class="hero" id="top" aria-labelledby="hero-title">
+    <div class="hero-inner">
+      <div class="hero-top">
+        <div class="hero-copy">
+          <p class="hero-kicker">PRODUCT MANUAL · v{{VERSION}}</p>
+          <h1 class="hero-title" id="hero-title">主对话只管拍板，重活全外包执行</h1>
+          <p class="hero-lead">
+            <code>dev-lead</code> 是面向多客户端的研发大管家工作流：以纯 Markdown 活状态、抗压缩生命周期 Hook 与零依赖决策工作台，让你在 Antigravity、Claude Code、Codex 与 Cursor 间无缝接管多条并行研发线。
+          </p>
+          <div class="hero-actions">
+            <a class="btn-primary" href="#manual" id="start-reading-btn">
+              <span>开始阅读说明书</span>
+              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="8" y1="3" x2="8" y2="12.5"></line>
+                <polyline points="4.2 8.8 8 12.6 11.8 8.8"></polyline>
+              </svg>
+            </a>
+            <a class="btn-quiet" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">
+              源码仓库 ↗
+            </a>
+          </div>
+        </div>
+
+        <div class="install-box" aria-label="四端快速安装">
+          <div class="install-tabs" role="tablist" aria-label="选择客户端">
+            <button type="button" class="install-tab active" role="tab" aria-selected="true" data-harness="antigravity">Antigravity</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-harness="claude">Claude Code</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-harness="codex">Codex</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-harness="cursor">Cursor</button>
+          </div>
+          <div class="install-body">
+            <div class="install-cmd-bar">
+              <span class="install-shell-label" id="install-shell-label">bash · Antigravity</span>
+              <button type="button" class="copy-btn" id="install-copy-btn" aria-label="复制安装命令">
+                <span class="copy-label">复制</span>
+              </button>
+            </div>
+            <pre class="install-pre"><code id="install-code">git clone {{REPO_URL}}.git &amp;&amp; cd dev-lead
+./install.sh --harness antigravity</code></pre>
+            <p class="install-note" id="install-note">安装 Skill、~/.gemini/config/hooks.json 与侧边栏决策面板插件，对话内输入 /dev-lead 即可启程。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="principles" aria-label="核心设计原则">
+        <div class="principle">
+          <div class="principle-head">
+            <span class="principle-num">01</span>
+            <h2 class="principle-title">纯 Markdown 活状态 SSOT</h2>
+          </div>
+          <p class="principle-desc">进度、简报与待拍板统一落盘 <code>~/.local/share/dev-lead/</code>，随时可读可手改，压缩与换窗零失忆。</p>
+        </div>
+        <div class="principle">
+          <div class="principle-head">
+            <span class="principle-num">02</span>
+            <h2 class="principle-title">四端互通与独立工作台</h2>
+          </div>
+          <p class="principle-desc">共用同一份归属锁与收件箱；脱离桌面端也能一键启动浏览器决策面板，集中拍板并巡检在途健康。</p>
+        </div>
+        <div class="principle">
+          <div class="principle-head">
+            <span class="principle-num">03</span>
+            <h2 class="principle-title">零依赖、Fail-Open 工程克制</h2>
+          </div>
+          <p class="principle-desc">仅依赖 Python 标准库与 Node 内置模块，无外部运行时包，Hook 永不阻塞正常对话，不侵入业务代码。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3-Column Documentation Workbench -->
+  <div class="workbench" id="manual">
+    <div class="workbench-grid">
+      <aside class="sidebar-nav" aria-label="说明书章节导航">
+        <div class="aside-heading">
+          <span>说明书章节</span>
+          <span class="aside-count">{{CHAPTER_COUNT}} 章</span>
+        </div>
+        <ol class="chapter-list" id="desktop-chapter-list">
+{{INITIAL_NAV_HTML}}
+        </ol>
+      </aside>
+
+      <main class="article-col" id="article-main" tabindex="-1">
+        <div class="article-inner" id="article-root">
+{{INITIAL_ARTICLE_HTML}}
+        </div>
+      </main>
+
+      <aside class="toc-aside" aria-label="本页目录">
+        <div class="aside-heading">
+          <span>本页目录</span>
+        </div>
+        <nav id="toc-nav" aria-label="章节小节导航">
+{{INITIAL_TOC_HTML}}
+        </nav>
+      </aside>
+    </div>
+  </div>
+
+  <footer class="site-footer" role="contentinfo">
+    <div class="footer-inner">
+      <span>dev-lead v{{VERSION}} · 单一说明书源自动编译生成（零外部 CDN 依赖）</span>
+      <a href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    </div>
+  </footer>
+
+  <!-- Full-Text Search Dialog (Cmd/Ctrl + K) -->
+  <div class="search-modal hidden" id="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-modal-label">
+    <div class="search-backdrop" id="search-backdrop"></div>
+    <div class="search-panel">
+      <div class="search-input-wrap">
+        <svg class="ico ico-search" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8.8" cy="8.8" r="5.6"></circle>
+          <line x1="13" y1="13" x2="17" y2="17"></line>
+        </svg>
+        <label class="sr-only" id="search-modal-label" for="search-input">搜索产品说明书</label>
+        <input
+          type="search"
+          id="search-input"
+          class="search-input"
+          placeholder="搜索章节、命令、配置或关键词…"
+          autocomplete="off"
+          spellcheck="false"
+        >
+        <button type="button" class="search-clear hidden" id="search-clear" aria-label="清空搜索">清空</button>
+        <kbd class="search-esc">ESC</kbd>
+      </div>
+      <div class="search-meta" id="search-meta">输入关键词即时检索全部章节</div>
+      <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>↵</kbd> 跳转</span>
+        <span><kbd>ESC</kbd> 关闭</span>
+      </div>
+    </div>
+  </div>
+
+  <script id="dev-lead-site-data" type="application/json">{{SITE_DATA_JSON}}</script>
+  <script>
+{{INLINE_JS}}
+  </script>
+</body>
+</html>

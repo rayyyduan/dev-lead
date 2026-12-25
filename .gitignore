@@ -8,3 +8,4 @@ node_modules/
 .panel-url
 .snooze.json
 .pending-ack.json
+site/dist/
