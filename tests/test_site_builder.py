@@ -448,6 +448,8 @@ plain fenced code
             "index.html",
             "docs.html",
             ".nojekyll",
+            "real-cli-e2e",
+            "scripts/e2e_real_clis.py",
         ):
             self.assertIn(expected_ci, ci_wf)
 

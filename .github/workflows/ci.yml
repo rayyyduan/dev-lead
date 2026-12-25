@@ -65,3 +65,45 @@ jobs:
 
       - name: Run Node test suite (Panel Server + Transport + Updater + Frontend)
         run: node --test tests/*.mjs
+
+  real-cli-e2e:
+    name: Real CLI E2E (Claude Code + Codex)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install official Claude Code & Codex CLIs into runner temp
+        shell: bash
+        run: |
+          TOOLS_DIR="${RUNNER_TEMP}/dev-lead-real-cli-tools"
+          mkdir -p "${TOOLS_DIR}"
+          npm install --prefix "${TOOLS_DIR}" --no-audit --no-fund @anthropic-ai/claude-code @openai/codex
+          CLAUDE_INSTALLER="${TOOLS_DIR}/node_modules/@anthropic-ai/claude-code/install.cjs"
+          if [ -f "${CLAUDE_INSTALLER}" ] && ! "${TOOLS_DIR}/node_modules/.bin/claude" --version >/dev/null 2>&1; then
+            node "${CLAUDE_INSTALLER}"
+          fi
+          echo "Claude Code: $("${TOOLS_DIR}/node_modules/.bin/claude" --version)"
+          echo "OpenAI Codex: $("${TOOLS_DIR}/node_modules/.bin/codex" --version)"
+          echo "REAL_CLI_TOOLS_DIR=${TOOLS_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Run real Claude Code & Codex end-to-end verification
+        shell: bash
+        run: |
+          python3 scripts/e2e_real_clis.py \
+            --claude-bin "${REAL_CLI_TOOLS_DIR}/node_modules/.bin/claude" \
+            --codex-bin "${REAL_CLI_TOOLS_DIR}/node_modules/.bin/codex"
