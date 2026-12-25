@@ -1,6 +1,6 @@
 # Architecture & Design Rationale
 
-`dev-lead`（`v0.5.0`）坚持 **零外部运行时依赖**（仅使用 Python 3.12 标准库含 `sqlite3`、Node.js 20+ 内置模块与浏览器原生 ESM/CSS），通过清晰的分层架构把「SQLite WAL 领域内核、多端插件化 Hook、极薄 Node HTTP/SSE 网关、模块化面板前端、仓库工程门禁」彻底解耦，全仓 69 份源码文件全部控制在 **≤ 500 行**（零历史豁免）。
+`dev-lead`（`v0.6.0`）坚持 **零外部运行时依赖**（仅使用 Python 3.12 标准库含 `sqlite3`、Node.js 20+ 内置模块与浏览器原生 ESM/CSS），采用 **微内核 + 插件化** 分层架构，把「SQLite WAL 核心内核与插件控制面、多端插件化 Hook、极薄 Node HTTP/SSE 网关、受控 SDUI 面板前端、仓库工程门禁」彻底解耦，全仓 100 份源码文件全部控制在 **≤ 500 行**（零历史豁免），10 份内置与示范插件清单全部通过机器校验。
 
 ---
 
@@ -8,38 +8,44 @@
 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1 - SQLite WAL Kernel & Protocol SSOT (core/ + skills/)"]
+    subgraph L1["Layer 1 - Microkernel, SQLite WAL (Schema v2) & Plugin Host (core/ + skills/)"]
         SKILL["skills/dev-lead/SKILL.md (SSOT Recovery Rules)"]
-        DB["~/.local/share/dev-lead/dev-lead.db (SQLite WAL 0600) + .rev"]
+        DB["~/.local/share/dev-lead/dev-lead.db (7 Core Tables + 4 Isolated Plugin Tables, 0600) + .rev"]
         PROJ["Readonly <name>/state.md + preferences.md + reports/*.md"]
         CORE["core/ (schema, store, projection, migration, gate, watchdog, router, snapshots, cli.py)"]
+        PHOST["core/plugins/ (compat, manifest, store, registry, lifecycle, runner, effects, pump, ui_slots, doctor)"]
     end
 
-    subgraph L2["Layer 2 - Pluggable Harness Layer & Thin Hook (plugins/harnesses/ + hooks/)"]
-        HARNESS["plugins/harnesses/ (base, registry, antigravity, claude, codex, cursor)"]
-        HOOK["hooks/dev-lead-hook.py + hooks/messages.py (Recovery, Gate, Inbox Drain, Alerts)"]
+    subgraph L2["Layer 2 - Builtin/User/Workspace Plugins & Thin Hook"]
+        PLUGINS["plugins/builtin/ (9 builtin plugins) + $DEV_LEAD_HOME/plugins/ + .dev-lead/plugins/"]
+        HARNESS["plugins/harnesses/ (Compat Facade + loader, spec_reader, hook_config, installer)"]
+        HOOK["hooks/dev-lead-hook.py + hooks/messages.py (Recovery, Gate, Inbox Drain, Read-Only Plugin Alerts)"]
     end
 
     subgraph L3["Layer 3 - Ultra-Thin Panel Gateway (plugins/dev-lead-panel/sidecars/panel/)"]
         ROOT["server.mjs (Composition Root + Supervised Auto-Update Scheduler)"]
-        HTTP["lib/http/ (router, api-handlers, update-handlers, security, sse, preload)"]
+        HTTP["lib/http/ (router, api-handlers, plugin-handlers, update-handlers, security, sse, preload)"]
         INFRA["lib/infra/ (kernel-client, rev-watcher, transport, agentapi, updater-bridge, runtime-utils)"]
     end
 
-    subgraph L4["Layer 4 - Modular Panel Frontend (Native Browser ESM + 10 CSS Modules)"]
-        APP["app.js + 16 client/*.js (store, api, format, markdown, quicklook, render-*, keyboard, theme)"]
-        CSS["styles/ (10 modular CSS files: tokens, topbar, layout, decision, composer, overview, ...)"]
+    subgraph L4["Layer 4 - Modular Panel Frontend & 4-Slot Controlled SDUI (17 ESM + 11 CSS)"]
+        APP["app.js + 17 client/*.js (incl. render-plugin-slots.js: 4 slots, 6 v1 primitives, unknown-kind fallback)"]
+        CSS["styles/ (11 modular CSS files, incl. plugin-slots.css reusing tokens.css)"]
     end
 
     subgraph L5["Engineering Guardrails & Dual-Page Site"]
-        STD["scripts/check-standards.py (+ standards_git, standards_repo) + .githooks/ + CI"]
+        STD["scripts/check-standards.py (+ standards_git, standards_repo, standards_plugins) + .githooks/ + CI"]
         SITE["scripts/build-site.py (docs/manual/ + site/src/ -> index.html + docs.html)"]
     end
 
     SKILL -. "Read SSOT anchor" .-> HOOK
+    PLUGINS --> HARNESS
+    PLUGINS --> PHOST
     HARNESS --> HOOK
     HOOK --> CORE
+    CORE <--> PHOST
     CORE <--> DB
+    PHOST <--> DB
     CORE --> PROJ
     ROOT --> HTTP
     ROOT --> INFRA
@@ -48,72 +54,81 @@ flowchart TB
     INFRA -. "Watch .rev & preferences.md" .-> DB
     APP --> HTTP
     CSS --> APP
-    STD -. "Verify versions, SSOT, <=500 lines, commits, branches" .-> SKILL
+    STD -. "Verify versions, SSOT, <=500 lines, 10 manifests" .-> SKILL
     STD -. "Verify 3-way version sync" .-> ROOT
 ```
 
 ### 各层职责与依赖边界
 
-#### Layer 1 · SQLite WAL 单一内核与协议 SSOT（`core/` + `skills/dev-lead/SKILL.md`）
+#### Layer 1 · SQLite WAL 微内核、插件宿主与协议 SSOT（`core/` + `core/plugins/` + `skills/dev-lead/SKILL.md`）
 
-- **单一事务内核（`~/.local/share/dev-lead/dev-lead.db`）**：
-  - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）统一持久化 7 张核心表：`instances`（实例元信息、职责名片与 `.owner` 归属）、`tasks`（进行中/已完成任务、依赖链、`started_at_ms` 与活跃部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active'`）、`decisions`（待拍板/已拍板、稍后处理 `snoozed_until_ms` 与待消化 `pending_ack_json`）、`inbox`（跨端拍板与总管派单队列）、`events`（毫秒级不可变审计表）、`session_bindings`（跨端会话绑定与一次性名牌状态）与 `meta_kv`（Schema 版本与迁移标记）。
-  - **唯一写入口（`core/cli.py` + `core/cli_handlers.py`）**：提供纯标准库 JSON RPC CLI（`migrate`、`decisions-snapshot`、`overview-snapshot`、`decision-submit`、`decision-snooze`、`pending-ack-clear`、`instance`、`task`、`decision`、`intake`、`handoff`、`dispatch`、`inbox-drain`、`events`、`gate`），所有外部写操作均走 SQLite 事务。
-  - **幂等无损迁移（`core/migration.py` + `core/legacy_parser.py`）**：首次启动自动检测并导入 v0.4.0 散落文件（`<name>/state.md`、`.owner`、`.owner.json`、`.snooze.json`、`.pending-ack.json`、`inbox.jsonl`、`events.jsonl`、`.sessions/*`），写下 `meta_kv['migrated_v04'] = '1'`，保留全部原始文件不删除，重复运行幂等无副作用。
-- **单向只读投影与人类资产分层（`core/projection.py`）**：
-  - 每次内核事务提交后自动原子写入带 `<!-- dev-lead:projection:readonly -->` 标记的 `<name>/state.md`（供人类速览和低 Token 恢复）并推进单文件变更信号 `.rev`。
-  - 人类手写长期偏好 `preferences.md` 与长文本证据 `reports/<id>.md`、`reports/<id>.summary.md` 继续保持纯 Markdown 文件，不塞入数据库。
-- **领域计算单一实现**：
-  - `core/watchdog.py`：唯一的 5 态任务健康引擎（`ready_to_collect`、`blocked`、`next_ready`、`stalled`、`active`），供 Hook 恢复对账与面板在途总览共同复用。
-  - `core/router.py` + `core/directory.py`：零 Token 确定性路由打分（仓库路径 `+50`、实例名 `+25`、关键词 `+20`/项、范围词片 `+10`/项最多 3 项）、Single Ingress 幂等入库（`intake`）、事务级显式移交（`handoff`）、总管跨实例派单（`dispatch`）以及 L1/L2 渐进式名录生成。
-  - `core/snapshots.py`：纯只读 JSON 快照构建器（不触发磁盘写盘），直接输出与面板前端兼容的 `/api/decisions` 与 `/api/overview` 数据结构。
-- **`PreToolUse` 运行时硬闸门（`core/gate.py`）**：
-  - 在工具执行前同步判定 4 条不可绕过红线：
-    1. `owner_mismatch`：当前会话已失去绑定实例归属权时，拒绝一切写操作与派单工具；
-    2. `readonly_projection`：拒绝直接修改 `dev-lead.db` 或带只读投影标记/由 DB 托管的 `<lead>/state.md`，提示改用 `core/cli.py`；
-    3. `cross_lead_boundary`：拒绝跨大管家目录读写其他实例目录（始终放行 `preferences.md`，总管 `role=meta` 允许只读其他大管家的 `reports/*.summary.md`）；
-    4. `ext_ref_collision`：派单或写操作命中已被其他大管家活跃持有的外部单号（如 `#1042`、`PROJ-123`）时直接阻断，并给出精确的 `core/cli.py handoff` 命令。
+- **单一事务内核与 Schema v2 双向兼容（`~/.local/share/dev-lead/dev-lead.db`）**：
+  - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）持久化 **7 张零改动核心表**：`instances`、`tasks`（含活跃部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active'`）、`decisions`、`inbox`、`events`、`session_bindings`、`meta_kv`。
+  - Schema v2（`SCHEMA_VERSION = 2`、`MIN_READER_SCHEMA_VERSION = 1`）按顺序幂等迁移新增 **4 张完全隔离的插件表**：`plugins`（清单、配置、热路径过滤、`failure_policy`、熔断计数、SHA-256 信任指纹、已批准权限与状态）、`plugin_kv`（`(plugin_id, scope, key)` 主键，单值 ≤ 64 KiB / 单插件 ≤ 4 MiB 配额）、`plugin_ui_state`（`(plugin_id, slot_id, card_id)` 主键，含 `kind`/`title`/`fallback_text`/`payload_json`/`severity`/`expires_at_ms`）与 `plugin_cursors`（`(plugin_id, stream_name)` 游标）。
+  - 旧库升级前通过 SQLite `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`；`open_db()` 检查 `meta_kv['min_reader_schema_version']`，兼容时放行旧内核安全读写核心表且不篡改 `user_version`，不兼容时 Fail-Closed 抛出 `SchemaVersionError` 并给出升级与回滚指引。
+- **单一 Python 插件宿主（`core/plugins/`，13 模块，每文件 ≤ 360 行）**：
+  - **版本契约与宽容解析（`compat.py`、`manifest.py`）**：解耦 `kernelVersion`、`schemaVersion`、`pluginApiVersion`（禁止 `*`/`x` 通配与无上限区间）与 `manifestVersion`；清单解析宽容忽略未知顶层字段与未知 `contributes`，按 `requiredCapabilities` / `optionalCapabilities` 输出 `enabled` / `enabled_degraded` / `incompatible`，并提供 `versions.json` 兼容版本回退查找。
+  - **三层发现与工作区信任墙（`registry.py`）**：固定按 `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `<workspace>/.dev-lead/plugins/` 发现；内置 `builtin.*` ID 禁止外部覆写；工作区纯 `declarative` 插件可直接生效，工作区可执行插件默认 `untrusted`，须执行 `core/cli.py plugin trust <id>` 锁定目录树 SHA-256 指纹，文件一改立即退回 `untrusted`。
+  - **生命周期与零残留治理（`staging.py`、`lifecycle.py`、`doctor.py`、`store.py`、`store_state.py`）**：支持目录与防路径穿越 `.zip` 的 `.staging` 原子安装；升级权限扩大时禁止静默提权并要求显式 `--approve-permissions`，升级前备份目录与 `plugin_kv` JSON，迁移在 `SAVEPOINT` 内执行且失败自动回滚；降级拦截高版本数据覆写；`disable` 清理 `plugin_ui_state` 保留 KV/游标；`uninstall --purge-data` 单事务清空 4 张插件表与私有目录，永不动核心 7 张表；`plugin doctor` 输出全量体检与人话修复提示。
+  - **快慢三态 Runner 与声明式原子落盘（`runner.py`、`effects.py`）**：
+    - `declarative`（< 2ms 零代码加载）：标准库解释 `gateRules`，输入截断至 8,192 字符防正则回溯；
+    - `inproc_python`：按 `(plugin_id, sha256)` 缓存模块至 `dev_lead_ext.*` 命名空间，结合 `inspect.signature` 投影参数子集，仅暴露只读门面 `PluginReadView`（零裸 DB 连接）；
+    - `subprocess_stdio`：单次 JSON stdin → stdout，受超时与 1 MiB stdout 上限约束，**环境变量白名单清洗**（仅透传安全基础变量、`DEV_LEAD_HOME` 与已批准 `permissions.env`，始终剥离 `ANTIGRAVITY_SIDECAR_UI_TOKEN`、`AWS_*`、`OPENAI_*` 等未申报密钥）；
+    - 声明式 `effects` 在单次 `BEGIN IMMEDIATE` 事务内校验 `permissions_approved.kernel` 后原子提交 `intake`（自带 `UNIQUE(ext_ref)` 活跃防撞单）、`kvPut`、`uiSlots`、`events`、`cursors` 并推进 `.rev`，越权字段丢弃并记入 `plugin_permission_denied` 审计事件。
+  - **游标异步事件泵、巡检与只读槽位装配（`pump.py`、`ui_slots.py`）**：
+    - `core/store.py` 在 `append_event` 事务外 Fail-Open 启动短命 `core/cli.py plugin pump-events`（`$DEV_LEAD_HOME/.pump.lock` `0600` 非阻塞单工锁防重入，发完即退、无常驻进程），按 `plugin_cursors` 断点续传推送事件；
+    - `run_patrols` 按清单 `defaultIntervalSec` 与游标节流执行巡检；`run_plugin_action` 强制校验 `allowedActions` 白名单（越权立即抛 `PermissionError`）；
+    - `ui_slots.py` 纯只读归组未过期 `plugin_ui_state` 至 4 槽位并精确匹配 `(slot, cardId)` 的 `allowedActions`，同时为处于冷却期的 `tripped` 插件合成轻量顶栏警告胶囊。
+- **唯一写入口与领域单一实现（`core/cli.py`、`cli_handlers.py`、`cli_plugin_handlers.py`）**：
+  - 除原有内核命令（`migrate`、`decisions-snapshot`、`overview-snapshot`、`decision-submit`、`decision-snooze`、`pending-ack-clear`、`instance`、`task`、`decision`、`intake`、`handoff`、`dispatch`、`inbox-drain`、`events`、`gate`）外，新增 `plugin list|sync|enable|disable|trust|doctor|install|upgrade|downgrade|uninstall|pump-events|run-patrols|action` 与扩展命令入口 `x <cmd>`（硬锁定 17 个核心命令禁插件覆盖）。
+  - 单向只读 `<name>/state.md` 投影（`core/projection.py`）、5 态任务健康引擎（`core/watchdog.py`）、零 Token 路由与名录（`core/router.py` + `core/directory.py`）、纯只读快照（`core/snapshots.py`）继续由内核单一实现。
+- **`PreToolUse` 运行时硬闸门 + 插件闸门链（`core/gate.py`）**：
+  - 4 条内核硬红线永远最先判且返回 `DENY` 立即短路，任何插件无权改判 `ALLOW`：`owner_mismatch`、`readonly_projection`、`cross_lead_boundary`、`ext_ref_collision`。
+  - 内核放行后先在内存跑 `pre_tool_filter`（工具类别 + 预编译正则），未命中直接 0 加载跳过，命中才按「任一 `DENY` 否决」归约。
+  - **熔断分级铁律**：`fail_open` 连续失败 3 次自动熔断 10 分钟（指数退避至 60 分钟）；`fail_closed` 高敏安全闸门（如真机护栏）**永不自动熔断绕过**，异常直接 `DENY` 并提示 `python3 core/cli.py plugin disable <id>`。
 - **压缩恢复规则 SSOT**：
-  - `skills/dev-lead/SKILL.md` 中的 `<!-- dev-lead:recovery-rules:start --> ... <!-- dev-lead:recovery-rules:end -->` 与 `hooks/dev-lead-hook.py` 的 `FALLBACK_RECOVERY_RULES` 逐条一致，由 `scripts/check-standards.py --ssot` 强制门禁。
+  - `skills/dev-lead/SKILL.md` 的标记区间与 `hooks/dev-lead-hook.py` 的 `FALLBACK_RECOVERY_RULES` 逐条一致，由 `scripts/check-standards.py --ssot` 强制校验。
 
-#### Layer 2 · 插件化 Harness 层与极薄 Hook（`plugins/harnesses/` + `hooks/`）
+#### Layer 2 · 9 个内置插件、私有插件与极薄 Hook（`plugins/builtin/` + `plugins/harnesses/` + `hooks/`）
 
-- **插件注册表（`plugins/harnesses/`）**：
-  - `base.py` 定义 `HarnessPlugin` 抽象基类、`NormalizedEvent`（完整保留 `tool_name` / `tool_input`）与 `HookAction`；
-  - `antigravity.py`、`claude.py`、`codex.py`、`cursor.py` 各自封装原生事件归一化、增量 transcript/rollout 日志扫描、能力声明（`supports_katex` / `supports_user_markdown`）与响应格式化；
-  - `registry.py` 提供 `register_plugin` / `detect_plugin` 注册机制，新增客户端只需注册插件，核心 Hook 零 `if/else` 特判。
+- **9 个内置插件（`plugins/builtin/`）**：
+  - **4 个客户端 Harness 插件**：`harness-antigravity`、`harness-claude`、`harness-codex`、`harness-cursor`，统一用 `dev-lead-plugin.json` 声明别名、识别优先级、徽标、`transportSpec`、`installMeta` 与 `hookConfigSpec`，彻底清零 `core/utils.py`、`install.sh`、`uninstall.sh`、`core/snapshots.py`、`transport.mjs` 与 `client/format.js` 中的 6 处硬编码名单。
+  - **2 个安全闸门插件**：`git-safety-gate`（`declarative`，< 2ms 拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`）、`protected-device-guard`（`inproc_python` + `fail_closed`，读取 `preferences.md` 与配置对 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 真机操作硬拦截，放行只读列举）。
+  - **3 个业务集成插件（`subprocess_stdio`）**：`github-intake`（经本机 `gh` 拉取指派 Issue 走 `effects.intake` 防撞单 + 巡检滞留 PR + `x github-sync`）、`webhook-notifier`（纯 `urllib.request` 按事件游标推飞书/Slack/通用 Webhook）、`repo-health-patrol`（巡检 > 450 行源码预警、AI 套话回潮、已合入孤儿分支与多余 worktree + `x health-patrol`）。
+- **私有插件模板与向后兼容门面**：
+  - `plugins/examples/local-daily-brief/` 提供零依赖 `subprocess_stdio` 私有插件示范（`x daily-brief` + `overview_card`），用户把自研插件装入 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰。
+  - `plugins/harnesses/` 保留 100% 向后兼容导出门面，并新增 `loader.py`、`spec_reader.py`、`hook_config.py`、`installer.py` 驱动声明式客户端加载与安装卸载。
 - **极薄生命周期 Hook（`hooks/dev-lead-hook.py` + `hooks/messages.py`）**：
-  - 全部持久化状态、对账、路由与门禁均委托给 `core/`；自身维持 `< 5s` 极速预算，除 `core/gate.py` 显式策略 `DENY` 外全程 **Fail-Open**。
-  - 负责首次触发自动无损迁移、压缩/换窗恢复锚点注入、SQLite `inbox` 原子排空、一次性会话名牌确认（仅凭 DB `renamed_for` 或真实标题匹配确认）与上下文 Token 水位提醒。
+  - 维持 `< 5s` 极速预算，除 `core/gate.py`（及 `fail_closed` 插件）显式 `DENY` 外全程 Fail-Open；
+  - `PreTurn` 仅增加纯 SQL 只读读取未过期 `plugin_ui_state` 告警（`warn`/`danger`/`high`）并按更新时间去重注入，零同步网络 IO。
 
 #### Layer 3 · 极薄 Panel HTTP/SSE 网关（`plugins/dev-lead-panel/sidecars/panel/`）
 
-可通过 Antigravity Sidecar 托管启动，或由 `scripts/dev-lead-panel.sh` 以独立本机服务方式运行（随机或指定 `127.0.0.1` 端口 + 自动生成 24 字节随机 Token + 原子写 `.panel-url`）。
+可通过 Antigravity Sidecar 托管启动，或由 `scripts/dev-lead-panel.sh` 以独立本机服务运行（`127.0.0.1` + 随机 24 字节 Token + `0600` `.panel-url`）。
 
-- **组合根（`server.mjs`）**：启动前调用 `kernelClient.ensureMigratedIfLegacy()` 保证老数据自动无损迁入 `dev-lead.db`，随后装配路由、SSE Hub、`.rev` 监听器与托管更新调度器。
-- **HTTP 层（`lib/http/`）**：
-  - `router.mjs`：声明式路由分发、严格静态白名单托管（含 `styles/*.css` 10 份与 `client/*.js` 16 份）、`/api/file` 内核白名单代理与 `/health`。
-  - `api-handlers.mjs` & `update-handlers.mjs`：极薄请求处理器，所有快照查询与状态写入通过 `kernel-client.mjs` 转发给 `core/cli.py`；拍板接口保留 5 秒内存去重锁。
-  - `security.mjs`、`sse.mjs`、`preload.mjs`：Header / `HttpOnly; SameSite=Strict` Cookie / Query 常量时间鉴权、独立浏览器顶级导航 `302` 去除 `?token=`、`/api/file` 严格白名单 + `realpathSync` 防符号链接逃逸 + `nosniff` + SVG `sandbox` CSP + Range `206` 安全流式传输、SSE 心跳广播（`state_changed` 与 `update_available`）。
-- **Infra 层（`lib/infra/`）**：
-  - `kernel-client.mjs`：唯一跨语言边界，封装 `python3 core/cli.py` 子进程 JSON RPC 调用，严格区分只读查询与事务写入。
-  - `rev-watcher.mjs`：单文件监听 `<devLeadHome>` 根目录下的 `.rev` 与 `preferences.md`（80ms 防抖 + 2 秒低频 `unref()` 兜底轮询），SQLite WAL/SHM、`.panel-url` 等无关写入零回声。
-  - `transport.mjs` + `agentapi.mjs`：多端异步非阻塞投递——Antigravity 默认走 `agentapi`（失败时默认自动降级写入 SQLite `inbox`，设 `DEV_LEAD_INBOX_FALLBACK=0` 可关闭降级）；Claude Code / Codex / Cursor 先原子写入 SQLite `inbox`，Claude / Codex 开启 `DEV_LEAD_CLAUDE_CLI_DISPATCH=1` / `DEV_LEAD_CODEX_CLI_DISPATCH=1` 时通过 `spawn(..., { detached: true, stdio: 'ignore' }).unref()` 非阻塞唤醒，绝不阻塞 HTTP 响应或误杀运行中 CLI。
-  - `updater-bridge.mjs`：直接桥接根目录 `update.sh --json`（彻底消除原 1,400 行重复更新逻辑），严格禁止在独立模式下自杀退出，仅在 Antigravity Sidecar 托管模式（`restart_policy: always`）下执行优雅热重启。
+- **组合根（`server.mjs`）**：启动前调用 `kernelClient.ensureMigratedIfLegacy()`，装配路由、SSE Hub、`.rev` 监听器与托管更新调度器。
+- **HTTP 层（`lib/http/`，7 模块）**：
+  - `router.mjs`：声明式路由分发、严格静态白名单托管（含 `styles/*.css` 11 份与 `client/*.js` 17 份）、`/api/file` 内核白名单代理与 `/health`；
+  - `api-handlers.mjs`、`plugin-handlers.mjs`、`update-handlers.mjs`：极薄代理处理器；`plugin-handlers.mjs` 提供受 Token/Cookie 鉴权与 64 KiB 请求体上限保护的 `GET /api/plugins` 与 `POST /api/plugins/:id/action`（内核 `allowedActions` 越权拒绝返回 `403`，成功后广播 SSE `state_changed`）；
+  - `security.mjs`、`sse.mjs`、`preload.mjs`：常量时间鉴权、顶级导航 `302` 清 `?token=`、`realpathSync` 防逃逸 + `nosniff` + SVG `sandbox` CSP + Range `206` 流式传输、SSE 心跳广播。
+- **Infra 层（`lib/infra/`，6 模块）**：
+  - `kernel-client.mjs`：唯一跨语言边界，封装 `python3 core/cli.py` JSON RPC（含 `listPlugins` 与 `runPluginAction`）；
+  - `rev-watcher.mjs`：仅监听 `.rev` 与 `preferences.md`（80ms 防抖 + 2 秒 `unref()` 兜底轮询），零文件回声；
+  - `transport.mjs` + `agentapi.mjs`：改为声明式读取 Harness 清单与快照 `harnesses` 规格构建 `agentapi` 与 `inbox_queued`（含模板化 `detached + unref()` CLI 唤醒）两类通用执行器；
+  - `updater-bridge.mjs`：桥接根目录 `update.sh --json`（升级后自动幂等 `plugin sync`），独立模式严禁自杀退出。
 
-#### Layer 4 · 模块化面板前端（原生浏览器 ESM + 10 份 CSS 模块）
+#### Layer 4 · 模块化面板前端与 4 槽位受控 SDUI（17 份 ESM + 11 份 CSS）
 
-- **样式层（`styles/`，共 10 份独立 CSS 模块，均 ≤ 360 行）**：`tokens.css`、`topbar.css`、`popovers.css`、`layout.css`、`quicklook.css`、`decision.css`、`composer.css`、`feedback.css`、`overview.css`、`overview-details.css`。
-- **逻辑与视图层（`app.js` + `client/` 16 份原生 ESM）**：
-  - 纯数据与工具：`store.js`、`format.js`、`markdown.js`、`theme.js`（由 `node --test tests/test_frontend.mjs` 完整覆盖）；
-  - 传输与交互：`api.js`（鉴权、SSE 监听 `state_changed` / `decisions_updated` / `update_available`、`keepalive` 卸载刷出）、`keyboard.js`、`popovers.js`、`theme-sync.js`、`update-controller.js`；
-  - 渲染拆分：`renderer.js`、`render-shared.js`、`render-chrome.js`、`render-queue.js`、`render-decision.js`、`render-overview.js`、`quicklook.js`。
-  - 完整保留宽屏三栏（`≥ 1180px`）/ 中宽双栏（`900–1179px`）/ 窄侧栏（`< 900px`）响应式布局、可视化图片缩略图、推荐项一键「直接发」、5 秒真撤销与深浅双主题。
+- **样式层（`styles/`，11 份独立 CSS 模块）**：`tokens.css`、`topbar.css`、`popovers.css`、`layout.css`、`quicklook.css`、`decision.css`、`composer.css`、`feedback.css`、`overview.css`、`overview-details.css`、`plugin-slots.css`（100% 复用 `tokens.css` 变量，Paper Light / Obsidian Dark 双主题一致）。
+- **逻辑与视图层（`app.js` + `client/` 17 份原生 ESM）**：
+  - 新增 `client/render-plugin-slots.js` 实现 **4 个受控语义槽位**（`topbar_badge`、`overview_card`、`decision_meta_row`、`drawer_tab`）与 **6 种 v1 原语**（`badge`、`stat_row`、`alert_list`、`key_value`、`markdown_card`、`link`）；
+  - 严格安全与兼容边界：严禁第三方插件注入任意 JS/CSS；全量文本经 `escHtml` 转义；`markdown_card` 复用安全渲染器；外链仅放行 `http://` / `https://`；遇到未知未来 `kind`（如 `chart_v2`）安全降级展示 `title + fallbackText` 与版本提示，老快照无 `pluginSlots` 时静默隐藏空槽；
+  - `store.js` 同步将快照 `harnesses` 喂给 `format.js` 动态渲染多端徽标，完整保留三栏/双栏/窄侧栏响应式布局、可视化证据预览、一键「直接发」与 5 秒真撤销。
 
 #### Layer 5 · 工程门禁与双页官网编译器（`scripts/` + `.githooks/` + CI）
 
-- **`scripts/check-standards.py`（配合 `standards_git.py`、`standards_repo.py`）**：零依赖校验提交格式、分支名、三处版本号同步、发布 tag、`SKILL.md`↔Hook SSOT、暂存区卫生以及全仓源码 **≤ 500 行硬上限**（`LEGACY_LINE_LIMITS = {}`，零历史豁免）。
-- **`scripts/build-site.py`**：基于 `docs/manual/` 与 `site/src/` 零依赖编译双页静态官网——输出产品介绍与互动演练页 `site/dist/index.html`、6 章全文搜索说明书站 `site/dist/docs.html` 与 `.nojekyll`。
+- **`scripts/check-standards.py`（配合 `standards_git.py`、`standards_repo.py`、`standards_plugins.py`）**：零依赖校验提交格式、分支名、三处版本号同步、发布 tag、`SKILL.md`↔Hook SSOT、暂存区卫生、全仓 100 份源码 **≤ 500 行硬上限**（`LEGACY_LINE_LIMITS = {}`，零历史豁免），以及 `--plugin-manifests` 校验全仓 10 份 `dev-lead-plugin.json`。
+- **`scripts/build-site.py`**：基于 `docs/manual/` 与 `site/src/` 零依赖编译双页静态官网——输出 `site/dist/index.html`、`site/dist/docs.html` 与 `.nojekyll`。
 
 ---
 
@@ -124,57 +139,48 @@ sequenceDiagram
     participant U as User (Panel UI)
     participant GW as Thin Node Gateway (api-handlers + transport)
     participant KC as Core Kernel CLI (core/cli.py)
-    participant DB as dev-lead.db (SQLite WAL) & .rev
-    participant AGY as Antigravity agentapi / Detached CLI
-    participant HK as Hook (dev-lead-hook.py + plugins/harnesses)
+    participant DB as dev-lead.db (SQLite WAL v2) & .rev
+    participant PUMP as Async Event Pump (plugin_cursors)
+    participant HK as Hook (dev-lead-hook.py + harness plugins)
     participant A as Dev Lead Agent
 
     U->>U: 点击「直接发」或发送决定 (5s 真撤销窗口, 150ms 切下一条)
     Note over U: 若 5s 内关闭页面, pagehide 触发 keepalive 立即刷出
     U->>GW: POST /api/decide (Token 校验 + 5s 去重锁)
-    alt Antigravity 实例 (默认 agentapi)
-        GW->>AGY: agentapi send-message --as-user "[拍板 ...]"
-        AGY-->>GW: 200 OK (失败时默认自动降级写入 SQLite inbox)
-        GW->>KC: core/cli.py decision-submit (记 pending_ack + events)
-    else Claude Code / Codex / Cursor 实例
-        GW->>KC: core/cli.py decision-submit --enqueue-inbox
-        opt 开启 CLI 唤醒开关
-            GW-)AGY: detached unref() 轻量唤醒 (不阻塞 HTTP)
-        end
-    end
-    KC->>DB: 单事务写 pending_ack / inbox / events + 投影 state.md + 推进 .rev
+    GW->>KC: core/cli.py decision-submit (记 pending_ack / inbox / events)
+    KC->>DB: 单事务落盘 + 投影只读 state.md + 推进 .rev
+    KC-)PUMP: 事务外 Fail-Open 触发短命 pump-events (.pump.lock 防重入)
+    PUMP->>PUMP: 按 plugin_cursors 推给已启用 notifier (如 webhook-notifier)
     GW-->>U: 200 OK + SSE state_changed
     Note over HK,DB: 目标大管家下轮触发 Hook
-    HK->>DB: core.drain_inbox() 原子排空未消费消息并写审计
-    HK-->>A: 注入 "[dev-lead 面板待执行拍板]" (或 "[dev-lead 总管派单]")
+    HK->>DB: core.drain_inbox() 原子排空 + 只读查未过期 plugin_ui_state 告警
+    HK-->>A: 注入 "[dev-lead 面板待执行拍板]" 与去重插件提醒
     A->>KC: core/cli.py decision resolve (执行决定并结单)
     KC->>DB: 事务更新 decisions + 刷新只读 state.md + 推进 .rev
     DB-->>GW: rev-watcher 80ms 防抖推送 SSE state_changed
-    U->>GW: GET /api/decisions -> core/cli.py decisions-snapshot
-    GW-->>U: 返回最新队列 (pending_ack 自动清零)
+    U->>GW: GET /api/decisions -> core/cli.py decisions-snapshot (含 harnesses + pluginSlots)
+    GW-->>U: 返回最新队列与受控插件槽位 (pending_ack 自动清零)
 ```
 
 ---
 
-## 3. 核心数据流：Watchdog 5 态引擎与 `PreToolUse` 四类硬闸门
+## 3. 核心数据流：闸门执行链、Watchdog 5 态与受控 SDUI 槽位
 
 ```mermaid
 flowchart LR
-    subgraph WD["Single Watchdog Engine (core/watchdog.py)"]
-        IN["SQLite tasks (active, started_at_ms, depends_on)"] --> EVAL["reconcile_instance_health()"]
-        REP["reports/*.summary.md"] --> EVAL
-        EVAL --> S1["ready_to_collect (简报已落盘待收菜)"]
-        EVAL --> S2["blocked (前置未清)"]
-        EVAL --> S3["next_ready (前置已清待启动)"]
-        EVAL --> S4["stalled (超时无简报)"]
-        EVAL --> S5["active (正常推进)"]
+    subgraph GATE["PreToolUse Gate Chain (core/gate.py + core/plugins/runner.py)"]
+        TI["NormalizedEvent (tool_name, tool_input)"] --> CORE4["Kernel 4 Hard Rules (Always First, Unbypassable)"]
+        CORE4 -- "ALLOW" --> FILTER["In-Memory pre_tool_filter (0 importlib on miss)"]
+        FILTER -- "Hit" --> PG["Plugin Gates (declarative <2ms / inproc_python)"]
+        PG -- "fail_closed error" --> DENY["DENY + plugin disable escape hint"]
+        PG -- "fail_open 3 errors" --> TRIP["Circuit Breaker (10m..60m) + Topbar Pill"]
     end
 
-    subgraph GATE["PreToolUse Hard Gates (core/gate.py)"]
-        TI["NormalizedEvent (tool_name, tool_input)"] --> G1["1. owner_mismatch (旧会话失权拦截)"]
-        TI --> G2["2. readonly_projection (禁改 dev-lead.db / state.md)"]
-        TI --> G3["3. cross_lead_boundary (禁跨管家读写)"]
-        TI --> G4["4. ext_ref_collision (禁重复接手活跃单号 -> 提示 handoff)"]
+    subgraph SDUI["Controlled 4-Slot SDUI & Async Effects"]
+        RUN["subprocess_stdio Plugins (github-intake / repo-health-patrol / local-daily-brief)"] --> EFF["Single-TX effects (intake / kvPut / uiSlots / cursors)"]
+        EFF --> UITBL["plugin_ui_state + manifest allowedActions"]
+        UITBL --> SNAP["core/plugins/ui_slots.py (Read-Only)"]
+        SNAP --> UI["Panel 4 Slots: topbar_badge / overview_card / decision_meta_row / drawer_tab"]
     end
 ```
 
@@ -184,9 +190,9 @@ flowchart LR
 
 | 议题 | 设计选择 | 理由 |
 |---|---|---|
-| **单一真相存储介质** | Python 标准库 `sqlite3`（WAL + `busy_timeout` + `0600`）单文件 `dev-lead.db` + 自动单向只读投影 `state.md` | 彻底消除 12 份散落文件与 3 套跨语言正则解析器带来的并发丢单与语义漂移，同时保留人类可读、低 Token 恢复的 `state.md` 视图与可自由手改的 `preferences.md`。 |
-| **跨进程防撞单与越界治理** | 数据库部分唯一索引 `UNIQUE(ext_ref) WHERE status='active'` + `PreToolUse` 四类硬闸门（`core/gate.py`） | 把防撞单、旧会话写保护、只读投影保护和跨实例隔离做成运行期强制不变量，替代靠 Prompt 约定和事后告警的脆弱方案。 |
-| **Node 与 Python 职责边界** | 所有领域逻辑与持久化收敛在 `core/`，Node Sidecar 仅做 HTTP/SSE/静态托管与 `.rev` 监听 | 避免 Node 20 无内置 SQLite 及跨语言双写漂移，面板后端净删 3,416 行且零外部依赖。 |
-| **多端唤醒与可靠性解耦** | 拍板先原子落盘 SQLite `inbox`，再以 `detached + unref()` 非阻塞唤醒外部 CLI | HTTP 接口毫秒级返回，不会因 CLI 卡住而超时误杀，就算唤醒失败大管家下轮也能通过 Hook 零丢失消费。 |
-| **自动更新复用与独立模式安全** | `updater-bridge.mjs` 直接调用 `update.sh --json`，仅在 Sidecar 托管模式允许优雅重启 | 消除 1,400 行双语言重复更新器，保证独立浏览器模式 `dev-lead-panel.sh` 下更新后绝不自杀停服。 |
-| **零历史技术债基线** | `LEGACY_LINE_LIMITS = {}` + 全仓源码（含 `core/`、`plugins/harnesses/`、`scripts/`、面板前后端）严格 ≤ 500 行 | 通过分层拆分与插件注册消除全部 12 份历史巨石文件，后续新增代码必须持续遵守 ≤ 500 行上限。 |
+| **单一 Python 插件宿主** | 插件控制面只建在 `core/plugins/`，Node 面板仅透传 JSON 与受控槽位 | 避免跨语言双宿主重演状态漂移，所有权限检查、配额与熔断在单一内核强制执行。 |
+| **Schema v2 四表隔离与双向兼容** | 核心 7 表零改动，新增 `plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`；升级前 `conn.backup()` 热备；`min_reader_schema_version = 1` | 升级不破坏旧数据，兼容时旧内核可安全读写核心表，卸载 `--purge-data` 保证零残留且永不动核心业务账本。 |
+| **三层发现与工作区信任墙** | `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `.dev-lead/plugins/`；工作区可执行插件默认 `untrusted` 并锁 SHA-256 | 用户私有定制与 `./update.sh` 洁净工作区检查互不打架，同时防止克隆陌生仓库时静默执行恶意代码。 |
+| **热路径零开销与分级熔断** | 内核 4 红线永远先判；`pre_tool_filter` 内存预筛；`fail_open` 3 次熔断、`fail_closed` 永不自动熔断放行 | 普通命令不触发插件加载，高敏安全闸门（如真机护栏）遇异常宁拦勿放，且给出清晰逃生命令。 |
+| **4 槽位受控 SDUI 与向前降级** | 6 种受控 v1 原语、全量转义、`http`/`https` 白名单、未知 `kind` 降级渲染 `title + fallbackText` | 彻底封死第三方任意 JS/CSS 注入带来的 XSS 与样式割裂，同时保证老面板遇到新版插件不白屏不报错。 |
+| **零历史技术债与清单机检** | `LEGACY_LINE_LIMITS = {}` + 全仓 100 份源码 ≤ 500 行 + `--plugin-manifests` 机检 10 份清单 | 从源头锁住模块体积与插件协议卫生，确保「新增功能 = 新增插件」长期可维护。 |

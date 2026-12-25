@@ -1,6 +1,6 @@
-# 核心工作流与多管家协作
+# 核心工作流、多管家与插件体系
 
-> 从单个任务的调查、隔离执行与简报收菜，到 SQLite WAL 单内核存储、`PreToolUse` 四类硬闸门、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
+> 从单个任务的调查、隔离执行与简报收菜，到 SQLite WAL Schema v2 微内核、`PreToolUse` 内核红线与插件闸门、内置 9 个插件与管理命令、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
 
 ## 单实例完整生命周期
 
@@ -58,16 +58,19 @@
 
 ## 本地活状态结构（`~/.local/share/dev-lead/`）
 
-所有持久状态均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态集中在单一 SQLite WAL 数据库中，敏感文件默认 `0600` 权限：
+所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态与插件隔离表集中在单一 SQLite WAL Schema v2 数据库中，敏感文件默认 `0600` 权限：
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL 单一内核（instances/tasks/decisions/inbox/events/session_bindings/meta_kv，0600）
+├── dev-lead.db                 # SQLite WAL Schema v2（7 张核心表 + 4 张隔离插件表，0600）
+├── dev-lead.db.bak-v1          # 从 Schema v1 升级时自动通过 conn.backup() 生成的热备（0600）
 ├── .rev                        # 单文件变更信号（内核事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
-├── preferences.md              # 全局长期偏好、回复风格、自动更新策略与红线（纯 Markdown，随时可手改）
+├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
+├── preferences.md              # 全局长期偏好、回复风格、自动更新策略与受保护设备红线（纯 Markdown，可手改）
 ├── .install-meta.json          # 安装来源仓库、Harness 与安装选项（0600）
 ├── .update-check.json          # 更新检查节流缓存（默认 12 小时节流，0600）
 ├── .panel-url                  # 决策面板运行期写入的带 Token 本机地址（0600）
+├── plugins/                    # 用户级私有插件目录（含 <plugin-id>/dev-lead-plugin.json，与 ./update.sh 隔离）
 └── <name>/
     ├── state.md                # 单向只读 Markdown 投影（含 <!-- dev-lead:projection:readonly --> 标记，禁止直接手改）
     └── reports/
@@ -75,17 +78,79 @@
         └── <id>.summary.md     # ≤ 8 行简短结论（主对话只读此文件）
 ```
 
-> 所有四个客户端（Antigravity、Claude Code、Codex、Cursor）的会话绑定均统一记录在 `dev-lead.db` 的 `session_bindings` 表中（Antigravity 仍兼容旧的 `<artifactDirectoryPath>/scratch/.dev-lead` 自动导入）；普通未绑定对话不会触发任何干扰。
+> 所有受支持客户端的会话绑定均统一记录在 `dev-lead.db` 的 `session_bindings` 表中（Antigravity 仍兼容旧的 `<artifactDirectoryPath>/scratch/.dev-lead` 自动导入）；普通未绑定对话不会触发任何干扰。
 
-## 多实例并行、`PreToolUse` 四类硬闸门与事务防撞单
+## 微内核插件体系与内置 9 个插件
+
+`v0.6.0` 将所有客户端适配、安全规则、外部工单同步、异步通知与健康巡检统一收编到微内核插件底座（`core/plugins/`）。
+
+### 三层发现与安全信任墙
+
+插件按固定顺序三层发现，同 ID 遵循「内置不可覆盖」铁律：
+
+1. **内置层（`plugins/builtin/`）**：随仓库交付的 9 个官方插件，`builtin.*` 命名空间严禁外部覆写。
+2. **用户层（`$DEV_LEAD_HOME/plugins/`）**：你在本机安装或自研的私有插件，与仓库 `./update.sh` 升级完全隔离。
+3. **工作区层（`<workspace>/.dev-lead/plugins/`）**：随项目仓库共享的团队插件——纯 `declarative` 声明式规则可直接生效；凡包含可执行代码（`inproc_python` / `subprocess_stdio`）的插件默认置为 `untrusted` 挂起，必须人工核查后执行 `python3 core/cli.py plugin trust <id> --workspace <path>` 锁定目录树 SHA-256 指纹，文件一旦被改动立即自动退回 `untrusted`。
+
+### 内置 9 个插件速查
+
+| 插件 ID | 类别 | 运行形态 / 策略 | 核心能力与入口 |
+|---|---|---|---|
+| `builtin.harness-antigravity` | 客户端 | `inproc_python` / `fail_open` | Antigravity 原生 Hook、KaTeX 时间条、`user_markdown` 与 `agentapi` 投递 |
+| `builtin.harness-claude` | 客户端 | `inproc_python` / `fail_open` | Claude Code Hook、transcript 增量扫描、SQLite `inbox` 与可选 CLI 唤醒 |
+| `builtin.harness-codex` | 客户端 | `inproc_python` / `fail_open` | OpenAI Codex Hook、rollout 增量扫描、SQLite `inbox` 与可选 CLI 唤醒 |
+| `builtin.harness-cursor` | 客户端 | `inproc_python` / `fail_open` | Cursor `beforeSubmitPrompt` / `preToolUse` 与 SQLite `inbox` 投递 |
+| `builtin.git-safety-gate` | 安全闸门 | `declarative` / `fail_open` | < 2ms 零代码拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`（放行 `.env.example/.sample/.template`） |
+| `builtin.protected-device-guard` | 安全闸门 | `inproc_python` / `fail_closed` | 读取 `preferences.md` 受保护设备与插件配置，硬拦截未经同意的 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 操作（放行只读列举） |
+| `builtin.github-intake` | 工单 + 巡检 | `subprocess_stdio` / `fail_open` | 调本机 `gh` 拉取指派 Issue 经 `effects.intake` 防撞单入库、巡检滞留 PR 写总览卡；命令 `core/cli.py x github-sync`，面板按钮 `refresh_now` |
+| `builtin.webhook-notifier` | 异步通知 | `subprocess_stdio` / `fail_open` | 经游标异步事件泵订阅 `decision_created`/`decision_sent`/`task_stalled`/`patrol_alert`，纯 `urllib.request` 推飞书/Slack/通用 Webhook；面板按钮 `test_ping` |
+| `builtin.repo-health-patrol` | 仓库巡检 | `subprocess_stdio` / `fail_open` | 巡检 > 450 行源码预警、文档 AI 套话回潮、已合入孤儿分支与多余 worktree 并写总览卡；命令 `core/cli.py x health-patrol`，面板按钮 `run_now` |
+
+> 想写自己的私有插件，直接参考仓库自带的示范模板 `plugins/examples/local-daily-brief/`（第 5 章有一步步安装与开发示例）。
+
+### 插件管理命令与扩展子命令 `x <cmd>`
+
+所有插件生命周期、信任授权、巡检与扩展子命令均走 `python3 core/cli.py`：
+
+```bash
+# 发现与体检
+python3 core/cli.py plugin sync                          # 扫描内置/用户/工作区并同步至 SQLite
+python3 core/cli.py plugin list                          # 查看全部插件状态（支持 --status / --layer）
+python3 core/cli.py plugin doctor                        # 全量健康体检，输出人话故障原因与修复命令
+
+# 启停与工作区信任
+python3 core/cli.py plugin enable builtin.git-safety-gate
+python3 core/cli.py plugin disable builtin.git-safety-gate
+python3 core/cli.py plugin trust <id> --workspace /path/to/repo
+
+# 安装、升级、降级与零残留卸载
+python3 core/cli.py plugin install ./plugins/examples/local-daily-brief --approve-permissions
+python3 core/cli.py plugin upgrade <id> /path/to/new-pkg --approve-permissions
+python3 core/cli.py plugin downgrade <id> /path/to/old-pkg
+python3 core/cli.py plugin uninstall <id>                # 默认保留 plugin_kv 以便后续重装
+python3 core/cli.py plugin uninstall <id> --purge-data   # 单事务清空 4 张插件表与私有目录，永不动核心 7 表
+
+# 手动跑事件泵、巡检与插件扩展子命令
+python3 core/cli.py plugin pump-events                   # 立即消费未投递通知事件
+python3 core/cli.py plugin run-patrols --force           # 立即跑一遍全部已启用巡检插件
+python3 core/cli.py x github-sync                        # 执行 github-intake 提供的同步命令
+python3 core/cli.py x health-patrol                      # 执行 repo-health-patrol 仓库体检
+python3 core/cli.py x daily-brief --lead dev-lead-core   # 执行 local-daily-brief 日报命令
+```
+
+> 内核锁定了 `migrate`、`task`、`decision`、`gate`、`intake`、`plugin`、`x` 等 17 个保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
+
+## 多实例并行、`PreToolUse` 硬闸门链与事务防撞单
 
 ### 什么时候开多个实例
 
 不同代码库、长期独立专题（如大重构、性能专项）或独立 Bug 池，都建议拆成独立大管家实例（例如 `daily-bugs`、`auth-service`、`mobile-release`）。各实例的任务、待拍板、收件箱和 `reports/` 完全隔离，上下文永不串味。
 
-### `PreToolUse` 四类运行时硬闸门（`core/gate.py`）
+### `PreToolUse` 内核 4 红线 + 插件安全闸门（`core/gate.py`）
 
-为了彻底杜绝靠 Prompt 祈祷维持纪律的漏洞，v0.5.0 激活了跨客户端 `PreToolUse` / `preToolUse` 硬闸门，在工具真正执行前同步检查四条红线，违规直接拒绝并返回可执行修正命令：
+工具执行前，内核按严格顺序同步检查两层安全闸门：
+
+1. **第一层：内核 4 条硬红线（永远最先判，返回 `DENY` 立即短路，任何插件无权改判 `ALLOW`）**：
 
 | 硬闸门规则 | 拦截场景 | 解法 |
 |---|---|---|
@@ -94,9 +159,13 @@
 | `cross_lead_boundary` | 绑定到实例 A 的会话试图读写 `~/.local/share/dev-lead/B/`（`preferences.md` 始终放行；总管 `role=meta` 仅允许只读其他大管家的 `reports/*.summary.md`） | 如需协作，使用 `core/cli.py dispatch` 派单或 `handoff` 移交，绝不越界读改 |
 | `ext_ref_collision` | 派单或写操作命中了外部单号（如 `#1042`、`PROJ-123`），而该单号当前正由另一个大管家活跃持有 | 停止重复处理；若需接手，执行拦截提示中给出的 `core/cli.py handoff` 命令 |
 
+2. **第二层：已启用插件安全闸门（内存 `pre_tool_filter` 预筛，未命中 0 加载跳过）**：
+   - 例如 `builtin.git-safety-gate`（< 2ms 拦截 `git push --force/-f`、`git reset --hard` 与写 `.env`）与 `builtin.protected-device-guard`（仅在命中 `adb|hdc|idevice*|fastboot|ssh|scp` 时才加载校验）；
+   - **分级熔断保护**：普通 `fail_open` 插件连续报错 3 次自动熔断 10 分钟（指数退避至 60 分钟），并在面板顶栏亮起熔断提醒；高敏 `fail_closed` 闸门（如 `protected-device-guard`）**永不自动熔断放行**，遇错直接拦截并输出 `python3 core/cli.py plugin disable <id>` 逃生命令。
+
 ### 活跃 `UNIQUE(ext_ref)` 事务防撞单与 `intake` / `handoff`
 
-在数据库 `tasks` 表上，内核内置了部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active' AND ext_ref IS NOT NULL AND ext_ref != ''`。即使两个并发进程同时把同一个工单号塞给不同大管家，数据库事务也会只放行一次，其余请求自动幂等合并或拒绝：
+在数据库 `tasks` 表上，内核内置了部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active' AND ext_ref IS NOT NULL AND ext_ref != ''`。无论是手动执行 `core/cli.py intake`，还是 `github-intake` 插件经 `effects.intake` 同步外部工单，并发写入同一单号都只放行一次：
 
 ```bash
 # 外部工单 / CI 统一入口（幂等入库 + 自动路由 + 防撞单）
@@ -184,11 +253,11 @@ python3 core/cli.py dispatch \
 
 ## 防丢任务对账、Watchdog 5 态与 `after:` 依赖
 
-并行任务多了最怕两件事：子代理已经做完写好简报却忘了收菜，或者某个子代理悄悄卡死半小时没人发现。v0.5.0 用唯一的 `core/watchdog.py` 引擎同时驱动 **Hook 强制三方对账** 与 **面板 Watchdog 5 态雷达**，前后端口径 100% 一致。
+并行任务多了最怕两件事：子代理已经做完写好简报却忘了收菜，或者某个子代理悄悄卡死半小时没人发现。唯一的 `core/watchdog.py` 引擎同时驱动 **Hook 强制三方对账** 与 **面板 Watchdog 5 态雷达**，前后端口径 100% 一致。
 
-### Hook 强制三方对账
+### Hook 强制三方对账与插件只读告警
 
-在压缩恢复、换窗接管、长时间静默后唤醒，或磁盘新落盘简报时，Hook 会自动比对 SQLite 活跃任务、磁盘 `reports/*.summary.md` 与任务耗时：
+在压缩恢复、换窗接管、长时间静默后唤醒，或磁盘新落盘简报时，Hook 会自动比对 SQLite 活跃任务、磁盘 `reports/*.summary.md` 与任务耗时，同时通过纯 SQL 只读检查未过期的 `plugin_ui_state` 告警（如巡检发现滞留 PR 或大文件预警，按更新时间去重，零网络阻塞）：
 
 - 发现简报已落盘或任务超时疑似停滞，立即在上下文顶部注入 `[任务对账告警]` 或 `[dev-lead 待收菜提醒]`；
 - 强制要求大管家**先只读 ≤ 8 行简报核收结论、更新内核任务状态，并用 `manage_subagents(list)` 核查疑似停滞子代理的真实状态**，闭环后才能派发新活。

@@ -23,7 +23,7 @@ export { computeSnoozeUntilMs, formatDecisionMessage };
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BIND_HOST = '127.0.0.1';
 const SERVICE_NAME = 'dev-lead-panel';
-const SERVICE_VERSION = '0.5.0';
+const SERVICE_VERSION = '0.6.0';
 const START_TIME = Date.now();
 
 export function startServer(options = {}) {

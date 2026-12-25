@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+### Added
+
+- **微内核插件底座与 Schema v2 双向兼容（`core/plugins/`、`core/schema.py`）**：
+  - `SCHEMA_VERSION` 升级至 `2`、`MIN_READER_SCHEMA_VERSION = 1`，既有 7 张核心表保持零结构改动，按顺序幂等迁移新增 4 张隔离插件表（`plugins`、`plugin_kv`、`plugin_ui_state`、`plugin_cursors`）；旧库升级前经 SQLite `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`，并按 `min_reader_schema_version` 实现双向兼容防护（兼容时允许旧内核安全读写核心表，不兼容时 Fail-Closed 拒绝写入并给出回滚路径）。
+  - 新增 `core/plugins/`（13 个纯 Python 3.12 标准库模块，每文件 ≤ 360 行），落地 4 轨版本解耦（`kernelVersion`/`schemaVersion`/`pluginApiVersion` 禁用 `*` 通配/`manifestVersion`）、宽容清单解析与 `required/optional` 能力降级（`enabled_degraded`）、`versions.json` 兼容回退、三层发现（`plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `<workspace>/.dev-lead/plugins/`，保护 `builtin.*` 禁止外部覆写，工作区可执行插件默认 `untrusted` 须 `plugin trust` 锁 SHA-256 指纹且改动自动失效）、`plugin_kv` 64 KiB / 4 MiB 配额与备份、`.staging` 原子安装、升级权限扩大阻断与 `SAVEPOINT` 迁移回滚、降级数据防护、`uninstall --purge-data` 零残留清理与 `plugin doctor` 健康体检。
+  - `core/cli.py` 与 `core/cli_plugin_handlers.py` 接入 `plugin list|sync|enable|disable|trust|doctor|install|upgrade|downgrade|uninstall|pump-events|run-patrols|action` 与扩展命令入口 `core/cli.py x <cmd>`（硬锁定 17 个内核保留命令禁止覆盖）。
+- **快慢三态 Runner、`PreToolUse` 插件安全闸门与 5 个内置插件 + 1 个私有插件模板**：
+  - `core/plugins/runner.py` 与 `core/plugins/effects.py` 实现 `declarative`（< 2ms 零代码规则引擎）、`inproc_python`（按 `(id, sha256)` 缓存 + 签名子集投影 + 只读门面 `PluginReadView` 零裸连接）、`subprocess_stdio`（单次 JSON stdin/stdout + 超时/1 MiB 输出上限 + 环境变量白名单清洗剥离 `ANTIGRAVITY_SIDECAR_UI_TOKEN` 与未申报密钥）三态执行，以及单事务声明式 `effects`（`intake`/`kvPut`/`uiSlots`/`events`/`cursors`）原子落盘与越权审计。
+  - `core/gate.py` 维持 4 条内核硬红线永远最先执行且任何插件无法改判 `ALLOW`；内核放行后先在内存跑 `pre_tool_filter` 零加载过滤再调度已启用闸门插件。严格执行分级熔断：`fail_open` 插件连续失败 3 次自动熔断 10 分钟（指数退避上限 60 分钟）；`fail_closed` 高敏安全闸门永不自动熔断绕过，异常直接拦截并输出 `plugin disable` 逃生命令。
+  - 新增 5 个内置功能插件：`builtin.git-safety-gate`（声明式拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`，放行 `.env.example/.sample/.template`）、`builtin.protected-device-guard`（`inproc_python` + `fail_closed`，读取 `preferences.md` 与配置硬拦截未经同意的 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 真机操作，放行只读列举）、`builtin.github-intake`（经本机 `gh` 拉取指派 Issue 走 `effects.intake` 事务防撞单入库、巡检滞留 PR、`x github-sync`）、`builtin.webhook-notifier`（纯 `urllib.request` 按事件游标异步推送飞书/Slack/通用 Webhook）与 `builtin.repo-health-patrol`（巡检 > 450 行源码预警、AI 套话回潮与孤儿分支/worktree，`x health-patrol`）。
+  - 新增私有插件示范模板 `plugins/examples/local-daily-brief/`（`local.daily-brief`，提供 `core/cli.py x daily-brief` 并写入总览日报卡片）。
+- **游标异步事件泵、`PreTurn` 只读提醒与面板 4 槽位受控 SDUI 渲染器**：
+  - `core/plugins/pump.py` 基于 `$DEV_LEAD_HOME/.pump.lock`（`0600` 非阻塞单工锁）与 `plugin_cursors` 实现断点续传异步事件泵（`append_event` 事务外 Fail-Open 触发短命子进程，发完即退、无常驻进程）与节流巡检调度；`hooks/dev-lead-hook.py` 仅做纯 SQL 只读查询未过期 `plugin_ui_state` 告警并按更新时间去重注入。
+  - `core/plugins/ui_slots.py` 在 `/api/decisions` 与 `/api/overview` 快照中纯只读装配 `pluginSlots`（`topbarBadges`、`overviewCards`、`decisionMetaByKey`、`drawerTabs`），按 `(slot, cardId)` 精确挂载清单 `allowedActions`，并为 `tripped` 熔断插件合成轻量顶栏提醒胶囊。
+  - 面板新增 `lib/http/plugin-handlers.mjs`（受 Token/Cookie 鉴权保护的 `GET /api/plugins` 与 `POST /api/plugins/:id/action`，64 KiB 请求体上限 + 内核 `allowedActions` 白名单拒绝返回 `403`）、`client/render-plugin-slots.js` 与 `styles/plugin-slots.css`（100% 复用 `tokens.css` 深浅双主题），受控渲染 6 种 v1 原语（`badge`/`stat_row`/`alert_list`/`key_value`/`markdown_card`/`link`，外链仅放行 `http`/`https`，严禁任意 JS/CSS 注入）；遇到未知未来 `kind`（如 `chart_v2`）安全转义降级渲染 `title + fallbackText` 与版本提示。
+
+### Changed
+
+- **4 端 Harness 收编为内置标准插件并清零 6 处客户端硬编码**：新增 `plugins/builtin/harness-{antigravity,claude,codex,cursor}/`（保留 `plugins/harnesses/` 100% 向后兼容导出门面，新增 `loader.py`、`spec_reader.py`、`hook_config.py`、`installer.py`），清零 `core/utils.py`、`install.sh`、`uninstall.sh`、`core/snapshots.py`、`lib/infra/transport.mjs` 与 `client/format.js` 中的 6 处客户端硬编码名单；`update.sh` 在快进更新与本地同步后自动幂等运行 `core/cli.py plugin sync`（Fail-Open 不阻断升级）；接入第 5 客户端只需放一份清单插件即可全链路自动生效。
+- **规范校验器覆盖插件清单与 100 份源码**：`scripts/check-standards.py` 联动新增 `scripts/standards_plugins.py`，将 `core/plugins/`、`plugins/builtin/`、`plugins/examples/` 纳入 `--file-size`（100 份源码全部 ≤ 500 行，`LEGACY_LINE_LIMITS = {}`），新增 `--plugin-manifests` 机检全仓 10 份 `dev-lead-plugin.json`。
+- **同步 `v0.6.0` 版本与文档官网**：新增 ADR-0004，同步三处版本号至 `0.6.0`（`plugin.json`、`package.json`、`server.mjs`），更新架构文档、6 章产品说明书、面板文档与双页官网。
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
