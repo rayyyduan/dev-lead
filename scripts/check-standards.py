@@ -8,7 +8,8 @@ Checks:
   - Release tag SemVer & 3-way version consistency (--tag vX.Y.Z)
   - SSOT sync between skills/dev-lead/SKILL.md and hooks/dev-lead-hook.py (--ssot)
   - Staged file hygiene for pre-commit (--staged / --staged-files)
-  - All repository checks together (--all: --versions + --ssot + current branch)
+  - Source file line-count ratchet (--file-size; <= 500 lines new, shrink-only legacy baselines)
+  - All repository checks together (--all: --versions + --ssot + --file-size + current branch)
 """
 
 from __future__ import annotations
@@ -158,6 +159,49 @@ FORBIDDEN_STAGED_SUFFIXES: tuple[str, ...] = (
     ".jks",
     ".keystore",
 )
+
+DEFAULT_MAX_SOURCE_LINES = 500
+
+FILE_SIZE_SCAN_GLOBS: tuple[str, ...] = (
+    "core/**/*.py",
+    "hooks/**/*.py",
+    "scripts/**/*.py",
+    "plugins/dev-lead-panel/sidecars/panel/**/*.mjs",
+    "plugins/dev-lead-panel/sidecars/panel/**/*.js",
+    "plugins/dev-lead-panel/sidecars/panel/**/*.css",
+)
+
+FILE_SIZE_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "tests/",
+    "site/dist/",
+    ".git/",
+    "node_modules/",
+)
+
+FILE_SIZE_EXCLUDED_PARTS: frozenset[str] = frozenset(
+    {
+        "__pycache__",
+        ".git",
+        "node_modules",
+    }
+)
+
+# Ratchet baselines for historical files that already exceeded 500 lines.
+# Values must only decrease during refactoring; never raise a baseline.
+LEGACY_LINE_LIMITS: dict[str, int] = {
+    "hooks/dev-lead-hook.py": 1807,
+    "hooks/harness_adapters.py": 792,
+    "hooks/registry.py": 1284,
+    "plugins/dev-lead-panel/sidecars/panel/app.js": 1157,
+    "plugins/dev-lead-panel/sidecars/panel/client/renderer.js": 1466,
+    "plugins/dev-lead-panel/sidecars/panel/lib/domain/parser.mjs": 1000,
+    "plugins/dev-lead-panel/sidecars/panel/lib/domain/watchdog.mjs": 504,
+    "plugins/dev-lead-panel/sidecars/panel/lib/http/router.mjs": 716,
+    "plugins/dev-lead-panel/sidecars/panel/lib/infra/updater.mjs": 1400,
+    "plugins/dev-lead-panel/sidecars/panel/styles.css": 2835,
+    "scripts/build-site.py": 1428,
+    "scripts/check-standards.py": 1035,
+}
 
 
 @dataclass
@@ -757,11 +801,86 @@ def check_ssot(repo_root: Path) -> CheckResult:
     return result
 
 
+def _count_file_lines(path: Path) -> int:
+    text = path.read_text(encoding="utf-8")
+    if not text:
+        return 0
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.count("\n") + (0 if normalized.endswith("\n") else 1)
+
+
+def _iter_file_size_targets(repo_root: Path) -> list[tuple[str, Path]]:
+    seen: set[str] = set()
+    targets: list[tuple[str, Path]] = []
+    for pattern in FILE_SIZE_SCAN_GLOBS:
+        for path in sorted(repo_root.glob(pattern)):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                rel_path = path.relative_to(repo_root)
+            except ValueError:
+                continue
+            rel_posix = rel_path.as_posix()
+            if any(rel_posix.startswith(prefix) for prefix in FILE_SIZE_EXCLUDED_PREFIXES):
+                continue
+            if any(part in FILE_SIZE_EXCLUDED_PARTS for part in rel_path.parts):
+                continue
+            if rel_posix not in seen:
+                seen.add(rel_posix)
+                targets.append((rel_posix, path))
+    targets.sort(key=lambda item: item[0])
+    return targets
+
+
+def check_file_sizes(
+    repo_root: Path,
+    *,
+    max_lines: int = DEFAULT_MAX_SOURCE_LINES,
+    legacy_limits: dict[str, int] | None = None,
+) -> CheckResult:
+    """Enforce <= 500 lines for new source files and shrink-only ceilings for legacy files."""
+    result = CheckResult(name="file-size")
+    effective_legacy = LEGACY_LINE_LIMITS if legacy_limits is None else legacy_limits
+    targets = _iter_file_size_targets(repo_root)
+
+    legacy_checked = 0
+    for rel_path, abs_path in targets:
+        try:
+            line_count = _count_file_lines(abs_path)
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append(f"{rel_path}: failed to read file for line-count check: {exc}")
+            continue
+
+        if rel_path in effective_legacy:
+            legacy_checked += 1
+            ceiling = effective_legacy[rel_path]
+            if line_count > ceiling:
+                delta = line_count - ceiling
+                result.errors.append(
+                    f"{rel_path}: {line_count} lines exceeds legacy baseline {ceiling} "
+                    f"(+{delta}); legacy files are shrink-only (never grow) — "
+                    "refactor by splitting into smaller layered/pluggable modules instead of adding lines"
+                )
+        elif line_count > max_lines:
+            delta = line_count - max_lines
+            result.errors.append(
+                f"{rel_path}: {line_count} lines exceeds hard limit of {max_lines} lines "
+                f"(+{delta}); split into layered/pluggable modules (<= {max_lines} lines each)"
+            )
+
+    if result.ok:
+        result.detail = (
+            f"{len(targets)} source file(s) checked "
+            f"(limit <= {max_lines} lines; {legacy_checked} legacy baseline(s) intact)"
+        )
+    return result
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Validate dev-lead commit messages, branch names, release tags, "
-            "staged files, versions, and SSOT sync."
+            "staged files, versions, SSOT sync, and source file line limits."
         )
     )
     parser.add_argument(
@@ -822,9 +941,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify SKILL.md SSOT recovery rules match hooks/dev-lead-hook.py fallback",
     )
     parser.add_argument(
+        "--file-size",
+        action="store_true",
+        help="Verify source file line counts (<= 500 lines new, shrink-only legacy baselines)",
+    )
+    parser.add_argument(
         "--all",
         action="store_true",
-        help="Run --versions, --ssot, and current git branch name validation",
+        help="Run --versions, --ssot, --file-size, and current git branch name validation",
     )
     return parser
 
@@ -844,6 +968,7 @@ def main(argv: list[str] | None = None) -> int:
             args.staged_files is not None,
             args.versions,
             args.ssot,
+            args.file_size,
             args.all,
         ]
     )
@@ -882,6 +1007,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.ssot or args.all:
         results.append(check_ssot(repo_root))
+
+    if args.file_size or args.all:
+        results.append(check_file_sizes(repo_root))
 
     if args.staged_files is not None:
         results.append(check_staged_files(repo_root, explicit_files=args.staged_files))

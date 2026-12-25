@@ -25,12 +25,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check repo standards (versions, SSOT, branch & PR commits)
+      - name: Check repo standards (versions, SSOT, file size, branch & PR commits)
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 scripts/check-standards.py --versions --ssot
+          python3 scripts/check-standards.py --versions --ssot --file-size
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
             python3 scripts/check-standards.py \
               --branch "${GITHUB_HEAD_REF}" \
@@ -43,6 +43,9 @@ jobs:
           python3 -m json.tool plugins/dev-lead-panel/plugin.json >/dev/null
           python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
           python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
+
+      - name: Build docs site (smoke check)
+        run: python3 scripts/build-site.py --out /tmp/dev-lead-site-smoke.html
 
       - name: Run Python test suite (Hook + Sidecar compat + Sandbox Installer + Standards)
         run: python3 -m unittest discover -s tests -v

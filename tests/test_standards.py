@@ -575,6 +575,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         self.assertIn("[PASS] versions", proc_all.stdout)
         self.assertIn("[PASS] tag (v0.4.0)", proc_all.stdout)
         self.assertIn("[PASS] ssot", proc_all.stdout)
+        self.assertIn("[PASS] file-size", proc_all.stdout)
 
         proc_staged_explicit = subprocess.run(
             [
@@ -797,6 +798,124 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         )
         self.assertEqual(res_bad_branch.returncode, 1)
         self.assertIn("invalid branch name", res_bad_branch.stderr)
+
+
+class TestFileSizeRatchet(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_checker_module()
+
+    @staticmethod
+    def _write_lines(path: Path, count: int) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n" * count, encoding="utf-8")
+
+    def test_new_files_within_500_lines_pass_and_excluded_dirs_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_lines(root / "hooks" / "ok_hook.py", 500)
+            self._write_lines(root / "scripts" / "ok_script.py", 120)
+            self._write_lines(
+                root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "lib" / "ok.mjs",
+                500,
+            )
+            self._write_lines(
+                root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "public" / "ok.js",
+                300,
+            )
+            self._write_lines(
+                root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "public" / "ok.css",
+                250,
+            )
+            # Excluded directories should not fail even when huge
+            self._write_lines(root / "tests" / "huge_test.py", 1500)
+            self._write_lines(root / "site" / "dist" / "bundle.js", 2500)
+
+            res = self.mod.check_file_sizes(root, legacy_limits={})
+            self.assertTrue(res.ok, res.errors)
+            self.assertIn("5 source file(s) checked", res.detail)
+
+    def test_new_file_over_500_lines_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_lines(root / "hooks" / "bloated.py", 501)
+            self._write_lines(
+                root / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "public" / "big.js",
+                502,
+            )
+
+            res = self.mod.check_file_sizes(root, legacy_limits={})
+            self.assertFalse(res.ok)
+            self.assertEqual(len(res.errors), 2)
+            joined = "\n".join(res.errors)
+            self.assertIn("hooks/bloated.py: 501 lines exceeds hard limit of 500", joined)
+            self.assertIn("public/big.js: 502 lines exceeds hard limit of 500", joined)
+            self.assertIn("split into layered/pluggable modules", joined)
+
+    def test_legacy_baseline_equal_or_smaller_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_lines(root / "hooks" / "legacy_equal.py", 800)
+            self._write_lines(root / "scripts" / "legacy_shrunk.py", 650)
+
+            res = self.mod.check_file_sizes(
+                root,
+                legacy_limits={
+                    "hooks/legacy_equal.py": 800,
+                    "scripts/legacy_shrunk.py": 700,
+                },
+            )
+            self.assertTrue(res.ok, res.errors)
+            self.assertIn("2 legacy baseline(s) intact", res.detail)
+
+    def test_legacy_baseline_growing_by_one_line_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_lines(root / "hooks" / "legacy_grown.py", 801)
+
+            res = self.mod.check_file_sizes(
+                root,
+                legacy_limits={"hooks/legacy_grown.py": 800},
+            )
+            self.assertFalse(res.ok)
+            self.assertEqual(len(res.errors), 1)
+            err = res.errors[0]
+            self.assertIn("hooks/legacy_grown.py: 801 lines exceeds legacy baseline 800 (+1)", err)
+            self.assertIn("shrink-only", err)
+            self.assertIn("splitting", err)
+
+    def test_cli_file_size_flag_on_temp_and_live_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_lines(root / "scripts" / "small.py", 50)
+            ok_proc = subprocess.run(
+                [sys.executable, str(CHECKER_PATH), "--repo-root", str(root), "--file-size"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertIn("[PASS] file-size", ok_proc.stdout)
+
+            self._write_lines(root / "scripts" / "too_big.py", 501)
+            fail_proc = subprocess.run(
+                [sys.executable, str(CHECKER_PATH), "--repo-root", str(root), "--file-size"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(fail_proc.returncode, 1)
+            self.assertIn("scripts/too_big.py", fail_proc.stderr)
+
+        live_proc = subprocess.run(
+            [sys.executable, str(CHECKER_PATH), "--file-size"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(live_proc.returncode, 0, live_proc.stderr)
+        self.assertIn("[PASS] file-size", live_proc.stdout)
 
 
 if __name__ == "__main__":

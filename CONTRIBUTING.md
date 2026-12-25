@@ -94,6 +94,22 @@ git commit -m "docs(standards): adopt dev/main dual-track workflow"
 5. **验证级别诚实标注**：
    - `TEST_VERIFIED`：已完成静态检查、单元测试或集成测试；
    - `RUNTIME_VERIFIED`：已在真实运行态（浏览器/面板实拍、真实 Hook 流程或端到端环境）完成验证；涉及 UI 或交互改动严禁仅凭单测冒充运行态验证。
+6. **穿透表面看本质，拒绝治标不治本与打补丁**：
+   - 任何架构设计、特性落地与 Bug 修复必须先审视本质病因，把规则沉淀为单一事实源（SSOT）与运行时强制不变量；
+   - 严禁靠「外挂补丁脚本 + 事后正则扫描 + Prompt 祈祷」掩盖结构性缺陷；发现既有设计流于表面时主动做减法推翻重构。
+7. **注重分层结构设计与插件化扩展**：
+   - 坚持清晰的职责分层与单向依赖（领域内核 / 基础设施适配 / 交互与传输呈现解耦），反对巨石脚本与跨层耦合；
+   - 所有可变能力（多 Harness 适配、外部工单源、投递通道、扩展命令与面板模块等）统一抽象为明确契约与可插拔插件，新增能力通过插件注册接入，不在核心主干堆砌 `if/else` 特判。
+8. **重大架构决策写极简 ADR（[docs/adr/](./docs/adr/README.md)）**：
+   - 涉及架构边界、存储选型、核心协议或发布模型的长期取舍，须新增 30–50 行极简 ADR（状态 / 背景 / 决策 / 放弃备选 / 后果与回滚代价）；日常修复与微调不写流水账。
+9. **单文件行数量化红线（`--file-size` 机检）**：
+   - 新增源码文件硬上限 **≤ 500 行**（超限按分层/插件化拆分）；历史超限大文件锁定 `LEGACY_LINE_LIMITS` 棘轮基线，**只减不增**（涨 1 行即由 `scripts/check-standards.py --file-size` / `--all` 与 CI 拦截）。
+10. **回归测试与持久化无损迁移**：
+    - Bug 修复必须附带可复现的最小回归测试；本地持久化格式或 Schema 变更必须显式携带版本号并提供幂等无损迁移路径。
+11. **文档与变更日志同提交同步（Doc-Sync）**：
+    - 用户可见功能、命令或配置变更须同提交同步 `docs/manual/` 与 `CHANGELOG.md` 的 `[Unreleased]`；CI 运行 `scripts/build-site.py` 烟雾构建防止官网损坏。
+12. **外部副作用三原则**：
+    - 写盘、安装、更新与跨端派单等副作用坚持 **幂等**、**原子可回滚**、**故障分级（鉴权/写锁/越界防线 Fail-Closed，非关键辅助 Hook Fail-Open）**。
 
 ## 5. 发版 Checklist 与 `CHANGELOG.md` 纪律
 
@@ -105,6 +121,7 @@ git commit -m "docs(standards): adopt dev/main dual-track workflow"
   2. 在 `dev` 运行全量发布前验证：
      ```bash
      python3 scripts/check-standards.py --all --tag vX.Y.Z
+     python3 scripts/build-site.py --out /tmp/dev-lead-site-smoke.html
      bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
      python3 -m unittest discover -s tests -v
      node --test tests/*.mjs
@@ -121,19 +138,22 @@ git commit -m "docs(standards): adopt dev/main dual-track workflow"
 ## 6. 提交前标准验证命令
 
 ```bash
-# 1. 仓库规范与一致性（分支名 + 三处版本 + SSOT）
+# 1. 仓库规范与一致性（分支名 + 三处版本 + SSOT + 单文件行数）
 python3 scripts/check-standards.py --all
 
 # 2. 暂存区卫生检查（敏感/运行态文件、>1 MiB、Shell CRLF、bash -n）
 python3 scripts/check-standards.py --staged
 
-# 3. Shell 语法与 JSON 清单校验（覆盖全部 7 份脚本）
+# 3. 官网构建烟雾校验（Doc-Sync 门禁）
+python3 scripts/build-site.py --out /tmp/dev-lead-site-smoke.html
+
+# 4. Shell 语法与 JSON 清单校验（覆盖全部 7 份脚本）
 bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
 python3 -m json.tool plugins/dev-lead-panel/plugin.json >/dev/null
 python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
 python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
 
-# 4. Python 全量测试与 Node 全量测试
+# 5. Python 全量测试与 Node 全量测试
 python3 -m unittest discover -s tests -v
 node --test tests/*.mjs
 ```
