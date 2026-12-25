@@ -260,8 +260,13 @@ def format_inbox_message(lead: str, items: list[dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
+def _cli_prefix(home: Path) -> str:
+    py_cmd = "python" if os.name == "nt" else "python3"
+    return f"{py_cmd} {CLI_PATH.as_posix()} --home {home.as_posix()}"
+
+
 def build_rename_confirm_cmd(home: Path, lead: str, ev: NormalizedEvent) -> str:
-    return f"python3 {CLI_PATH} --home {home} instance mark-renamed --name {lead} --session-id {ev.session_id} --harness {ev.harness}"
+    return f"{_cli_prefix(home)} instance mark-renamed --name {lead} --session-id {ev.session_id} --harness {ev.harness}"
 
 
 def build_recovery_message(
@@ -288,9 +293,10 @@ def build_recovery_message(
         title = format_session_title(lead, inst.get("header", ""), style=style)
         lines.append(plugin.format_rename_hint(title, session_id=ev.session_id, confirm_cmd=build_rename_confirm_cmd(home, lead, ev)))
     lines.extend(format_watchdog_alerts(health))
+    cli_pref = _cli_prefix(home)
     lines.extend([
         "核心规则：", *build_style_rule_lines(style, header), *recovery_rules,
-        f"只读投影：`{state_path}`（严禁手改，写操作走 `python3 {CLI_PATH} --home {home} ...`） | 全局偏好：`{prefs_path}` | 报告目录：`{home / lead / 'reports'}`",
+        f"只读投影：`{state_path}`（严禁手改，写操作走 `{cli_pref} ...`） | 全局偏好：`{prefs_path}` | 报告目录：`{home / lead / 'reports'}`",
     ])
     if recent := [s["file"] for s in core.read_recent_summaries(home, lead, limit=8)]:
         lines.append(f"近期已有子代理简报（接管/恢复时按需核收）：{', '.join(recent)}")
@@ -302,7 +308,7 @@ def build_recovery_message(
             + mdir
             + "\n总管调度纪律：\n"
             + "1. 严禁通读各领域大管家的 `state.md` 全文，仅基于本 L1 名录路由与监控健康度。\n"
-            + f"2. 拆单派发统一走 `python3 {CLI_PATH} --home {home} dispatch --from {lead} --to <lead> --title \"...\" --body \"...\"`。"
+            + f"2. 拆单派发统一走 `{cli_pref} dispatch --from {lead} --to <lead> --title \"...\" --body \"...\"`。"
         )
     else:
         sdir = core.format_compact_directory(leads_dir, exclude_lead=lead)

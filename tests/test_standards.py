@@ -482,6 +482,7 @@ class TestStagedHygiene(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _git(repo, "init", "-b", "dev")
+            _git(repo, "config", "core.autocrlf", "false")
             (repo / "scripts").mkdir()
             (repo / "scripts" / "clean.sh").write_bytes(b"#!/usr/bin/env bash\necho clean\n")
             _git(repo, "add", "scripts/clean.sh")
