@@ -166,10 +166,10 @@ def _extract_target_paths(tool_input: Any, is_shell: bool, home_path: Path) -> l
     return paths
 
 
-def _resolve_bound_lead(conn: sqlite3.Connection | None, session_id: str, harness: str) -> str | None:
+def _resolve_bound_lead(conn: sqlite3.Connection | None, session_id: str, harness: str, home_path: Path) -> str | None:
     if conn is None or not session_id:
         return None
-    binding = get_session_binding(conn, session_id, harness=harness) or get_session_binding(conn, session_id)
+    binding = get_session_binding(conn, session_id, harness=harness, home=home_path) or get_session_binding(conn, session_id)
     if binding:
         return str(binding["lead_name"])
     row = conn.execute("SELECT name FROM instances WHERE owner_session = ? LIMIT 1", (session_id,)).fetchone()
@@ -200,13 +200,13 @@ def evaluate_pre_tool_use(
     """Evaluate all 4 PreToolUse hard gates and return `{decision: ALLOW|DENY, rule, reason, ...}`."""
     home_path = resolve_home(home)
     sid = str(session_id or "").strip()
-    norm_harness = normalize_harness(harness, DEFAULT_HARNESS)
+    norm_harness = normalize_harness(harness, DEFAULT_HARNESS, home=home_path)
     is_write, is_dispatch, is_shell = _classify_tool(tool_name, tool_input)
     shell_cmd = _extract_shell_command(tool_input) if is_shell else ""
 
     conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
     try:
-        bound_lead = _resolve_bound_lead(conn, sid, norm_harness)
+        bound_lead = _resolve_bound_lead(conn, sid, norm_harness, home_path)
         bound_inst = get_instance(conn, bound_lead) if (conn is not None and bound_lead) else None
         bound_role = str(bound_inst["role"]).lower() if bound_inst else "lead"
 
@@ -309,6 +309,52 @@ def evaluate_pre_tool_use(
                                     owner_lead=owner_lead,
                                     task_id=other_task["id"],
                                 )
+
+        # Plugin gate rules execute ONLY after all 4 core hard gates have passed (plugins can never override core DENY).
+        if conn is not None:
+            from .plugins.runner import evaluate_plugin_gates
+
+            raw_paths: list[str] = [str(p) for p, _ in targets]
+            if isinstance(tool_input, dict):
+                for k, v in tool_input.items():
+                    if k.lower() in _PATH_KEYS:
+                        if isinstance(v, str) and v.strip():
+                            raw_paths.append(v.strip())
+                        elif isinstance(v, list):
+                            raw_paths.extend(str(item).strip() for item in v if isinstance(item, str) and item.strip())
+
+            tool_classes: list[str] = []
+            if is_shell:
+                tool_classes.append("shell")
+            if is_dispatch:
+                tool_classes.append("dispatch")
+            if is_write:
+                tool_classes.append("write")
+            if not tool_classes:
+                tool_classes.append("read")
+
+            plugin_event = {
+                "tool_name": tool_name,
+                "tool_classes": tool_classes,
+                "command": shell_cmd,
+                "target_paths": list(dict.fromkeys(raw_paths)),
+                "tool_input": tool_input,
+                "lead_name": bound_lead,
+                "lead_role": bound_role,
+                "harness": norm_harness,
+                "session_id": sid,
+            }
+            plugin_res = evaluate_plugin_gates(conn, home_path, plugin_event)
+            if plugin_res.get("decision") == "DENY":
+                return plugin_res
+            if plugin_res.get("warnings"):
+                return {
+                    "decision": "ALLOW",
+                    "rule": None,
+                    "reason": "",
+                    "lead_name": bound_lead,
+                    "warnings": plugin_res["warnings"],
+                }
 
         return {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": bound_lead}
     finally:

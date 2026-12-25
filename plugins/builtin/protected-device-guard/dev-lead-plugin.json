@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.protected-device-guard",
+  "name": "受保护测试机与真机硬拦截",
+  "version": "1.0.0",
+  "description": "在 PreToolUse 阶段读取 preferences.md 与插件配置中的受保护真机/SSH 主机，阻断未经同意的 adb/hdc/idevice/fastboot/ssh/scp 操作。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["gate.v1"],
+    "optionalCapabilities": []
+  },
+  "runtime": {
+    "mode": "inproc_python",
+    "entry": "entry.py:check_gate",
+    "timeoutMs": 50,
+    "failurePolicy": "fail_closed"
+  },
+  "permissions": {
+    "kernel": ["prefs.read", "kv.read"]
+  },
+  "activation": {
+    "preToolFilter": {
+      "toolClasses": ["shell"],
+      "commandRegex": "\\b(?:adb|hdc|idevice[a-z0-9_]*|fastboot|ssh|scp)\\b"
+    }
+  },
+  "contributes": {
+    "gateRules": [
+      {
+        "id": "protected-device-guard",
+        "label": "受保护测试机与真机硬拦截"
+      }
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "protected_targets": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": []
+      },
+      "block_all_devices": {
+        "type": "boolean",
+        "default": false
+      },
+      "allow_readonly_list": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

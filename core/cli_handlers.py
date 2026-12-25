@@ -300,4 +300,7 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
             raw_stdin = "" if sys.stdin.isatty() else sys.stdin.read()
             tool_input = _jparse(raw_stdin, {}) if raw_stdin.strip() else {}
         return evaluate_pre_tool_use(home, args.session_id, args.harness, args.tool_name, tool_input)
+    if cmd == "plugin":
+        from .cli_plugin_handlers import handle_plugin_command
+        return handle_plugin_command(home, args)
     raise ValueError(f"Unknown subcommand: {cmd}")

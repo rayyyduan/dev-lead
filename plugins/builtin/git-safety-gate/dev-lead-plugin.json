@@ -1,0 +1,65 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.git-safety-gate",
+  "name": "Git 与敏感文件安全闸门",
+  "version": "1.0.0",
+  "description": "纯声明式零代码热路径闸门，拦截 git push --force/-f、git reset --hard 与误写 .env 密钥文件。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["gate.v1"],
+    "optionalCapabilities": []
+  },
+  "runtime": {
+    "mode": "declarative",
+    "timeoutMs": 10,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {
+    "kernel": []
+  },
+  "activation": {
+    "preToolFilter": {
+      "toolClasses": ["shell", "write"]
+    }
+  },
+  "contributes": {
+    "gateRules": [
+      {
+        "id": "block-git-force-push",
+        "toolClasses": ["shell"],
+        "commandRegex": "\\bgit\\s+push\\b[^;&|\\n]*(?:--force(?![-\\w])|\\s-f(?=\\s|$))",
+        "action": "DENY",
+        "message": "安全闸门拦截：禁止执行 git push --force / -f，避免覆盖远端历史；确需人工操作请自行在终端执行。"
+      },
+      {
+        "id": "block-git-reset-hard",
+        "toolClasses": ["shell"],
+        "commandRegex": "\\bgit\\s+reset\\b[^;&|\\n]*--hard\\b",
+        "action": "DENY",
+        "message": "安全闸门拦截：禁止执行 git reset --hard，避免丢失未提交改动；请改用安全回退或先人工确认。"
+      },
+      {
+        "id": "block-write-dotenv",
+        "toolClasses": ["write"],
+        "pathGlobs": [".env", "**/.env", ".env.*", "**/.env.*"],
+        "excludePathGlobs": [
+          ".env.example", "**/.env.example",
+          ".env.sample", "**/.env.sample",
+          ".env.template", "**/.env.template"
+        ],
+        "action": "DENY",
+        "message": "安全闸门拦截：禁止直接修改敏感环境文件 {path}；模板请改写 .env.example，密钥由人工维护。"
+      },
+      {
+        "id": "block-shell-write-dotenv",
+        "toolClasses": ["shell"],
+        "commandRegex": "(?:>>?\\s*|\\btee\\s+(?:-[A-Za-z]+\\s+)*|\\b(?:cp|mv)\\s+(?:--?[A-Za-z0-9-]+\\s+)*\\S+\\s+)(?:[^\\s\"']*[/\\\\])?\\.env(?:\\.(?!example\\b|sample\\b|template\\b)[A-Za-z0-9._-]+)?(?:\\s|$|['\"])",
+        "action": "DENY",
+        "message": "安全闸门拦截：禁止通过 Shell 命令改写 .env 敏感文件；如需更新模板请编辑 .env.example。"
+      }
+    ]
+  }
+}

@@ -17,6 +17,7 @@ if __package__ in (None, ""):
     __package__ = "core"
 
 from .cli_handlers import dispatch_cli_command
+from .cli_plugin_handlers import register_plugin_subparser
 from .utils import DEFAULT_HARNESS, resolve_home
 
 
@@ -162,6 +163,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", default=DEFAULT_HARNESS)
     p.add_argument("--tool-name", required=True)
     p.add_argument("--tool-input-json", default=None)
+
+    register_plugin_subparser(sub, home_parent)
     return parser
 
 
@@ -170,7 +173,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     home = resolve_home(getattr(args, "home", None))
     try:
-        result = dispatch_cli_command(home, args)
+        if args.subcmd == "x":
+            from .cli_plugin_handlers import handle_plugin_extension_command
+            result = handle_plugin_extension_command(home, args)
+        else:
+            result = dispatch_cli_command(home, args)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except Exception as exc:
