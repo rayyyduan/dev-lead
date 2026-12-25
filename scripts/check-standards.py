@@ -310,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
             args.all,
         ]
     )
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if not has_action:
         parser.print_help(sys.stderr)
         return 2

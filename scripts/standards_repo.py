@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import difflib
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -258,6 +260,24 @@ def _read_staged_blob(repo_root: Path, rel_path: str) -> tuple[bytes | None, str
     return proc.stdout, None
 
 
+def _find_bash_executable() -> str | None:
+    if os.name != "nt":
+        return shutil.which("bash") or "bash"
+    candidates: list[Path] = []
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_root = Path(git_exe).resolve().parent.parent
+        candidates.extend([git_root / "bin" / "bash.exe", git_root / "usr" / "bin" / "bash.exe"])
+    candidates.extend([Path(r"C:\Program Files\Git\bin\bash.exe"), Path(r"C:\Program Files\Git\usr\bin\bash.exe")])
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    return None
+
+
 def check_staged_files(
     repo_root: Path,
     *,
@@ -304,6 +324,7 @@ def check_staged_files(
             targets.append((rel_path, data, True))
 
     checked_shell_scripts = 0
+    bash_bin = _find_bash_executable()
     for rel_path, data, check_content in targets:
         forbidden_reason = _is_forbidden_staged_path(rel_path)
         if forbidden_reason:
@@ -327,17 +348,13 @@ def check_staged_files(
                 result.errors.append(
                     f"{rel_path}: contains CRLF (\\r\\n) line endings; convert to LF before committing"
                 )
-            syntax_proc = subprocess.run(
-                ["bash", "-n"],
-                input=data,
-                capture_output=True,
-                check=False,
-            )
-            if syntax_proc.returncode != 0:
-                stderr = syntax_proc.stderr.decode("utf-8", errors="replace").strip()
-                result.errors.append(
-                    f"{rel_path}: bash -n syntax check failed: {stderr}"
-                )
+            if bash_bin:
+                syntax_proc = subprocess.run([bash_bin, "-n"], input=data, capture_output=True, check=False)
+                if syntax_proc.returncode != 0:
+                    stderr = syntax_proc.stderr.decode("utf-8", errors="replace").strip()
+                    result.errors.append(f"{rel_path}: bash -n syntax check failed: {stderr}")
+            else:
+                result.warnings.append(f"{rel_path}: bash not found; skipped bash -n syntax check")
 
     if result.ok:
         result.detail = (

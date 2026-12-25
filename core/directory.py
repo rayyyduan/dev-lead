@@ -42,7 +42,7 @@ def _cwd_matches_repo(cwd_norm: str, repo_raw: str) -> tuple[bool, int]:
     if not cwd_norm:
         return False, 0
     repo_norm = _norm_path(repo_raw)
-    if not repo_norm or repo_norm in ("/", ".", "\\"):
+    if not repo_norm or repo_norm in ("/", ".", "\\") or (len(repo_norm) == 3 and repo_norm[1:] in (":\\", ":/")):
         return False, 0
     if cwd_norm == repo_norm:
         return True, len(repo_norm)

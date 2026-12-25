@@ -11,15 +11,21 @@ export function execAgentApi(args, { projectId } = {}) {
     const exe = (process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim();
     const file = exe || 'agentapi';
     const execArgs = exe ? ['agentapi', ...args] : args;
-    const env = { ...process.env };
+    const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
     if (projectId) {
       env.ANTIGRAVITY_PROJECT_ID = projectId;
     }
+    let targetFile = file;
+    let targetArgs = execArgs;
+    if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(file)) {
+      targetFile = env.ComSpec || env.COMSPEC || 'cmd.exe';
+      targetArgs = ['/d', '/c', file, ...execArgs];
+    }
 
     execFile(
-      file,
-      execArgs,
-      { encoding: 'utf-8', env, timeout: AGENTAPI_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
+      targetFile,
+      targetArgs,
+      { encoding: 'utf-8', env, timeout: AGENTAPI_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
         const trimmedOut = (stdout || '').trim();
         const trimmedErr = (stderr || '').trim();

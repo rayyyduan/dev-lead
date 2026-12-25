@@ -107,6 +107,8 @@ def _resolve_candidate_path(raw: str, base_cwd: str = "") -> Path | None:
         return None
     if s.startswith("file://"):
         s = s[7:]
+        if re.match(r"^/[A-Za-z]:[/\\]", s):
+            s = s[1:]
     expanded = os.path.expanduser(s)
     if not os.path.isabs(expanded):
         if base_cwd:
@@ -153,15 +155,25 @@ def _extract_target_paths(tool_input: Any, is_shell: bool, home_path: Path) -> l
         cmd = _extract_shell_command(tool_input)
         shell_writes = bool(_SHELL_WRITE_RE.search(cmd))
         home_str = str(home_path)
+        home_posix_low = home_path.as_posix().lower()
         for m in _TOKEN_PATH_RE.finditer(cmd):
             tok = (m.group(1) or m.group(2) or "").strip()
             if not tok:
                 continue
             # Strip shell redirection prefix like `>/path/to/file` or `file=/path`
-            if "=" in tok and not tok.startswith(("/", "~")):
+            if "=" in tok and not tok.startswith(("/", "~")) and not os.path.isabs(tok):
                 tok = tok.split("=", 1)[1].strip()
             tok = tok.lstrip(">").strip()
-            if tok.startswith(("/", "~/", "./", "../")) or home_str in tok or DB_FILENAME in tok or "state.md" in tok:
+            tok_posix_low = tok.replace("\\", "/").lower()
+            if (
+                os.path.isabs(tok)
+                or tok.startswith(("/", "~/", "~\\", "./", ".\\", "../", "..\\"))
+                or bool(re.match(r"^[A-Za-z]:[/\\]", tok))
+                or home_str in tok
+                or home_posix_low in tok_posix_low
+                or DB_FILENAME in tok
+                or "state.md" in tok
+            ):
                 _add(tok, shell_writes)
     return paths
 
@@ -231,7 +243,13 @@ def evaluate_pre_tool_use(
             try:
                 rel = target.relative_to(home_path)
             except ValueError:
-                continue
+                if os.name == "nt":
+                    try:
+                        rel = Path(os.path.normcase(str(target))).relative_to(Path(os.path.normcase(str(home_path))))
+                    except ValueError:
+                        continue
+                else:
+                    continue
             parts = rel.parts
             if not parts:
                 continue

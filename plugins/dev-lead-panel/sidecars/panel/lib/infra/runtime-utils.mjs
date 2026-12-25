@@ -27,7 +27,7 @@ export function getDevLeadHome(overrideHome) {
   const raw = (overrideHome || process.env.DEV_LEAD_HOME || '').trim();
   if (!raw) return join(homedir(), '.local', 'share', 'dev-lead');
   if (raw === '~') return homedir();
-  if (raw.startsWith('~/')) return join(homedir(), raw.slice(2));
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(homedir(), raw.slice(2));
   return resolvePath(raw);
 }
 

@@ -5,7 +5,6 @@ Zero external dependencies — Python 3.12 standard library only.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import sqlite3
 import subprocess
@@ -78,11 +77,36 @@ def _acquire_pump_lock(home_path: Path) -> int | None:
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     chmod_private(lock_path, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return fd
-    except BlockingIOError:
+    except (BlockingIOError, PermissionError, OSError):
         os.close(fd)
         return None
+
+
+def _release_pump_lock(lock_fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(lock_fd, 0, os.SEEK_SET)
+            msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        os.close(lock_fd)
 
 
 def pump_events(
@@ -169,10 +193,26 @@ def pump_events(
             conn.close()
         return {"ok": True, "deliveredCount": delivered_total, "results": results}
     finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+        _release_pump_lock(lock_fd)
+
+
+def _detached_popen_kwargs(env: dict[str, str], *, os_name: str | None = None) -> dict[str, Any]:
+    target_os = os.name if os_name is None else os_name
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "env": env,
+        "close_fds": True,
+    }
+    if target_os == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+    return popen_kwargs
 
 
 def trigger_async_pump(home: str | Path, *, conn: sqlite3.Connection | None = None) -> bool:
@@ -203,11 +243,10 @@ def trigger_async_pump(home: str | Path, *, conn: sqlite3.Connection | None = No
 
     try:
         cli_path = Path(__file__).resolve().parent.parent / "cli.py"
-        env = {**os.environ, "DEV_LEAD_IN_PUMP": "1"}
+        env = {**os.environ, "DEV_LEAD_IN_PUMP": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         subprocess.Popen(
             [sys.executable, str(cli_path), "--home", str(home_path), "plugin", "pump-events"],
-            start_new_session=True, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True,
+            **_detached_popen_kwargs(env),
         )
         return True
     except Exception:

@@ -9,6 +9,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getAppDataDirs, isValidConvId, isValidInstanceName } from '../infra/runtime-utils.mjs';
 
 export const AUTH_COOKIE_NAME = 'dev_lead_sidecar_token';
@@ -138,9 +139,12 @@ export function sendJson(res, status, obj, extraHeaders = {}) {
   res.end(payload);
 }
 
+const normPathKey = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+
 function isWithinDirectory(targetReal, dirReal) {
-  const prefix = dirReal.endsWith(sep) ? dirReal : dirReal + sep;
-  return targetReal.startsWith(prefix);
+  const dirKey = normPathKey(dirReal);
+  const prefix = dirKey.endsWith(sep) ? dirKey : dirKey + sep;
+  return normPathKey(targetReal).startsWith(prefix);
 }
 
 function hasHiddenRelativeSegment(targetPath, rootDir) {
@@ -160,10 +164,10 @@ async function loadEvidencePathSets(getEvidencePaths, leadName) {
     for (const p of Array.isArray(rawPaths) ? rawPaths : []) {
       if (typeof p !== 'string' || !p.trim()) continue;
       const absEv = resolvePath(p.trim());
-      resolvedSet.add(absEv);
+      resolvedSet.add(normPathKey(absEv));
       try {
         if (existsSync(absEv)) {
-          realSet.add(realpathSync(absEv));
+          realSet.add(normPathKey(realpathSync(absEv)));
         }
       } catch {
         // Ignore broken symlink or unreadable evidence path.
@@ -194,7 +198,7 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
   let cleanedRaw = rawPath.trim();
   if (cleanedRaw.startsWith('file://')) {
     try {
-      cleanedRaw = decodeURIComponent(new URL(cleanedRaw).pathname);
+      cleanedRaw = fileURLToPath(cleanedRaw);
     } catch {
       return { status: 400, error: 'Invalid file URI' };
     }
@@ -203,7 +207,7 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
   let candidate;
   if (cleanedRaw === '~') {
     candidate = homedir();
-  } else if (cleanedRaw.startsWith('~/')) {
+  } else if (cleanedRaw.startsWith('~/') || cleanedRaw.startsWith('~\\')) {
     candidate = join(homedir(), cleanedRaw.slice(2));
   } else if (isAbsolute(cleanedRaw)) {
     candidate = resolvePath(cleanedRaw);
@@ -228,7 +232,7 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
       return { status: 404, error: 'File not found' };
     }
     const { resolvedSet } = await loadEvidencePathSets(getEvidencePaths, leadName);
-    if (resolvedSet.has(candidate)) {
+    if (resolvedSet.has(normPathKey(candidate))) {
       return { status: 404, error: 'File not found' };
     }
     return { status: 403, error: 'Access denied: path outside whitelist' };
@@ -254,7 +258,7 @@ export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath,
   }
 
   const { realSet } = await loadEvidencePathSets(getEvidencePaths, leadName);
-  if (!realSet.has(realTarget)) {
+  if (!realSet.has(normPathKey(realTarget))) {
     return { status: 403, error: 'Access denied: file not in allowed whitelist' };
   }
   if (!st.isFile()) {

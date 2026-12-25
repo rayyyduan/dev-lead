@@ -223,7 +223,11 @@ def run_subprocess_stdio(
         raise FileNotFoundError(f"子进程插件入口不存在或越界：{entry_rel}")
 
     interp = str(runtime.get("interpreter") or "").strip()
-    cmd = [sys.executable, str(entry_path)] if interp == "python3" else ([interp, str(entry_path)] if interp else [str(entry_path)])
+    cmd = (
+        [sys.executable, str(entry_path)]
+        if interp in ("python3", "python")
+        else ([interp, str(entry_path)] if interp else [str(entry_path)])
+    )
     timeout_s = max(0.05, int(runtime.get("timeoutMs") or 15000) / 1000.0)
     req = {
         "protocolVersion": "1.0", "requestId": f"req_{uuid.uuid4().hex[:10]}",

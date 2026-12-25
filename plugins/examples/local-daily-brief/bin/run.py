@@ -96,6 +96,9 @@ def _build_brief(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", errors="replace")
     raw = sys.stdin.read()
     req = json.loads(raw) if raw.strip() else {}
     payload = req.get("payload") if isinstance(req, dict) and isinstance(req.get("payload"), dict) else {}

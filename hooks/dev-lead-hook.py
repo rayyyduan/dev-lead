@@ -341,6 +341,7 @@ def parse_cli_args(argv: list[str] | None = None) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    cu.configure_utf8_stdio()
     try:
         explicit = parse_cli_args(argv)
         raw = sys.stdin.read()

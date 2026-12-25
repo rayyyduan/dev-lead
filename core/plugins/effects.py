@@ -24,6 +24,11 @@ from .manifest import ManifestError, compute_plugin_tree_sha256
 from .store import clear_plugin_ui_state, get_plugin_kv, put_plugin_kv, put_plugin_ui_state, set_plugin_cursor
 
 SAFE_BASE_ENV_KEYS: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR")
+WINDOWS_SAFE_BASE_ENV_KEYS: tuple[str, ...] = (
+    "SYSTEMROOT", "COMSPEC", "USERPROFILE", "TEMP", "TMP",
+    "PATHEXT", "WINDIR", "APPDATA", "LOCALAPPDATA",
+)
+_WINDOWS_SAFE_BASE_ENV_UPPER = frozenset(WINDOWS_SAFE_BASE_ENV_KEYS)
 _BLOCKED_ENV_EXACT = frozenset({"ANTIGRAVITY_SIDECAR_UI_TOKEN", "ANTIGRAVITY_CSRF_TOKEN"})
 _BLOCKED_ENV_PREFIXES: tuple[str, ...] = ("ANTIGRAVITY_SIDECAR_",)
 _KNOWN_EFFECT_KEYS = frozenset({"intake", "kvPut", "uiSlots", "events", "cursors"})
@@ -128,7 +133,13 @@ def build_sanitized_env(
     """Strip undeclared secrets and internal host tokens; pass safe base keys + approved `permissions.env`."""
     source_env = os.environ if base_env is None else base_env
     clean: dict[str, str] = {k: source_env[k] for k in SAFE_BASE_ENV_KEYS if k in source_env}
+    if os.name == "nt":
+        for k, v in source_env.items():
+            if k.upper() in _WINDOWS_SAFE_BASE_ENV_UPPER:
+                clean[k] = v
     clean["DEV_LEAD_HOME"] = str(home)
+    clean["PYTHONUTF8"] = "1"
+    clean["PYTHONIOENCODING"] = "utf-8"
     approved = record.get("permissions_approved")
     env_allow = approved.get("env", []) if isinstance(approved, dict) else []
     for key in env_allow:
@@ -320,6 +331,6 @@ def apply_plugin_effects(
 
 
 __all__ = [
-    "PluginReadView", "SAFE_BASE_ENV_KEYS", "WorkspaceTrustError",
+    "PluginReadView", "SAFE_BASE_ENV_KEYS", "WINDOWS_SAFE_BASE_ENV_KEYS", "WorkspaceTrustError",
     "apply_plugin_effects", "build_sanitized_env", "verify_workspace_trust",
 ]

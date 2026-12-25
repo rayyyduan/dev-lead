@@ -6,7 +6,8 @@ import hashlib
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from .utils import extract_ext_refs, normalize_role, now_ms, parse_timestamp_ms
 from .watchdog import extract_depends_on
@@ -91,7 +92,7 @@ def _classify_evidence(label: str, target: str, lead_dir: Path) -> dict[str, Any
         return {"kind": "link", "label": label.strip() or host, "url": clean_target, "rawTarget": clean_target}
     p_str = clean_target
     if p_str.startswith("file://"):
-        p_str = unquote(urlparse(p_str).path)
+        p_str = url2pathname(urlparse(p_str).path)
     p = Path(p_str).expanduser()
     abs_path = p.resolve() if p.is_absolute() else (lead_dir / p).resolve()
     ext = abs_path.suffix.lower()

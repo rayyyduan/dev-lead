@@ -306,6 +306,9 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", errors="replace")
     try:
         raw = sys.stdin.read()
         req = json.loads(raw) if raw.strip() else {}

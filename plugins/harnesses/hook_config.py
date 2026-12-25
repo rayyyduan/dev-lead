@@ -22,7 +22,7 @@ def expand_home(raw_path: str, home_dir: Path) -> Path:
     text = str(raw_path or "").strip()
     if text == "~":
         return home_dir
-    if text.startswith("~/"):
+    if text.startswith(("~/", "~\\")):
         return home_dir / text[2:]
     return Path(text)
 
@@ -54,7 +54,7 @@ def atomic_write_json(path: Path, data: dict[str, Any], *, mode: int | None = No
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        if existing_mode is not None:
+        if existing_mode is not None and hasattr(os, "fchmod"):
             os.fchmod(fd, existing_mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)

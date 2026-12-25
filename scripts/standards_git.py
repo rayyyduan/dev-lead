@@ -228,6 +228,8 @@ def validate_commit_range(rev_range: str, repo_root: Path) -> CheckResult:
         ["git", "-C", str(repo_root), "log", "--format=%H%x1f%s", rev_range],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -290,6 +292,8 @@ def detect_current_branch(repo_root: Path) -> tuple[str | None, str | None]:
         ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:

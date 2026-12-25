@@ -19,7 +19,7 @@ if __package__ in (None, ""):
 from .cli_handlers import dispatch_cli_command
 from .cli_plugin_handlers import register_plugin_subparser
 from .cli_sync_handlers import register_sync_subparser
-from .utils import DEFAULT_HARNESS, resolve_home
+from .utils import DEFAULT_HARNESS, configure_utf8_stdio, resolve_home
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -171,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     home = resolve_home(getattr(args, "home", None))

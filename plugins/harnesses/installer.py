@@ -108,7 +108,12 @@ def _resolve_selected_harnesses(
 
 
 def _remove_path(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
+    if path.is_symlink():
+        try:
+            path.unlink()
+        except OSError:
+            path.rmdir()
+    elif path.is_file():
         path.unlink()
     elif path.is_dir():
         shutil.rmtree(path)
@@ -116,29 +121,46 @@ def _remove_path(path: Path) -> None:
 
 def _chmod_exec(path: Path) -> None:
     if path.is_file():
-        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        try:
+            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except OSError:
+            pass
 
 
-def _link_client_skill(tool_dir: Path) -> None:
+def _link_dir_or_copy(link_path: Path, target: Path, *, copy_src: Path) -> bool:
+    """Create a directory symlink (falling back to copytree on Windows without symlink privileges)."""
+    try:
+        link_path.symlink_to(target, target_is_directory=True)
+        return True
+    except OSError:
+        if os.name != "nt":
+            raise
+        shutil.copytree(copy_src, link_path, symlinks=True)
+        return False
+
+
+def _link_client_skill(tool_dir: Path, skill_src: Path) -> None:
     skills_dir = tool_dir / "skills"
     link_path = skills_dir / "dev-lead"
     skills_dir.mkdir(parents=True, exist_ok=True)
     if link_path.is_symlink() or link_path.exists():
         _remove_path(link_path)
-    link_path.symlink_to("../../.agents/skills/dev-lead")
-    print(f"  [ok] Link   -> {link_path} -> ../../.agents/skills/dev-lead")
+    rel_target = Path("..", "..", ".agents", "skills", "dev-lead")
+    linked = _link_dir_or_copy(link_path, rel_target, copy_src=skill_src)
+    suffix = f" -> {rel_target}" if linked else " (copied; symlink privilege unavailable)"
+    print(f"  [ok] Link   -> {link_path}{suffix}")
 
 
 def _read_git_head(repo_dir: Path) -> str:
     try:
         top = subprocess.run(
             ["git", "-C", str(repo_dir), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
         )
         if top.returncode == 0 and Path(top.stdout.strip()).resolve() == repo_dir:
             head = subprocess.run(
                 ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=5, check=False,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
             )
             if head.returncode == 0:
                 return head.stdout.strip()
@@ -195,7 +217,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     skill_src = repo_dir / "skills" / "dev-lead"
     skill_dst.parent.mkdir(parents=True, exist_ok=True)
     _remove_path(skill_dst)
-    skill_dst.symlink_to(skill_src)
+    _link_dir_or_copy(skill_dst, skill_src, copy_src=skill_src)
     print(f"  [ok] Skill  -> {skill_dst} -> {skill_src}")
 
     if not custom_skill:
@@ -205,7 +227,7 @@ def cmd_install(args: argparse.Namespace) -> int:
             if raw_dir:
                 cdir = expand_home(raw_dir, home_dir)
                 if c["harnessId"] in selected_set:
-                    _link_client_skill(cdir)
+                    _link_client_skill(cdir, skill_src)
                 else:
                     print(f"  [skip] Link -> {cdir} (not selected/detected)")
             if c["harnessId"] in selected_set and meta.get("legacySkillSubpath"):
@@ -216,7 +238,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         for extra_raw in EXTRA_SKILL_ONLY_DIRS:
             extra_dir = expand_home(extra_raw, home_dir)
             if link_all or (is_auto and extra_dir.is_dir()):
-                _link_client_skill(extra_dir)
+                _link_client_skill(extra_dir, skill_src)
             else:
                 print(f"  [skip] Link -> {extra_dir} (directory not found; pass --all-clients to force)")
 
@@ -229,7 +251,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         if meta.get("legacyHookSubpath"):
             legacy_hook = config_dir / str(meta["legacyHookSubpath"])
             if str(legacy_hook) != hook_src and (legacy_hook.is_symlink() or legacy_hook.exists()):
-                legacy_hook.unlink()
+                _remove_path(legacy_hook)
         install_hook_for_harness(c, hook_src, resolve_config_path(c, home_dir, config_dir))
 
     plugin_src = repo_dir / "plugins" / "dev-lead-panel"
@@ -239,8 +261,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         _remove_path(plugin_dst)
         if link_plugin:
             _chmod_exec(plugin_src / "sidecars" / "panel" / "server.mjs")
-            plugin_dst.symlink_to(plugin_src)
-            print(f"  [ok] Plugin -> {plugin_dst} -> {plugin_src} (symlinked)")
+            linked = _link_dir_or_copy(plugin_dst, plugin_src, copy_src=plugin_src)
+            note = "(symlinked)" if linked else "(copied; symlink privilege unavailable)"
+            print(f"  [ok] Plugin -> {plugin_dst} -> {plugin_src} {note}")
         else:
             shutil.copytree(plugin_src, plugin_dst, symlinks=True)
             _chmod_exec(plugin_dst / "sidecars" / "panel" / "server.mjs")
@@ -286,8 +309,8 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         skill_dirs.extend(expand_home(raw, home_dir) for raw in EXTRA_SKILL_ONLY_DIRS)
         for tool_dir in skill_dirs:
             link_path = tool_dir / "skills" / "dev-lead"
-            if link_path.is_symlink():
-                link_path.unlink()
+            if link_path.is_symlink() or (os.name == "nt" and link_path.is_dir() and (link_path / "SKILL.md").is_file()):
+                _remove_path(link_path)
                 print(f"  [removed] Link   {link_path}")
         for c in ordered:
             legacy_sub = str((c.get("installMeta") or {}).get("legacySkillSubpath") or "").strip()
@@ -302,7 +325,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         if legacy_hook_sub:
             legacy_hook = config_dir / legacy_hook_sub
             if legacy_hook.is_symlink() or legacy_hook.exists():
-                legacy_hook.unlink()
+                _remove_path(legacy_hook)
                 print(f"  [removed] Hook   {legacy_hook}")
         uninstall_hook_for_harness(c, resolve_config_path(c, home_dir, config_dir))
 
@@ -318,6 +341,9 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Manifest-driven dev-lead harness installer/uninstaller")
     sub = parser.add_subparsers(dest="action", required=True)
 

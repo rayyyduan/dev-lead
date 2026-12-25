@@ -161,7 +161,7 @@ export function loadHarnessSpecsFromDisk({ devLeadHome = '', repoRoot = '', env 
  * consumes the single authoritative decision from SQLite `inbox` without duplicates.
  */
 export function spawnDetachedWakeup(bin, args, { env = process.env, cwd = '' } = {}) {
-  const spawnOpts = { env, detached: true, stdio: 'ignore' };
+  const spawnOpts = { env, detached: true, stdio: 'ignore', windowsHide: true };
   if (cwd && typeof cwd === 'string') {
     try {
       if (existsSync(cwd) && statSync(cwd).isDirectory()) spawnOpts.cwd = cwd;
@@ -169,8 +169,14 @@ export function spawnDetachedWakeup(bin, args, { env = process.env, cwd = '' } =
       // Inherit default cwd if configured cwd is unavailable.
     }
   }
+  let targetBin = bin;
+  let targetArgs = args;
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(bin)) {
+    targetBin = env?.ComSpec || env?.COMSPEC || 'cmd.exe';
+    targetArgs = ['/d', '/c', bin, ...args];
+  }
   try {
-    const child = spawn(bin, args, spawnOpts);
+    const child = spawn(targetBin, targetArgs, spawnOpts);
     child.on('error', () => {
       // Decision is already durably stored in SQLite inbox; swallow wakeup spawn errors.
     });

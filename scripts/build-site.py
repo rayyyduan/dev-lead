@@ -421,6 +421,7 @@ def build_site(*, docs_dir: Path, out_dir: Path | None = None, out_path: Path | 
 
 
 def main(argv: list[str] | None = None) -> int:
+    [s.reconfigure(encoding="utf-8", errors="replace") for s in (sys.stdout, sys.stderr) if hasattr(s, "reconfigure")]
     repo = Path(__file__).resolve().parent.parent
     p = argparse.ArgumentParser(description="Build dev-lead product website (index.html) and manual reader (docs.html).")
     p.add_argument("--docs-dir", type=Path, default=repo / "docs" / "manual")

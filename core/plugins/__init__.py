@@ -14,7 +14,7 @@ from .compat import (
 )
 from .doctor import doctor_plugins
 from .effects import (
-    PluginReadView, SAFE_BASE_ENV_KEYS, WorkspaceTrustError,
+    PluginReadView, SAFE_BASE_ENV_KEYS, WINDOWS_SAFE_BASE_ENV_KEYS, WorkspaceTrustError,
     apply_plugin_effects, build_sanitized_env, verify_workspace_trust,
 )
 from .lifecycle import (
@@ -80,7 +80,7 @@ __all__ = [
     "RESERVED_CLI_COMMANDS", "SAFE_BASE_ENV_KEYS", "SCHEMA_VERSION", "SEMVER_RE",
     "SLOT_DECISION_META_ROW", "SLOT_DRAWER_TAB", "SLOT_OVERVIEW_CARD", "SLOT_TOPBAR_BADGE",
     "SUPPORTED_CAPABILITIES", "SYNC_CARD_ID", "VALID_FAILURE_POLICIES", "VALID_RUNTIME_MODES",
-    "WorkspaceTrustError", "apply_plugin_effects", "assert_no_secret_config_keys",
+    "WINDOWS_SAFE_BASE_ENV_KEYS", "WorkspaceTrustError", "apply_plugin_effects", "assert_no_secret_config_keys",
     "build_plugin_slots", "build_sanitized_env", "clear_plugin_ui_state", "compare_versions",
     "compute_plugin_tree_sha256", "configure_sync_backend", "delete_plugin_kv",
     "delete_plugin_record", "disable_plugin", "discover_plugins", "doctor_plugins",

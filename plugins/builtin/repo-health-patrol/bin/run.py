@@ -114,7 +114,7 @@ def _scan_git_hygiene(repo: Path) -> tuple[list[str], list[str]]:
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "branch", "--merged", "HEAD"],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
         )
         if proc.returncode == 0:
             for raw in proc.stdout.splitlines():
@@ -128,7 +128,7 @@ def _scan_git_hygiene(repo: Path) -> tuple[list[str], list[str]]:
     try:
         wt_proc = subprocess.run(
             ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
         )
         if wt_proc.returncode == 0:
             wt_paths = [
@@ -217,6 +217,9 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", errors="replace")
     raw = sys.stdin.read()
     req = json.loads(raw) if raw.strip() else {}
     print(json.dumps(handle_request(req if isinstance(req, dict) else {}), ensure_ascii=False))

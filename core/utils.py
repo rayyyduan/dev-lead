@@ -432,3 +432,17 @@ def atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def configure_utf8_stdio() -> None:
+    """Best-effort UTF-8 reconfiguration for stdin/stdout/stderr on Windows codepages."""
+    import sys as _sys
+
+    for stream, err_mode in ((_sys.stdin, "replace"), (_sys.stdout, "strict"), (_sys.stderr, "replace")):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors=err_mode)
+            except Exception:
+                pass
+

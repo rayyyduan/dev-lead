@@ -116,7 +116,8 @@ export function createKernelClient({
   env = process.env,
 } = {}) {
   const devLeadHome = getDevLeadHome(rawHome);
-  const pyBin = (pythonBin || env?.DEV_LEAD_PYTHON || 'python3').trim() || 'python3';
+  const defaultPyBin = process.platform === 'win32' ? 'python' : 'python3';
+  const pyBin = (pythonBin || env?.DEV_LEAD_PYTHON || defaultPyBin).trim() || defaultPyBin;
   let migrationPromise = null;
 
   function execKernel(subArgs, { timeout = timeoutMs } = {}) {
@@ -129,7 +130,13 @@ export function createKernelClient({
       execFile(
         pyBin,
         [cliPath, `--home=${devLeadHome}`, ...subArgs],
-        { encoding: 'utf-8', env: { ...env, DEV_LEAD_HOME: devLeadHome }, timeout, maxBuffer: MAX_KERNEL_BUFFER_BYTES },
+        {
+          encoding: 'utf-8',
+          env: { ...env, DEV_LEAD_HOME: devLeadHome, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+          timeout,
+          maxBuffer: MAX_KERNEL_BUFFER_BYTES,
+          windowsHide: true,
+        },
         (err, stdout, stderr) => {
           const outText = (stdout || '').trim();
           const errText = (stderr || '').trim();
