@@ -866,6 +866,149 @@ class InstallUninstallSandboxTest(unittest.TestCase):
                             break
             self.assertFalse((dev_lead_home / ".panel-url").exists())
 
+    def test_manifest_driven_fifth_harness_install_uninstall_and_update_plugin_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            env = self._clean_sandbox_env(fake_home)
+            dev_lead_home = fake_home / ".local" / "share" / "dev-lead"
+
+            # Drop a virtual 5th client plugin manifest under $DEV_LEAD_HOME/plugins/ (zero edits to install.sh!).
+            ws_plugin_dir = dev_lead_home / "plugins" / "harness-windsurf"
+            ws_plugin_dir.mkdir(parents=True, exist_ok=True)
+            (ws_plugin_dir / "dev-lead-plugin.json").write_text(
+                json.dumps(
+                    {
+                        "manifestVersion": 1,
+                        "id": "local.harness-windsurf",
+                        "name": "Windsurf Harness",
+                        "version": "1.0.0",
+                        "compatibility": {"pluginApiVersion": ">=1.0 <2.0", "requiredCapabilities": ["harness.v1"]},
+                        "runtime": {"mode": "declarative"},
+                        "contributes": {
+                            "harnesses": [
+                                {
+                                    "harnessId": "windsurf",
+                                    "aliases": ["codeium"],
+                                    "detectPriority": 15,
+                                    "installOrder": 50,
+                                    "badge": {"id": "windsurf", "label": "Windsurf", "tone": "windsurf", "show": True},
+                                    "transportSpec": {"mode": "inbox_queued", "defaultDelivery": "inbox_queued"},
+                                    "installMeta": {
+                                        "installOrder": 50,
+                                        "defaultSelectedInAuto": False,
+                                        "autoDetectDir": "~/.windsurf",
+                                        "clientSkillDir": "~/.windsurf",
+                                        "sidecarPlugin": False,
+                                    },
+                                    "hookConfigSpec": {
+                                        "configPath": "~/.windsurf/hooks.json",
+                                        "format": "keyed_object",
+                                        "rootKey": "dev-lead",
+                                        "commandTemplate": "{quoted_hook_cmd} --harness windsurf",
+                                        "events": {
+                                            "beforePrompt": [{"type": "command", "command": "{command}", "timeout": 5}],
+                                        },
+                                    },
+                                }
+                            ]
+                        },
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Pre-seed user sibling hook in ~/.windsurf/hooks.json to prove non-destructive merge/removal.
+            ws_hooks = fake_home / ".windsurf" / "hooks.json"
+            ws_hooks.parent.mkdir(parents=True, exist_ok=True)
+            ws_hooks.write_text(json.dumps({"user-ws": {"beforePrompt": []}}, indent=2) + "\n", encoding="utf-8")
+
+            # Install via alias `--harness codeium` twice (idempotent, touches ONLY windsurf!).
+            for _ in range(2):
+                subprocess.run(
+                    ["bash", str(INSTALL_SH), "--harness", "codeium"],
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            ws_data = json.loads(ws_hooks.read_text(encoding="utf-8"))
+            self.assertIn("user-ws", ws_data)
+            self.assertEqual(
+                ws_data["dev-lead"]["beforePrompt"][0]["command"],
+                f"{shlex.quote(str(HOOK_SRC))} --harness windsurf",
+            )
+            ws_skill = fake_home / ".windsurf" / "skills" / "dev-lead"
+            self.assertTrue(ws_skill.is_symlink())
+            self.assertEqual(ws_skill.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+            meta = json.loads((dev_lead_home / ".install-meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["harnesses"], ["windsurf"])
+
+            # update.sh --force-sync refreshes SQLite plugin index idempotently!
+            for _ in range(2):
+                sync_proc = subprocess.run(
+                    ["bash", str(UPDATE_SH), "--force-sync", "--json"],
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                sync_res = json.loads(sync_proc.stdout)
+                self.assertTrue(sync_res["ok"])
+                self.assertTrue(sync_res["pluginSync"]["ok"])
+                self.assertGreaterEqual(sync_res["pluginSync"]["syncedCount"], 5)
+
+            # Uninstall cleanly removes ONLY windsurf's dev-lead entry & symlink while keeping user data/manifest.
+            subprocess.run(["bash", str(UNINSTALL_SH)], env=env, check=True, capture_output=True, text=True)
+            ws_after = json.loads(ws_hooks.read_text(encoding="utf-8"))
+            self.assertIn("user-ws", ws_after)
+            self.assertNotIn("dev-lead", ws_after)
+            self.assertFalse(ws_skill.exists() or ws_skill.is_symlink())
+            self.assertTrue((ws_plugin_dir / "dev-lead-plugin.json").is_file())
+
+    def test_update_sh_plugin_sync_fail_open_does_not_block_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            fake_home = root / "home"
+            fake_repo = root / "repo"
+            dev_lead_home = fake_home / ".local" / "share" / "dev-lead"
+            (fake_repo / "skills" / "dev-lead").mkdir(parents=True)
+            (fake_repo / "hooks").mkdir(parents=True)
+            (fake_repo / "plugins" / "dev-lead-panel" / "sidecars" / "panel").mkdir(parents=True)
+            (fake_repo / "core").mkdir(parents=True)
+
+            for src_file in (INSTALL_SH, UPDATE_SH):
+                dst = fake_repo / src_file.name
+                dst.write_text(src_file.read_text(encoding="utf-8"), encoding="utf-8")
+                dst.chmod(0o755)
+            (fake_repo / "skills" / "dev-lead" / "SKILL.md").write_text("# test\n", encoding="utf-8")
+            (fake_repo / "hooks" / "dev-lead-hook.py").write_text("#!/usr/bin/env python3\nprint('{}')\n", encoding="utf-8")
+            (fake_repo / "plugins" / "dev-lead-panel" / "plugin.json").write_text('{"name":"dev-lead-panel","version":"0.5.0"}\n', encoding="utf-8")
+            (fake_repo / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "server.mjs").write_text("// stub\n", encoding="utf-8")
+            # Deliberately failing core/cli.py to prove update.sh fails open on plugin sync error!
+            (fake_repo / "core" / "cli.py").write_text("import sys; sys.stderr.write('simulated sync failure\\n'); sys.exit(1)\n", encoding="utf-8")
+
+            env = self._clean_sandbox_env(fake_home)
+            env["DEV_LEAD_HOME"] = str(dev_lead_home)
+            subprocess.run(["bash", str(fake_repo / "install.sh")], env=env, check=True, capture_output=True, text=True)
+
+            proc = subprocess.run(
+                ["bash", str(fake_repo / "update.sh"), "--force-sync", "--json"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            res = json.loads(proc.stdout)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["status"], "synced_local")
+            self.assertFalse(res["pluginSync"]["ok"])
+            self.assertIn("simulated sync failure", res["pluginSync"]["warning"])
+
 
 if __name__ == "__main__":
     unittest.main()

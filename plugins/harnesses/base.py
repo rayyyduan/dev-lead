@@ -6,12 +6,14 @@ Zero external dependencies — Python 3.12 standard library only.
 from __future__ import annotations
 
 import json
+import shlex
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 EventKind = Literal["pre_turn", "pre_tool", "post_compact", "ignore"]
+DEFAULT_HARNESS_ID = "antigravity"
 
 
 @dataclass
@@ -158,6 +160,53 @@ def commit_scan_state(
     return result
 
 
+def _render_template_obj(obj: Any, command: str) -> Any:
+    if isinstance(obj, str):
+        return obj.replace("{command}", command)
+    if isinstance(obj, list):
+        return [_render_template_obj(item, command) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _render_template_obj(v, command) for k, v in obj.items()}
+    return obj
+
+
+def render_hook_config_spec(
+    manifest_spec: dict[str, Any],
+    harness_name: str,
+    hook_cmd: str,
+) -> dict[str, Any]:
+    """Render a declarative manifest `hookConfigSpec` into the installer spec dict."""
+    quoted_cmd = shlex.quote(hook_cmd)
+    template = str(manifest_spec.get("commandTemplate") or "{quoted_hook_cmd} --harness {harness}")
+    command = (
+        template
+        .replace("{quoted_hook_cmd}", quoted_cmd)
+        .replace("{hook_cmd}", hook_cmd)
+        .replace("{harness}", harness_name)
+    )
+    out: dict[str, Any] = {
+        "harness": harness_name,
+        "config_path": str(manifest_spec.get("configPath") or manifest_spec.get("config_path") or ""),
+        "format": str(manifest_spec.get("format") or "keyed_object"),
+        "events": _render_template_obj(manifest_spec.get("events") or {}, command),
+    }
+    root_key = manifest_spec.get("rootKey") or manifest_spec.get("root_key")
+    if root_key:
+        out["root_key"] = str(root_key)
+    if "version" in manifest_spec:
+        out["version"] = manifest_spec["version"]
+    return out
+
+
+def default_badge_spec(harness_name: str, *, default_harness: str = DEFAULT_HARNESS_ID) -> dict[str, Any]:
+    """Build a safe default panel badge descriptor for a harness."""
+    key = str(harness_name or "").strip().lower()
+    if not key or key == default_harness:
+        return {"id": key or default_harness, "label": "", "tone": "neutral", "show": False}
+    label = " ".join(part.capitalize() for part in key.replace("_", "-").split("-") if part) or key
+    return {"id": key, "label": label, "tone": "custom", "show": True}
+
+
 class HarnessPlugin(ABC):
     """Plugin contract for an AI coding harness (Antigravity, Claude Code, Codex, Cursor, etc.)."""
 
@@ -167,6 +216,11 @@ class HarnessPlugin(ABC):
     supports_user_markdown: bool = False
     reuses_stale_user_input: bool = False
     detect_priority: int = 50
+    install_order: int = 50
+    plugin_id: str = ""
+    badge: dict[str, Any] | None = None
+    transport: dict[str, Any] | None = None
+    _manifest_contrib: dict[str, Any] | None = None
 
     def matches_payload(self, raw: dict[str, Any]) -> bool:
         """Return True if raw hook payload matches this harness's native schema."""
@@ -210,6 +264,48 @@ class HarnessPlugin(ABC):
     def hook_config_spec(self, hook_cmd: str) -> dict[str, Any]:
         """Return the declarative hook installation specification for this harness."""
 
+    def badge_spec(self) -> dict[str, Any]:
+        """Return declarative panel badge metadata `{id, label, tone, show}`."""
+        contrib = self._manifest_contrib if isinstance(self._manifest_contrib, dict) else {}
+        raw_badge = self.badge if isinstance(self.badge, dict) else contrib.get("badge")
+        if isinstance(raw_badge, dict) and raw_badge:
+            bid = str(raw_badge.get("id") or self.name).strip().lower()
+            label = str(raw_badge.get("label") or "")
+            tone = str(raw_badge.get("tone") or "custom").strip() or "custom"
+            show = bool(raw_badge.get("show", bool(label)))
+            return {"id": bid, "label": label, "tone": tone, "show": show}
+        return default_badge_spec(self.name)
+
+    def transport_spec(self) -> dict[str, Any]:
+        """Return declarative decision transport specification for panel sidecar dispatch."""
+        contrib = self._manifest_contrib if isinstance(self._manifest_contrib, dict) else {}
+        raw_spec = self.transport if isinstance(self.transport, dict) else contrib.get("transportSpec")
+        if isinstance(raw_spec, dict) and raw_spec:
+            spec = dict(raw_spec)
+            spec.setdefault("mode", "inbox_queued")
+            spec.setdefault("defaultDelivery", spec["mode"])
+            return spec
+        return {"mode": "inbox_queued", "defaultDelivery": "inbox_queued"}
+
+    def install_meta(self) -> dict[str, Any]:
+        """Return declarative install metadata (`autoDetectDir`, `clientSkillDir`, etc.)."""
+        contrib = self._manifest_contrib if isinstance(self._manifest_contrib, dict) else {}
+        raw_meta = contrib.get("installMeta")
+        return dict(raw_meta) if isinstance(raw_meta, dict) else {}
+
+    def harness_metadata(self) -> dict[str, Any]:
+        """Return complete declarative metadata for snapshots, routing, and panel badges."""
+        return {
+            "harnessId": str(self.name).strip().lower(),
+            "aliases": [str(a).strip().lower() for a in (self.aliases or ()) if str(a).strip()],
+            "detectPriority": int(self.detect_priority),
+            "installOrder": int(self.install_order),
+            "badge": self.badge_spec(),
+            "transportSpec": self.transport_spec(),
+            "installMeta": self.install_meta(),
+            "pluginId": str(self.plugin_id or ""),
+        }
+
     def _apply_transcript_entries(
         self,
         entries: list[tuple[int, dict[str, Any]]],
@@ -227,3 +323,4 @@ class HarnessPlugin(ABC):
             return result
         self._apply_transcript_entries(entries, result)
         return commit_scan_state(hook_state, result, line_num)
+

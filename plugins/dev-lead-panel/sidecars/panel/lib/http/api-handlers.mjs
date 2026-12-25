@@ -10,9 +10,8 @@ import {
   isValidConvId,
   isValidInstanceName,
   isValidModel,
-  normalizeHarness,
 } from '../infra/runtime-utils.mjs';
-import { dispatchDecision } from '../infra/transport.mjs';
+import { dispatchDecision, normalizeHarnessId, resolveTransport } from '../infra/transport.mjs';
 import { readJsonBody, sendJson } from './security.mjs';
 import { createUpdateHandlers } from './update-handlers.mjs';
 
@@ -207,7 +206,7 @@ export function createApiHandlers({
     const asUser = body.asUser !== false;
 
     let conversationId = '';
-    let harness = normalizeHarness(body.harness, 'antigravity');
+    let harness = normalizeHarnessId(body.harness, { devLeadHome, fallback: 'antigravity' });
     let ownerCwd = '';
     let hasLeadInDb = false;
 
@@ -220,12 +219,16 @@ export function createApiHandlers({
       if (ownerMeta) {
         hasLeadInDb = true;
         conversationId = ownerMeta.conversationId;
-        harness = ownerMeta.harness;
+        if (ownerMeta.conversationId || !body.harness) {
+          harness = normalizeHarnessId(ownerMeta.harness, { devLeadHome, fallback: 'antigravity' });
+        }
         ownerCwd = ownerMeta.cwd;
       }
     }
     if (!conversationId) conversationId = String(body.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
-    if ((harness === 'antigravity' || !leadName) && !isValidConvId(conversationId)) {
+    const resolvedTransport = resolveTransport(harness, { devLeadHome });
+    const requiresConvId = Boolean(resolvedTransport?.transportSpec?.requiresConversationId) || !leadName;
+    if (requiresConvId && !isValidConvId(conversationId)) {
       sendJson(res, 400, { ok: false, error: 'Missing or invalid target conversationId' });
       return;
     }

@@ -26,7 +26,17 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createKernelClient } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/kernel-client.mjs';
-import { dispatchDecision, resolveTransport } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/transport.mjs';
+import {
+  SUPPORTED_HARNESSES,
+  TRANSPORT_REGISTRY,
+  dispatchDecision,
+  resolveTransport,
+} from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/transport.mjs';
+import {
+  formatHarnessBadge,
+  resetHarnessMetadata,
+  setHarnessMetadata,
+} from '../plugins/dev-lead-panel/sidecars/panel/client/format.js';
 import { startServer } from '../plugins/dev-lead-panel/sidecars/panel/server.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -383,3 +393,138 @@ process.exit(1);
     }
   });
 });
+
+describe('Declarative 5th harness plugin — snapshot badge metadata & transportSpec routing (zero core edits)', () => {
+  test('auto-discovers virtual 5th client windsurf for panel badges and transport routing with detached wakeup', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'dev-lead-fifth-harness-'));
+    try {
+      // Builtin registry is dynamically populated from plugins/builtin/harness-*/ manifests
+      assert.deepEqual([...SUPPORTED_HARNESSES].sort(), ['antigravity', 'claude', 'codex', 'cursor']);
+      assert.equal(TRANSPORT_REGISTRY.claude.transportSpec.envFlag, 'DEV_LEAD_CLAUDE_CLI_DISPATCH');
+      assert.equal(TRANSPORT_REGISTRY.codex.transportSpec.envFlag, 'DEV_LEAD_CODEX_CLI_DISPATCH');
+
+      // Seed a virtual 5th harness plugin under $DEV_LEAD_HOME/plugins/harness-windsurf/
+      const wsDir = join(tmpHome, 'plugins', 'harness-windsurf');
+      mkdirSync(wsDir, { recursive: true });
+      writeFileSync(
+        join(wsDir, 'dev-lead-plugin.json'),
+        JSON.stringify(
+          {
+            manifestVersion: 1,
+            id: 'local.harness-windsurf',
+            name: 'Windsurf Harness',
+            version: '1.0.0',
+            compatibility: { pluginApiVersion: '>=1.0 <2.0', requiredCapabilities: ['harness.v1'] },
+            runtime: { mode: 'declarative' },
+            contributes: {
+              harnesses: [
+                {
+                  harnessId: 'windsurf',
+                  aliases: ['codeium'],
+                  detectPriority: 15,
+                  badge: { id: 'windsurf', label: 'Windsurf', tone: 'windsurf', show: true },
+                  transportSpec: {
+                    mode: 'inbox_queued',
+                    defaultDelivery: 'inbox_queued',
+                    envFlag: 'DEV_LEAD_WINDSURF_CLI_DISPATCH',
+                    binEnv: 'DEV_LEAD_WINDSURF_BIN',
+                    defaultCmd: 'windsurf',
+                    wakeupArgs: ['--resume', '{sessionId}', '--nudge', '{nudge}'],
+                  },
+                },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+        'utf-8',
+      );
+
+      // Kernel CLI normalizes windsurf, syncs plugin, and emits declarative `harnesses` in snapshots
+      const env = { ...process.env, DEV_LEAD_HOME: tmpHome };
+      const runCliWithEnv = (args) =>
+        JSON.parse(execFileSync('python3', [CORE_CLI, `--home=${tmpHome}`, ...args], { encoding: 'utf-8', env, timeout: 5_000 }));
+
+      runCliWithEnv(['plugin', 'sync']);
+      runCliWithEnv(['instance', 'upsert', '--name=ws-lead']);
+      runCliWithEnv(['instance', 'claim-owner', '--name=ws-lead', '--session-id=ws-sess-55', '--harness=codeium']);
+      runCliWithEnv(['decision', 'create', '--lead=ws-lead', '--decision-id=P1', '--title=启用第 5 端插件？']);
+
+      const decSnap = runCliWithEnv(['decisions-snapshot', '--scope=all']);
+      const ovSnap = runCliWithEnv(['overview-snapshot', '--scope=all']);
+
+      assert.equal(decSnap.harnesses.windsurf.badge.label, 'Windsurf');
+      assert.equal(decSnap.harnesses.windsurf.transportSpec.envFlag, 'DEV_LEAD_WINDSURF_CLI_DISPATCH');
+      assert.equal(decSnap.instances[0].harness, 'windsurf');
+      assert.deepEqual(decSnap.instances[0].harnessBadge, { id: 'windsurf', label: 'Windsurf', tone: 'windsurf' });
+      assert.equal(ovSnap.harnesses.windsurf.badge.label, 'Windsurf');
+      assert.equal(ovSnap.instances[0].harness, 'windsurf');
+
+      // 1) Panel formatHarnessBadge driven by snapshot metadata (including alias, direct badge object, and hidden antigravity)
+      assert.deepEqual(formatHarnessBadge('windsurf', decSnap.harnesses), { id: 'windsurf', label: 'Windsurf', tone: 'windsurf' });
+      assert.deepEqual(formatHarnessBadge('codeium', decSnap.harnesses), { id: 'windsurf', label: 'Windsurf', tone: 'windsurf' });
+      assert.deepEqual(formatHarnessBadge(decSnap.instances[0]), { id: 'windsurf', label: 'Windsurf', tone: 'windsurf' });
+      assert.equal(formatHarnessBadge('antigravity', decSnap.harnesses), null);
+      assert.equal(formatHarnessBadge('unknown-tool', decSnap.harnesses), null);
+
+      setHarnessMetadata(decSnap.harnesses);
+      try {
+        assert.deepEqual(formatHarnessBadge('windsurf'), { id: 'windsurf', label: 'Windsurf', tone: 'windsurf' });
+        assert.deepEqual(formatHarnessBadge('codeium'), { id: 'windsurf', label: 'Windsurf', tone: 'windsurf' });
+      } finally {
+        resetHarnessMetadata();
+      }
+      // After reset, legacy snapshot fallback still works cleanly for old snapshots without `harnesses`
+      assert.deepEqual(formatHarnessBadge('claude'), { id: 'claude', label: 'Claude' });
+      assert.equal(formatHarnessBadge('windsurf'), null);
+
+      // 2) Transport routing resolves 5th harness from snapshot OR disk manifest and spawns manifest-templated wakeup
+      assert.equal(TRANSPORT_REGISTRY.antigravity.transportSpec.requiresConversationId, true);
+      assert.equal(TRANSPORT_REGISTRY.claude.transportSpec.requiresConversationId, false);
+      const fromSnap = resolveTransport('windsurf', { harnessSpecs: decSnap.harnesses });
+      assert.equal(fromSnap.harness, 'windsurf');
+      assert.equal(fromSnap.defaultDelivery, 'inbox_queued');
+      assert.equal(fromSnap.transportSpec.requiresConversationId, false);
+
+      const fromDiskAlias = resolveTransport('codeium', { devLeadHome: tmpHome });
+      assert.equal(fromDiskAlias.harness, 'windsurf');
+      assert.equal(fromDiskAlias.transportSpec.defaultCmd, 'windsurf');
+      assert.equal(fromDiskAlias.transportSpec.requiresConversationId, false);
+
+      const wakeCalls = [];
+      const dispatched = await dispatchDecision({
+        devLeadHome: tmpHome,
+        leadName: 'ws-lead',
+        conversationId: 'ws-sess-55',
+        harness: 'codeium',
+        harnessSpecs: decSnap.harnesses,
+        message: '[拍板 P1] 确认接入 Windsurf',
+        decisionId: 'P1',
+        env: { ...env, DEV_LEAD_WINDSURF_CLI_DISPATCH: '1', DEV_LEAD_WINDSURF_BIN: '/opt/bin/windsurf-cli' },
+        spawnWakeupFn: (bin, args) => {
+          wakeCalls.push({ bin, args });
+          return { spawned: true, pid: 4242, command: bin, args };
+        },
+      });
+      assert.equal(dispatched.harness, 'windsurf');
+      assert.equal(dispatched.delivery, 'inbox_queued');
+      assert.equal(dispatched.result.queued, true);
+      assert.equal(dispatched.result.wakeupSpawned, true);
+      assert.equal(dispatched.result.wakeupCommand, '/opt/bin/windsurf-cli');
+      assert.equal(wakeCalls.length, 1);
+      assert.equal(wakeCalls[0].bin, '/opt/bin/windsurf-cli');
+      assert.equal(wakeCalls[0].args[0], '--resume');
+      assert.equal(wakeCalls[0].args[1], 'ws-sess-55');
+      assert.equal(wakeCalls[0].args[2], '--nudge');
+
+      const drained = drainViaPythonStore(tmpHome, 'ws-lead');
+      assert.equal(drained.length, 1);
+      assert.equal(drained[0].message, '[拍板 P1] 确认接入 Windsurf');
+    } finally {
+      resetHarnessMetadata();
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+

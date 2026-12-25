@@ -169,7 +169,7 @@ def bind_session(
     harness: str = DEFAULT_HARNESS,
     hook_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    norm_h = normalize_harness(harness)
+    norm_h = normalize_harness(harness, home=home)
     ts = now_ms()
     with tx(conn):
         existing = conn.execute(
@@ -186,16 +186,23 @@ def bind_session(
             (norm_h, session_id.strip(), lead_name.strip(), state_json, ts),
         )
         bump_rev(conn, home)
-    return get_session_binding(conn, session_id, harness=norm_h) or {}
+    return get_session_binding(conn, session_id, harness=norm_h, home=home) or {}
 
 
-def get_session_binding(conn: sqlite3.Connection, session_id: str, *, harness: str | None = None) -> dict[str, Any] | None:
+def get_session_binding(
+    conn: sqlite3.Connection,
+    session_id: str,
+    *,
+    harness: str | None = None,
+    home: str | Path | None = None,
+) -> dict[str, Any] | None:
     sid = str(session_id or "").strip()
     if not sid:
         return None
     if harness:
         row = conn.execute(
-            "SELECT * FROM session_bindings WHERE harness = ? AND session_id = ?", (normalize_harness(harness), sid)
+            "SELECT * FROM session_bindings WHERE harness = ? AND session_id = ?",
+            (normalize_harness(harness, home=home), sid),
         ).fetchone()
     else:
         row = conn.execute(
@@ -221,7 +228,7 @@ def mark_session_renamed(
     *,
     harness: str = DEFAULT_HARNESS,
 ) -> dict[str, Any] | None:
-    norm_h = normalize_harness(harness)
+    norm_h = normalize_harness(harness, home=home)
     ts = now_ms()
     with tx(conn):
         cur = conn.execute(
@@ -231,4 +238,4 @@ def mark_session_renamed(
         if cur.rowcount == 0:
             return None
         bump_rev(conn, home)
-    return get_session_binding(conn, session_id, harness=norm_h)
+    return get_session_binding(conn, session_id, harness=norm_h, home=home)

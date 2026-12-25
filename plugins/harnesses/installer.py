@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Manifest-driven Harness installer and uninstaller for `install.sh` and `uninstall.sh`.
+
+Discovers all harness plugins dynamically from `plugins/builtin/` and optional
+`$DEV_LEAD_HOME/plugins/` without hardcoded client lists or config paths.
+Zero external dependencies — Python 3.12 standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from plugins.harnesses.hook_config import (  # noqa: E402
+    atomic_write_json,
+    expand_home,
+    install_hook_for_harness,
+    resolve_config_path,
+    uninstall_hook_for_harness,
+)
+from plugins.harnesses.loader import discover_harness_manifests  # noqa: E402
+
+EXTRA_SKILL_ONLY_DIRS: tuple[str, ...] = ("~/.codebuddy",)
+
+
+def _discover_ordered_harnesses(repo_dir: Path, dev_lead_home: Path) -> list[dict[str, Any]]:
+    contribs = discover_harness_manifests(
+        builtin_dir=repo_dir / "plugins" / "builtin",
+        home=dev_lead_home,
+        include_user=True,
+    )
+    return sorted(
+        contribs,
+        key=lambda c: (int(c.get("installOrder", 50)), int(c.get("detectPriority", 50)), c["harnessId"]),
+    )
+
+
+def _resolve_selected_harnesses(
+    ordered: list[dict[str, Any]],
+    harness_spec: str,
+    home_dir: Path,
+    link_all_clients: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    by_id = {c["harnessId"]: c for c in ordered}
+    aliases: dict[str, str] = {}
+    for c in ordered:
+        hid = c["harnessId"]
+        aliases[hid] = hid
+        for alias in c.get("aliases") or []:
+            key = str(alias or "").strip().lower()
+            if key and key not in aliases:
+                aliases[key] = hid
+
+    tokens = [t.strip().lower() for t in str(harness_spec or "").split(",") if t.strip()]
+    if not tokens:
+        print("Error: --harness must specify at least one harness.", file=sys.stderr)
+        raise SystemExit(2)
+
+    is_auto = False
+    is_all = False
+    selected_ids: list[str] = []
+
+    def _add(hid: str) -> None:
+        if hid not in selected_ids:
+            selected_ids.append(hid)
+
+    for tok in tokens:
+        if tok == "auto":
+            is_auto = True
+            for c in ordered:
+                if (c.get("installMeta") or {}).get("defaultSelectedInAuto"):
+                    _add(c["harnessId"])
+        elif tok == "all":
+            is_all = True
+            for c in ordered:
+                _add(c["harnessId"])
+        elif tok in aliases:
+            _add(aliases[tok])
+        else:
+            supported = ", ".join([*by_id.keys(), "auto", "all"])
+            print(f"Error: Unknown harness '{tok}'. Supported: {supported}", file=sys.stderr)
+            raise SystemExit(2)
+
+    if is_auto:
+        for c in ordered:
+            meta = c.get("installMeta") or {}
+            auto_dir = str(meta.get("autoDetectDir") or "").strip()
+            if link_all_clients or (auto_dir and expand_home(auto_dir, home_dir).is_dir()):
+                _add(c["harnessId"])
+
+    if is_auto or is_all:
+        order_idx = {c["harnessId"]: idx for idx, c in enumerate(ordered)}
+        selected_ids.sort(key=lambda hid: order_idx.get(hid, 999))
+
+    return [by_id[hid] for hid in selected_ids], is_auto
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _chmod_exec(path: Path) -> None:
+    if path.is_file():
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _link_client_skill(tool_dir: Path) -> None:
+    skills_dir = tool_dir / "skills"
+    link_path = skills_dir / "dev-lead"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    if link_path.is_symlink() or link_path.exists():
+        _remove_path(link_path)
+    link_path.symlink_to("../../.agents/skills/dev-lead")
+    print(f"  [ok] Link   -> {link_path} -> ../../.agents/skills/dev-lead")
+
+
+def _read_git_head(repo_dir: Path) -> str:
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if top.returncode == 0 and Path(top.stdout.strip()).resolve() == repo_dir:
+            head = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if head.returncode == 0:
+                return head.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _write_install_meta(
+    meta_path: Path, repo_dir: Path, config_dir: Path, skill_dst: Path,
+    link_all: bool, link_plugin: bool, harnesses: list[str],
+) -> None:
+    installed_version = ""
+    pj = repo_dir / "plugins" / "dev-lead-panel" / "plugin.json"
+    if pj.is_file():
+        try:
+            parsed = json.loads(pj.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and isinstance(parsed.get("version"), str):
+                installed_version = parsed["version"].strip()
+        except Exception:
+            installed_version = ""
+    meta = {
+        "repoDir": str(repo_dir),
+        "configDir": str(config_dir),
+        "skillDst": str(skill_dst),
+        "linkAllClients": link_all,
+        "linkPlugin": link_plugin,
+        "harnesses": harnesses,
+        "installedVersion": installed_version,
+        "installedCommit": _read_git_head(repo_dir),
+        "installedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    atomic_write_json(meta_path, meta, mode=0o600)
+    print(f"  [ok] Meta   -> {meta_path}")
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    repo_dir = Path(args.repo_dir).resolve()
+    home_dir = Path(os.path.abspath(os.path.expanduser(args.home_dir)))
+    dev_lead_home = Path(os.path.abspath(os.path.expanduser(args.dev_lead_home)))
+    config_dir = Path(os.path.abspath(os.path.expanduser(args.config_dir)))
+    skill_dst = Path(os.path.abspath(os.path.expanduser(args.skill_dst)))
+    hook_src = str(Path(args.hook_src).resolve())
+    link_all, link_plugin, custom_skill = args.link_all_clients == "1", args.link_plugin == "1", args.custom_skill_dir == "1"
+
+    ordered = _discover_ordered_harnesses(repo_dir, dev_lead_home)
+    selected, is_auto = _resolve_selected_harnesses(ordered, args.harness_spec, home_dir, link_all)
+    selected_ids = [c["harnessId"] for c in selected]
+    selected_set = set(selected_ids)
+    has_sidecar_host = any((c.get("installMeta") or {}).get("sidecarPlugin") for c in selected)
+
+    print(f"Installing dev-lead from {repo_dir} (harnesses: {','.join(selected_ids)}) ...")
+
+    skill_src = repo_dir / "skills" / "dev-lead"
+    skill_dst.parent.mkdir(parents=True, exist_ok=True)
+    _remove_path(skill_dst)
+    skill_dst.symlink_to(skill_src)
+    print(f"  [ok] Skill  -> {skill_dst} -> {skill_src}")
+
+    if not custom_skill:
+        for c in ordered:
+            meta = c.get("installMeta") or {}
+            raw_dir = str(meta.get("clientSkillDir") or "").strip()
+            if raw_dir:
+                cdir = expand_home(raw_dir, home_dir)
+                if c["harnessId"] in selected_set:
+                    _link_client_skill(cdir)
+                else:
+                    print(f"  [skip] Link -> {cdir} (not selected/detected)")
+            if c["harnessId"] in selected_set and meta.get("legacySkillSubpath"):
+                legacy_skill = config_dir / str(meta["legacySkillSubpath"])
+                if legacy_skill != skill_dst and (legacy_skill.is_symlink() or legacy_skill.exists()):
+                    _remove_path(legacy_skill)
+
+        for extra_raw in EXTRA_SKILL_ONLY_DIRS:
+            extra_dir = expand_home(extra_raw, home_dir)
+            if link_all or (is_auto and extra_dir.is_dir()):
+                _link_client_skill(extra_dir)
+            else:
+                print(f"  [skip] Link -> {extra_dir} (directory not found; pass --all-clients to force)")
+
+    _chmod_exec(Path(hook_src))
+    panel_launcher = repo_dir / "scripts" / "dev-lead-panel.sh"
+    _chmod_exec(panel_launcher)
+
+    for c in selected:
+        meta = c.get("installMeta") or {}
+        if meta.get("legacyHookSubpath"):
+            legacy_hook = config_dir / str(meta["legacyHookSubpath"])
+            if str(legacy_hook) != hook_src and (legacy_hook.is_symlink() or legacy_hook.exists()):
+                legacy_hook.unlink()
+        install_hook_for_harness(c, hook_src, resolve_config_path(c, home_dir, config_dir))
+
+    plugin_src = repo_dir / "plugins" / "dev-lead-panel"
+    plugin_dst = config_dir / "plugins" / "dev-lead-panel"
+    if has_sidecar_host:
+        plugin_dst.parent.mkdir(parents=True, exist_ok=True)
+        _remove_path(plugin_dst)
+        if link_plugin:
+            _chmod_exec(plugin_src / "sidecars" / "panel" / "server.mjs")
+            plugin_dst.symlink_to(plugin_src)
+            print(f"  [ok] Plugin -> {plugin_dst} -> {plugin_src} (symlinked)")
+        else:
+            shutil.copytree(plugin_src, plugin_dst, symlinks=True)
+            _chmod_exec(plugin_dst / "sidecars" / "panel" / "server.mjs")
+            print(f"  [ok] Plugin -> {plugin_dst} (copied; re-run ./install.sh after git pull or pass --link-plugin)")
+    else:
+        print("  [skip] Plugin -> sidecar host harness not selected")
+
+    _write_install_meta(
+        dev_lead_home / ".install-meta.json", repo_dir, config_dir, skill_dst, link_all, link_plugin, selected_ids,
+    )
+    print("\nInstallation complete!")
+    print("  - Start a Dev Lead instance in chat: /dev-lead <name>  (or /dev-lead --name <中文名>)")
+    if has_sidecar_host:
+        print("  - Open the side panel in Antigravity Desktop App: [Dev Lead](sidecar://dev-lead-panel/panel/)")
+    print(f"  - Launch standalone browser panel (Claude Code / Cursor / Codex / CLI): {panel_launcher} --open")
+    print("  - State files live in: ${DEV_LEAD_HOME:-~/.local/share/dev-lead}")
+    return 0
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    repo_dir = Path(args.repo_dir).resolve()
+    home_dir = Path(os.path.abspath(os.path.expanduser(args.home_dir)))
+    dev_lead_home = Path(os.path.abspath(os.path.expanduser(args.dev_lead_home)))
+    config_dir = Path(os.path.abspath(os.path.expanduser(args.config_dir)))
+    skill_dst = Path(os.path.abspath(os.path.expanduser(args.skill_dst)))
+    custom_skill = args.custom_skill_dir == "1"
+
+    ordered = _discover_ordered_harnesses(repo_dir, dev_lead_home)
+    print("Uninstalling dev-lead ...")
+
+    if skill_dst.is_symlink() or skill_dst.exists():
+        _remove_path(skill_dst)
+        print(f"  [removed] Skill  {skill_dst}")
+    else:
+        print("  [skip]    Skill  not installed")
+
+    if not custom_skill:
+        skill_dirs = [
+            expand_home(str((c.get("installMeta") or {}).get("clientSkillDir") or ""), home_dir)
+            for c in ordered
+            if str((c.get("installMeta") or {}).get("clientSkillDir") or "").strip()
+        ]
+        skill_dirs.extend(expand_home(raw, home_dir) for raw in EXTRA_SKILL_ONLY_DIRS)
+        for tool_dir in skill_dirs:
+            link_path = tool_dir / "skills" / "dev-lead"
+            if link_path.is_symlink():
+                link_path.unlink()
+                print(f"  [removed] Link   {link_path}")
+        for c in ordered:
+            legacy_sub = str((c.get("installMeta") or {}).get("legacySkillSubpath") or "").strip()
+            if legacy_sub:
+                legacy_skill = config_dir / legacy_sub
+                if legacy_skill != skill_dst and (legacy_skill.is_symlink() or legacy_skill.exists()):
+                    _remove_path(legacy_skill)
+                    print(f"  [removed] Legacy {legacy_skill}")
+
+    for c in ordered:
+        legacy_hook_sub = str((c.get("installMeta") or {}).get("legacyHookSubpath") or "").strip()
+        if legacy_hook_sub:
+            legacy_hook = config_dir / legacy_hook_sub
+            if legacy_hook.is_symlink() or legacy_hook.exists():
+                legacy_hook.unlink()
+                print(f"  [removed] Hook   {legacy_hook}")
+        uninstall_hook_for_harness(c, resolve_config_path(c, home_dir, config_dir))
+
+    plugin_dst = config_dir / "plugins" / "dev-lead-panel"
+    if plugin_dst.is_symlink() or plugin_dst.exists():
+        _remove_path(plugin_dst)
+        print(f"  [removed] Plugin {plugin_dst}")
+    else:
+        print("  [skip]    Plugin not installed")
+
+    print("\nUninstall complete. Your state data under ${DEV_LEAD_HOME:-~/.local/share/dev-lead} was preserved.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Manifest-driven dev-lead harness installer/uninstaller")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p_in = sub.add_parser("install")
+    for flag in ("--repo-dir", "--home-dir", "--dev-lead-home", "--config-dir", "--skill-dst", "--hook-src"):
+        p_in.add_argument(flag, required=True)
+    p_in.add_argument("--harness-spec", default="auto")
+    p_in.add_argument("--link-all-clients", default="0")
+    p_in.add_argument("--link-plugin", default="0")
+    p_in.add_argument("--custom-skill-dir", default="0")
+
+    p_un = sub.add_parser("uninstall")
+    for flag in ("--repo-dir", "--home-dir", "--dev-lead-home", "--config-dir", "--skill-dst"):
+        p_un.add_argument(flag, required=True)
+    p_un.add_argument("--custom-skill-dir", default="0")
+
+    args = parser.parse_args(argv)
+    return cmd_install(args) if args.action == "install" else cmd_uninstall(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

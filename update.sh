@@ -5,8 +5,9 @@ usage() {
   cat <<'EOF'
 Usage: ./update.sh [options]
 
-Safely check and apply fast-forward updates for dev-lead, and sync the
-installed Antigravity sidecar plugin using options saved in .install-meta.json.
+Safely check and apply fast-forward updates for dev-lead, sync the installed
+sidecar plugin using options saved in .install-meta.json, and refresh the
+SQLite plugin index (`python3 core/cli.py plugin sync`, fail-open).
 
 Options:
   --check          Check remote updates and local plugin drift without modifying files
@@ -32,61 +33,31 @@ main() {
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --check)
-        CHECK_ONLY=1
-        ;;
-      --apply)
-        APPLY_EXPLICIT=1
-        ;;
-      --json)
-        JSON_OUT=1
-        ;;
-      --force-sync)
-        FORCE_SYNC=1
-        ;;
+      --check) CHECK_ONLY=1 ;;
+      --apply) APPLY_EXPLICIT=1 ;;
+      --json) JSON_OUT=1 ;;
+      --force-sync) FORCE_SYNC=1 ;;
       --remote)
-        if [ "$#" -lt 2 ]; then
-          echo "Error: --remote requires an argument" >&2
-          usage >&2
-          exit 2
-        fi
-        shift
-        REMOTE="$1"
-        ;;
-      --remote=*)
-        REMOTE="${1#--remote=}"
-        ;;
-      -h|--help)
-        usage
-        exit 0
-        ;;
-      *)
-        echo "Unknown option: $1" >&2
-        usage >&2
-        exit 2
-        ;;
+        if [ "$#" -lt 2 ]; then echo "Error: --remote requires an argument" >&2; usage >&2; exit 2; fi
+        shift; REMOTE="$1" ;;
+      --remote=*) REMOTE="${1#--remote=}" ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
     shift
   done
 
   if [ "${CHECK_ONLY}" = "1" ] && [ "${APPLY_EXPLICIT}" = "1" ]; then
-    echo "Error: --check and --apply cannot be used together." >&2
-    exit 2
+    echo "Error: --check and --apply cannot be used together." >&2; exit 2
   fi
-
   if [ "${CHECK_ONLY}" = "1" ] && [ "${FORCE_SYNC}" = "1" ]; then
-    echo "Error: --check and --force-sync cannot be used together." >&2
-    exit 2
+    echo "Error: --check and --force-sync cannot be used together." >&2; exit 2
   fi
-
   if [ "${APPLY_EXPLICIT}" = "1" ] && [ "${FORCE_SYNC}" = "1" ]; then
-    echo "Error: --apply and --force-sync cannot be used together." >&2
-    exit 2
+    echo "Error: --apply and --force-sync cannot be used together." >&2; exit 2
   fi
-
   if ! command -v python3 >/dev/null 2>&1; then
-    echo "Error: python3 is required to run update.sh." >&2
-    exit 1
+    echo "Error: python3 is required to run update.sh." >&2; exit 1
   fi
 
   local SCRIPT_DIR
@@ -123,8 +94,7 @@ def read_json_dict(path: Path) -> dict:
 
 
 def read_plugin_version(plugin_dir: Path) -> str:
-    data = read_json_dict(plugin_dir / "plugin.json")
-    val = data.get("version")
+    val = read_json_dict(plugin_dir / "plugin.json").get("version")
     return val.strip() if isinstance(val, str) else ""
 
 
@@ -134,11 +104,7 @@ def run_git(repo_dir: Path, args: list[str], timeout: int = 8) -> tuple[int, str
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo_dir), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+            env=env, capture_output=True, text=True, timeout=timeout, check=False,
         )
         return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
     except subprocess.TimeoutExpired:
@@ -159,8 +125,7 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
     raw_harnesses = meta.get("harnesses")
     harnesses = (
         [str(h).strip() for h in raw_harnesses if isinstance(h, str) and str(h).strip()]
-        if isinstance(raw_harnesses, list)
-        else []
+        if isinstance(raw_harnesses, list) else []
     )
     cmd = ["bash", str(install_script)]
     if link_all:
@@ -197,15 +162,7 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
             env["DEV_LEAD_SKILL_DIR"] = skill_dst
 
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        proc = subprocess.run(cmd, cwd=str(repo_dir), env=env, capture_output=True, text=True, timeout=60, check=False)
     except Exception as exc:
         return False, str(exc)
 
@@ -213,6 +170,36 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
     if proc.returncode != 0:
         return False, output or f"install.sh exited with status {proc.returncode}"
     return True, output
+
+
+def run_plugin_sync(repo_dir: Path, home_dir: Path) -> dict:
+    """Idempotently refresh SQLite plugin index via `python3 core/cli.py plugin sync` (Fail-Open)."""
+    cli_path = repo_dir / "core" / "cli.py"
+    if not cli_path.is_file():
+        return {"ok": False, "skipped": True, "syncedCount": None, "warning": f"未找到 {cli_path}，已跳过插件索引刷新。"}
+    env = dict(os.environ)
+    env["DEV_LEAD_HOME"] = str(home_dir)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(cli_path), "--home", str(home_dir), "plugin", "sync"],
+            cwd=str(repo_dir), env=env, capture_output=True, text=True, timeout=15, check=False,
+        )
+    except Exception as exc:
+        return {"ok": False, "skipped": False, "syncedCount": None, "warning": f"插件索引刷新失败（已跳过，不影响升级）：{exc}"}
+
+    out, err = (proc.stdout or "").strip(), (proc.stderr or "").strip()
+    if proc.returncode != 0:
+        detail = err or out or f"exit {proc.returncode}"
+        return {"ok": False, "skipped": False, "syncedCount": None, "warning": f"插件索引刷新失败（已跳过，不影响升级）：{detail}"}
+
+    synced_count = None
+    try:
+        parsed = json.loads(out)
+        if isinstance(parsed, dict) and isinstance(parsed.get("syncedCount"), int):
+            synced_count = parsed["syncedCount"]
+    except Exception:
+        pass
+    return {"ok": True, "skipped": False, "syncedCount": synced_count, "warning": ""}
 
 
 def short_sha(sha: str) -> str:
@@ -229,6 +216,7 @@ def emit(result: dict, exit_code: int = 0) -> None:
         to_v = result.get("toVersion") or result.get("localVersion") or "-"
         from_c = short_sha(result.get("fromCommit") or result.get("installedCommit") or "")
         to_c = short_sha(result.get("toCommit") or result.get("localCommit") or "")
+        psync = result.get("pluginSync") if isinstance(result.get("pluginSync"), dict) else None
         if status == "updated":
             print(f"[updated] dev-lead updated on {branch}: v{from_v} ({from_c}) -> v{to_v} ({to_c})")
             print("  Restart sidecar panel to load the new version.")
@@ -258,6 +246,12 @@ def emit(result: dict, exit_code: int = 0) -> None:
         else:
             err = result.get("error") or ""
             print(f"[{status}] {err}".strip())
+        if psync:
+            if psync.get("ok"):
+                cnt = psync.get("syncedCount")
+                print(f"  Synced plugin index ({cnt} plugin(s))." if cnt is not None else "  Synced plugin index.")
+            elif psync.get("warning"):
+                print(f"  [warn] {psync['warning']}", file=sys.stderr)
     raise SystemExit(exit_code)
 
 
@@ -266,10 +260,7 @@ meta = read_json_dict(meta_path)
 has_meta = bool(meta)
 
 meta_repo_raw = str(meta.get("repoDir") or "").strip()
-if meta_repo_raw and Path(meta_repo_raw).is_dir():
-    repo_dir = Path(meta_repo_raw).resolve()
-else:
-    repo_dir = script_dir
+repo_dir = Path(meta_repo_raw).resolve() if (meta_repo_raw and Path(meta_repo_raw).is_dir()) else script_dir
 
 link_plugin = bool(meta.get("linkPlugin"))
 link_all_clients = bool(meta.get("linkAllClients"))
@@ -283,45 +274,23 @@ if not link_plugin and meta_config_dir:
     installed_plugin_version = read_plugin_version(Path(meta_config_dir) / "plugins" / "dev-lead-panel")
 
 base_result = {
-    "ok": False,
-    "status": "unknown",
-    "repoDir": str(repo_dir),
-    "branch": "",
-    "remote": remote,
-    "isClean": None,
-    "available": False,
-    "driftDetected": False,
-    "canFastForward": False,
-    "behindCount": 0,
-    "aheadCount": 0,
-    "localCommit": "",
-    "remoteCommit": "",
-    "remoteVersion": "",
-    "localVersion": local_version,
-    "installedVersion": installed_version,
-    "installedCommit": installed_commit,
-    "fromCommit": installed_commit,
-    "toCommit": "",
-    "fromVersion": installed_version or local_version,
-    "toVersion": local_version,
-    "linkPlugin": link_plugin,
-    "linkAllClients": link_all_clients,
-    "restartRecommended": False,
-    "error": "",
+    "ok": False, "status": "unknown", "repoDir": str(repo_dir), "branch": "", "remote": remote,
+    "isClean": None, "available": False, "driftDetected": False, "canFastForward": False,
+    "behindCount": 0, "aheadCount": 0, "localCommit": "", "remoteCommit": "", "remoteVersion": "",
+    "localVersion": local_version, "installedVersion": installed_version, "installedCommit": installed_commit,
+    "fromCommit": installed_commit, "toCommit": "", "fromVersion": installed_version or local_version,
+    "toVersion": local_version, "linkPlugin": link_plugin, "linkAllClients": link_all_clients,
+    "restartRecommended": False, "error": "",
 }
 
 if not SAFE_REMOTE_RE.match(remote):
-    base_result["status"] = "error"
-    base_result["error"] = f"Invalid git remote name: {remote}"
+    base_result.update({"status": "error", "error": f"Invalid git remote name: {remote}"})
     emit(base_result, 2)
 
-# Inspect git state if repo_dir is a git repository toplevel.
 rc_top, top_out, _ = run_git(repo_dir, ["rev-parse", "--show-toplevel"])
 is_git_repo = rc_top == 0 and bool(top_out) and Path(top_out).resolve() == repo_dir
 
-local_commit = ""
-branch = ""
-is_clean = None
+local_commit, branch, is_clean = "", "", None
 if is_git_repo:
     rc_head, head_out, _ = run_git(repo_dir, ["rev-parse", "HEAD"])
     if rc_head == 0:
@@ -336,131 +305,89 @@ if is_git_repo:
 from_commit = installed_commit or local_commit
 from_version = installed_version or local_version
 drift_detected = bool(
-    has_meta
-    and not link_plugin
-    and (
+    has_meta and not link_plugin and (
         (installed_commit and local_commit and local_commit != installed_commit)
         or (installed_version and local_version and local_version != installed_version)
         or (installed_plugin_version and local_version and local_version != installed_plugin_version)
     )
 )
+base_result.update({
+    "branch": branch, "isClean": is_clean, "localCommit": local_commit, "fromCommit": from_commit,
+    "toCommit": local_commit, "fromVersion": from_version, "toVersion": local_version, "driftDetected": drift_detected,
+})
 
-base_result.update(
-    {
-        "branch": branch,
-        "isClean": is_clean,
-        "localCommit": local_commit,
-        "fromCommit": from_commit,
-        "toCommit": local_commit,
-        "fromVersion": from_version,
-        "toVersion": local_version,
-        "driftDetected": drift_detected,
-    }
-)
+
+def sync_local_and_emit() -> None:
+    ok_install, install_msg = run_install(repo_dir, meta)
+    if not ok_install:
+        base_result.update({"ok": False, "status": "error", "error": install_msg, "restartRecommended": False})
+        emit(base_result, 1)
+    plugin_sync = run_plugin_sync(repo_dir, dev_lead_home)
+    to_version = read_plugin_version(repo_dir / "plugins" / "dev-lead-panel")
+    base_result.update({
+        "ok": True, "status": "synced_local", "available": False, "driftDetected": False,
+        "toCommit": local_commit, "toVersion": to_version, "installedCommit": local_commit,
+        "installedVersion": to_version, "restartRecommended": True, "pluginSync": plugin_sync,
+    })
+    emit(base_result, 0)
+
 
 # Mode 1: --force-sync (re-sync installed plugin without fetching/merging remote)
 if force_sync:
-    ok_install, install_msg = run_install(repo_dir, meta)
-    if not ok_install:
-        base_result["status"] = "error"
-        base_result["error"] = install_msg
-        emit(base_result, 1)
-    to_version = read_plugin_version(repo_dir / "plugins" / "dev-lead-panel")
-    base_result.update(
-        {
-            "ok": True,
-            "status": "synced_local",
-            "available": False,
-            "driftDetected": False,
-            "toCommit": local_commit,
-            "toVersion": to_version,
-            "installedCommit": local_commit,
-            "installedVersion": to_version,
-            "restartRecommended": True,
-        }
-    )
-    emit(base_result, 0)
+    sync_local_and_emit()
 
 if not is_git_repo:
-    base_result["status"] = "skipped_not_git"
-    base_result["error"] = f"{repo_dir} is not a git repository"
+    base_result.update({"status": "skipped_not_git", "error": f"{repo_dir} is not a git repository"})
     emit(base_result, 0)
 
-# Guardrail 1: Allowed branch (main/master or DEV_LEAD_UPDATE_BRANCH override)
 override_branch = os.environ.get("DEV_LEAD_UPDATE_BRANCH", "").strip()
 allowed_branches = [override_branch] if override_branch else ["main", "master"]
 if not branch or branch not in allowed_branches:
-    base_result["ok"] = check_only
-    base_result["status"] = "skipped_branch"
-    base_result["available"] = False
-    base_result["error"] = (
-        f"Current branch '{branch or 'detached HEAD'}' is not in allowed branches ({', '.join(allowed_branches)})"
-    )
+    base_result.update({
+        "ok": check_only, "status": "skipped_branch", "available": False,
+        "error": f"Current branch '{branch or 'detached HEAD'}' is not in allowed branches ({', '.join(allowed_branches)})",
+    })
     emit(base_result, 0)
 
-# Guardrail 2 (apply mode): Refuse immediately if working tree is dirty (never fetch/merge/overwrite)
 if not check_only and is_clean is False:
-    base_result["ok"] = False
-    base_result["status"] = "skipped_dirty"
-    base_result["error"] = "Working tree has uncommitted changes"
+    base_result.update({"ok": False, "status": "skipped_dirty", "error": "Working tree has uncommitted changes"})
     emit(base_result, 0)
 
-# Check remote configuration
 rc_rem, _, err_rem = run_git(repo_dir, ["remote", "get-url", remote])
 if rc_rem != 0:
     if not check_only and drift_detected:
-        ok_install, install_msg = run_install(repo_dir, meta)
-        if not ok_install:
-            base_result["status"] = "error"
-            base_result["error"] = install_msg
-            emit(base_result, 1)
-        to_version = read_plugin_version(repo_dir / "plugins" / "dev-lead-panel")
-        base_result.update(
-            {
-                "ok": True,
-                "status": "synced_local",
-                "available": False,
-                "driftDetected": False,
-                "toCommit": local_commit,
-                "toVersion": to_version,
-                "installedCommit": local_commit,
-                "installedVersion": to_version,
-                "restartRecommended": True,
-            }
-        )
-        emit(base_result, 0)
-    base_result["ok"] = check_only
-    base_result["available"] = drift_detected
-    base_result["status"] = "drift_detected" if (check_only and drift_detected) else "skipped_no_remote"
-    base_result["error"] = err_rem or f"Git remote '{remote}' is not configured"
+        sync_local_and_emit()
+    base_result.update({
+        "ok": check_only, "available": drift_detected,
+        "status": "drift_detected" if (check_only and drift_detected) else "skipped_no_remote",
+        "error": err_rem or f"Git remote '{remote}' is not configured",
+    })
     emit(base_result, 0)
 
-# Fetch remote branch quietly (no interactive prompts)
 rc_fetch, _, err_fetch = run_git(repo_dir, ["fetch", "--quiet", remote, branch], timeout=FETCH_TIMEOUT_SEC)
 if rc_fetch != 0:
-    base_result["ok"] = False
-    base_result["available"] = drift_detected
-    base_result["status"] = "drift_detected" if (check_only and drift_detected and is_clean) else "offline"
-    base_result["error"] = err_fetch or f"Failed to fetch {remote}/{branch}"
+    base_result.update({
+        "ok": False, "available": drift_detected,
+        "status": "drift_detected" if (check_only and drift_detected and is_clean) else "offline",
+        "error": err_fetch or f"Failed to fetch {remote}/{branch}",
+    })
     emit(base_result, 0 if check_only else 1)
 
-# Resolve remote commit ref
 remote_ref = f"refs/remotes/{remote}/{branch}"
 rc_ref, remote_commit, _ = run_git(repo_dir, ["rev-parse", "--verify", remote_ref])
 if rc_ref != 0 or not remote_commit:
     remote_ref = "FETCH_HEAD"
     rc_ref, remote_commit, err_ref = run_git(repo_dir, ["rev-parse", "--verify", remote_ref])
     if rc_ref != 0 or not remote_commit:
-        base_result["ok"] = False
-        base_result["status"] = "skipped_no_remote"
-        base_result["error"] = err_ref or f"Unable to resolve remote commit for {remote}/{branch}"
+        base_result.update({
+            "ok": False, "status": "skipped_no_remote",
+            "error": err_ref or f"Unable to resolve remote commit for {remote}/{branch}",
+        })
         emit(base_result, 0)
 
 rc_cnt, cnt_out, err_cnt = run_git(repo_dir, ["rev-list", "--left-right", "--count", f"HEAD...{remote_commit}"])
 if rc_cnt != 0:
-    base_result["ok"] = False
-    base_result["status"] = "error"
-    base_result["error"] = err_cnt or "Failed to compute ahead/behind commit counts"
+    base_result.update({"ok": False, "status": "error", "error": err_cnt or "Failed to compute ahead/behind commit counts"})
     emit(base_result, 1)
 
 parts = cnt_out.split()
@@ -490,15 +417,10 @@ if behind_count > 0:
         except Exception:
             remote_version = ""
 
-base_result.update(
-    {
-        "remoteCommit": remote_commit,
-        "remoteVersion": remote_version,
-        "aheadCount": ahead_count,
-        "behindCount": behind_count,
-        "canFastForward": can_fast_forward,
-    }
-)
+base_result.update({
+    "remoteCommit": remote_commit, "remoteVersion": remote_version,
+    "aheadCount": ahead_count, "behindCount": behind_count, "canFastForward": can_fast_forward,
+})
 
 # Mode 2: --check (read-only status report)
 if check_only:
@@ -518,104 +440,48 @@ if check_only:
 
 # Mode 3: Apply update with strict ff-only guardrail
 if diverged:
-    base_result.update(
-        {
-            "ok": False,
-            "status": "skipped_diverged",
-            "available": False,
-            "restartRecommended": False,
-            "error": "Local branch has diverged from remote; fast-forward not possible",
-        }
-    )
+    base_result.update({
+        "ok": False, "status": "skipped_diverged", "available": False, "restartRecommended": False,
+        "error": "Local branch has diverged from remote; fast-forward not possible",
+    })
     emit(base_result, 0)
 
 if behind_count > 0 and can_fast_forward:
     rc_merge, _, err_merge = run_git(repo_dir, ["merge", "--ff-only", remote_commit], timeout=15)
     if rc_merge != 0:
-        base_result.update(
-            {
-                "ok": False,
-                "status": "skipped_diverged",
-                "error": err_merge or "git merge --ff-only failed",
-                "restartRecommended": False,
-            }
-        )
+        base_result.update({
+            "ok": False, "status": "skipped_diverged",
+            "error": err_merge or "git merge --ff-only failed", "restartRecommended": False,
+        })
         emit(base_result, 0)
 
     _, to_commit, _ = run_git(repo_dir, ["rev-parse", "HEAD"])
     to_version = read_plugin_version(repo_dir / "plugins" / "dev-lead-panel")
     ok_install, install_msg = run_install(repo_dir, meta)
     if not ok_install:
-        base_result.update(
-            {
-                "ok": False,
-                "status": "error",
-                "toCommit": to_commit or remote_commit,
-                "toVersion": to_version,
-                "error": install_msg,
-                "restartRecommended": False,
-            }
-        )
+        base_result.update({
+            "ok": False, "status": "error", "toCommit": to_commit or remote_commit,
+            "toVersion": to_version, "error": install_msg, "restartRecommended": False,
+        })
         emit(base_result, 1)
 
-    base_result.update(
-        {
-            "ok": True,
-            "status": "updated",
-            "available": False,
-            "driftDetected": False,
-            "behindCount": 0,
-            "aheadCount": 0,
-            "canFastForward": False,
-            "localCommit": to_commit or remote_commit,
-            "toCommit": to_commit or remote_commit,
-            "localVersion": to_version,
-            "toVersion": to_version,
-            "installedCommit": to_commit or remote_commit,
-            "installedVersion": to_version,
-            "restartRecommended": True,
-        }
-    )
+    plugin_sync = run_plugin_sync(repo_dir, dev_lead_home)
+    base_result.update({
+        "ok": True, "status": "updated", "available": False, "driftDetected": False,
+        "behindCount": 0, "aheadCount": 0, "canFastForward": False,
+        "localCommit": to_commit or remote_commit, "toCommit": to_commit or remote_commit,
+        "localVersion": to_version, "toVersion": to_version,
+        "installedCommit": to_commit or remote_commit, "installedVersion": to_version,
+        "restartRecommended": True, "pluginSync": plugin_sync,
+    })
     emit(base_result, 0)
 
-# No new remote commits; check local plugin copy drift
 if drift_detected:
-    ok_install, install_msg = run_install(repo_dir, meta)
-    if not ok_install:
-        base_result.update(
-            {
-                "ok": False,
-                "status": "error",
-                "error": install_msg,
-                "restartRecommended": False,
-            }
-        )
-        emit(base_result, 1)
-    to_version = read_plugin_version(repo_dir / "plugins" / "dev-lead-panel")
-    base_result.update(
-        {
-            "ok": True,
-            "status": "synced_local",
-            "available": False,
-            "driftDetected": False,
-            "toCommit": local_commit,
-            "toVersion": to_version,
-            "installedCommit": local_commit,
-            "installedVersion": to_version,
-            "restartRecommended": True,
-        }
-    )
-    emit(base_result, 0)
+    sync_local_and_emit()
 
-base_result.update(
-    {
-        "ok": True,
-        "status": "up_to_date",
-        "available": False,
-        "driftDetected": False,
-        "restartRecommended": False,
-    }
-)
+base_result.update({
+    "ok": True, "status": "up_to_date", "available": False, "driftDetected": False, "restartRecommended": False,
+})
 emit(base_result, 0)
 PY
 }

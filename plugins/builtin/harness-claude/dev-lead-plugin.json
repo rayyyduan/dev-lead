@@ -1,0 +1,95 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.harness-claude",
+  "name": "Claude Code Harness",
+  "version": "1.0.0",
+  "description": "Claude Code 客户端适配插件，支持 UserPromptSubmit/SessionStart/PreToolUse Hook、transcript 增量扫描与 SQLite inbox 投递。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["harness.v1"],
+    "optionalCapabilities": []
+  },
+  "runtime": {
+    "mode": "inproc_python",
+    "entry": "entry.py:ClaudePlugin",
+    "timeoutMs": 50,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {},
+  "contributes": {
+    "harnesses": [
+      {
+        "harnessId": "claude",
+        "aliases": ["claude-code", "claude_code", "claudecode"],
+        "detectPriority": 40,
+        "installOrder": 20,
+        "badge": {
+          "id": "claude",
+          "label": "Claude",
+          "tone": "claude",
+          "show": true
+        },
+        "transportSpec": {
+          "mode": "inbox_queued",
+          "defaultDelivery": "inbox_queued",
+          "envFlag": "DEV_LEAD_CLAUDE_CLI_DISPATCH",
+          "binEnv": "DEV_LEAD_CLAUDE_BIN",
+          "defaultCmd": "claude",
+          "wakeupArgs": ["--resume", "{sessionId}", "-p", "{nudge}"]
+        },
+        "installMeta": {
+          "installOrder": 20,
+          "defaultSelectedInAuto": false,
+          "autoDetectDir": "~/.claude",
+          "clientSkillDir": "~/.claude",
+          "sidecarPlugin": false
+        },
+        "hookConfigSpec": {
+          "configPath": "~/.claude/settings.json",
+          "format": "settings_hooks_array",
+          "commandTemplate": "{quoted_hook_cmd} --harness claude",
+          "events": {
+            "UserPromptSubmit": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ],
+            "SessionStart": [
+              {
+                "matcher": "compact",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ],
+            "PreToolUse": [
+              {
+                "matcher": "*",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

@@ -316,7 +316,7 @@ def set_pending_ack(
         "selectedOption": str(selected_option or "").strip(),
         "note": str(note or "").strip(),
         "owner": str(owner or "").strip(),
-        "harness": normalize_harness(harness) if harness else "",
+        "harness": normalize_harness(harness, home=home) if harness else "",
     }
     with tx(conn):
         row = find_decision_row(conn, decision_ref, lead_name=lead_name)

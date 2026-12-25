@@ -1,0 +1,92 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.harness-codex",
+  "name": "OpenAI Codex Harness",
+  "version": "1.0.0",
+  "description": "OpenAI Codex 客户端适配插件，支持线程识别、rollout transcript 增量扫描与 SQLite inbox 投递。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["harness.v1"],
+    "optionalCapabilities": []
+  },
+  "runtime": {
+    "mode": "inproc_python",
+    "entry": "entry.py:CodexPlugin",
+    "timeoutMs": 50,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {},
+  "contributes": {
+    "harnesses": [
+      {
+        "harnessId": "codex",
+        "aliases": ["openai-codex"],
+        "detectPriority": 30,
+        "installOrder": 40,
+        "badge": {
+          "id": "codex",
+          "label": "Codex",
+          "tone": "codex",
+          "show": true
+        },
+        "transportSpec": {
+          "mode": "inbox_queued",
+          "defaultDelivery": "inbox_queued",
+          "envFlag": "DEV_LEAD_CODEX_CLI_DISPATCH",
+          "binEnv": "DEV_LEAD_CODEX_BIN",
+          "defaultCmd": "codex",
+          "wakeupArgs": ["exec", "resume", "{sessionId}", "{nudge}"]
+        },
+        "installMeta": {
+          "installOrder": 40,
+          "defaultSelectedInAuto": false,
+          "autoDetectDir": "~/.codex",
+          "clientSkillDir": "~/.codex",
+          "sidecarPlugin": false
+        },
+        "hookConfigSpec": {
+          "configPath": "~/.codex/hooks.json",
+          "format": "keyed_object",
+          "rootKey": "dev-lead",
+          "commandTemplate": "{quoted_hook_cmd} --harness codex",
+          "events": {
+            "UserPromptSubmit": [
+              {
+                "type": "command",
+                "command": "{command}",
+                "timeout": 5
+              }
+            ],
+            "SessionStart": [
+              {
+                "matcher": "compact",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ],
+            "PreToolUse": [
+              {
+                "matcher": "*",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

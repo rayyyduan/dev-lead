@@ -475,6 +475,158 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         )
         self.assertEqual(json.loads(bad.stdout), {})
 
+    def test_builtin_harness_manifests_sync_and_facade_class_identity(self) -> None:
+        from core.plugins import load_manifest, sync_plugins
+
+        builtin_root = REPO_ROOT / "plugins" / "builtin"
+        expected_harnesses = {
+            "antigravity": ("harness-antigravity", ph.AntigravityPlugin, False, "agentapi"),
+            "claude": ("harness-claude", ph.ClaudePlugin, True, "inbox_queued"),
+            "codex": ("harness-codex", ph.CodexPlugin, True, "inbox_queued"),
+            "cursor": ("harness-cursor", ph.CursorPlugin, True, "inbox_queued"),
+        }
+
+        for hid, (dir_name, expected_cls, expect_badge, expect_mode) in expected_harnesses.items():
+            pdir = builtin_root / dir_name
+            self.assertTrue((pdir / "dev-lead-plugin.json").is_file())
+            self.assertTrue((pdir / "entry.py").is_file())
+            manifest = load_manifest(pdir)
+            self.assertEqual(manifest.id, f"builtin.{dir_name}")
+            contribs = manifest.contributes.get("harnesses")
+            self.assertIsInstance(contribs, list)
+            self.assertEqual(contribs[0]["harnessId"], hid)
+            self.assertEqual(contribs[0]["transportSpec"]["mode"], expect_mode)
+            self.assertEqual(bool(contribs[0]["badge"].get("show")), expect_badge)
+            self.assertIn("hookConfigSpec", contribs[0])
+            # Backward-compatibility facade class identity is 100% preserved.
+            self.assertIs(type(ph.get_plugin(hid)), expected_cls)
+
+        sync_res = sync_plugins(self.home)
+        self.assertTrue(sync_res["ok"])
+        synced_by_id = {p["id"]: p for p in sync_res["plugins"]}
+        for dir_name in ("harness-antigravity", "harness-claude", "harness-codex", "harness-cursor"):
+            pid = f"builtin.{dir_name}"
+            self.assertIn(pid, synced_by_id)
+            self.assertEqual(synced_by_id[pid]["status"], "enabled")
+
+    def test_virtual_fifth_harness_normalize_hook_snapshot_and_disk_user_plugin(self) -> None:
+        from core import build_decisions_snapshot, build_overview_snapshot
+        from core import utils as cu
+
+        # Graceful fallback for empty / unknown harnesses stays intact.
+        self.assertEqual(cu.normalize_harness(""), "antigravity")
+        self.assertEqual(cu.normalize_harness(None), "antigravity")
+        self.assertEqual(cu.normalize_harness("totally-unknown"), "antigravity")
+        self.assertEqual(cu.normalize_harness("cursor-ide"), "cursor")
+        self.assertNotIn("windsurf", cu.VALID_HARNESSES)
+
+        # 1. Runtime-registered 5th client works across normalize_harness, Hook SQLite owner, and snapshots.
+        ph.register_plugin(_CustomWindsurfPlugin)
+        self.assertIn("windsurf", cu.VALID_HARNESSES)
+        self.assertEqual(cu.normalize_harness("windsurf"), "windsurf")
+        self.assertEqual(cu.normalize_harness("codeium"), "windsurf")
+        self.assertEqual(cu.normalize_harness("CASCADE-WS"), "windsurf")
+
+        res = self.mod.process_hook_payload(
+            {"windsurf_session_id": "ws-55", "event": "prompt", "prompt": "/dev-lead ws-fifth", "cwd": "/repo/ws"},
+            home=self.home,
+        )
+        self.assertIn("windsurfContext", res)
+        conn = core.open_db(self.home)
+        try:
+            owner = core.get_owner(conn, "ws-fifth")
+            self.assertIsNotNone(owner)
+            self.assertEqual(owner["owner_harness"], "windsurf")
+            core.create_decision(conn, self.home, "ws-fifth", "验证第 5 端快照", decision_id="P1")
+        finally:
+            conn.close()
+
+        dec_snap = build_decisions_snapshot(self.home)
+        ov_snap = build_overview_snapshot(self.home)
+        for snap in (dec_snap, ov_snap):
+            self.assertIn("windsurf", snap["harnesses"])
+            self.assertEqual(snap["harnesses"]["windsurf"]["badge"]["label"], "Windsurf")
+            self.assertEqual(snap["harnesses"]["windsurf"]["transportSpec"]["mode"], "inbox_queued")
+            ws_inst = next(i for i in snap["instances"] if i["name"] == "ws-fifth")
+            self.assertEqual(ws_inst["harness"], "windsurf")
+            self.assertEqual(ws_inst["harnessBadge"]["id"], "windsurf")
+            self.assertEqual(ws_inst["harnessBadge"]["label"], "Windsurf")
+
+        # 2. Disk-installed user plugin under $DEV_LEAD_HOME/plugins/ works automatically in Hook & normalize_harness.
+        user_home = self.root / "user-fifth-home"
+        zed_dir = user_home / "plugins" / "harness-zed"
+        zed_dir.mkdir(parents=True, exist_ok=True)
+        (zed_dir / "dev-lead-plugin.json").write_text(
+            json.dumps(
+                {
+                    "manifestVersion": 1,
+                    "id": "local.harness-zed",
+                    "name": "Zed Harness",
+                    "version": "1.0.0",
+                    "compatibility": {"pluginApiVersion": ">=1.0 <2.0", "requiredCapabilities": ["harness.v1"]},
+                    "runtime": {"mode": "inproc_python", "entry": "entry.py:ZedPlugin"},
+                    "contributes": {
+                        "harnesses": [
+                            {
+                                "harnessId": "zed",
+                                "aliases": ["zed-ide"],
+                                "detectPriority": 18,
+                                "badge": {"id": "zed", "label": "Zed", "tone": "zed", "show": True},
+                                "transportSpec": {"mode": "inbox_queued", "defaultDelivery": "inbox_queued"},
+                                "hookConfigSpec": {
+                                    "configPath": "~/.zed/hooks.json",
+                                    "format": "keyed_object",
+                                    "rootKey": "dev-lead",
+                                    "events": {"prompt": [{"command": "{command}"}]},
+                                },
+                            }
+                        ]
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        (zed_dir / "entry.py").write_text(
+            "from plugins.harnesses.base import HarnessPlugin, NormalizedEvent\n"
+            "class ZedPlugin(HarnessPlugin):\n"
+            "    name = 'zed'\n"
+            "    aliases = ('zed-ide',)\n"
+            "    detect_priority = 18\n"
+            "    def matches_payload(self, raw): return 'zed_session_id' in raw\n"
+            "    def detect_session_id(self, raw): return str(raw.get('zed_session_id') or '').strip()\n"
+            "    def parse_event(self, raw):\n"
+            "        sid = self.detect_session_id(raw)\n"
+            "        return NormalizedEvent(harness=self.name, kind='pre_turn' if sid else 'ignore', session_id=sid, user_input=str(raw.get('prompt') or ''))\n"
+            "    def format_pre_invocation_output(self, inject_messages, user_notices=None, **kw):\n"
+            "        parts = [m for m in (*inject_messages, *(user_notices or [])) if m]\n"
+            "        return {'zedContext': '\\n'.join(parts)} if parts else {}\n"
+            "    def format_pre_tool_use_output(self, decision, reason=''): return {}\n"
+            "    def format_rename_hint(self, title, **kw): return f'Zed: {title}'\n"
+            "    def hook_config_spec(self, hook_cmd): return {'harness': 'zed', 'config_path': '~/.zed/hooks.json', 'format': 'keyed_object', 'events': {'prompt': hook_cmd}}\n",
+            encoding="utf-8",
+        )
+
+        self.assertEqual(cu.normalize_harness("zed-ide", home=user_home), "zed")
+        env = dict(os.environ)
+        env["DEV_LEAD_HOME"] = str(user_home)
+        proc = subprocess.run(
+            [sys.executable, str(HOOK_PATH)],
+            input=json.dumps({"zed_session_id": "zed-s1", "prompt": "/dev-lead zed-proj"}),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        out = json.loads(proc.stdout)
+        self.assertIn("zedContext", out)
+        self.assertIn("实例=zed-proj", out["zedContext"])
+        z_snap = build_decisions_snapshot(user_home)
+        self.assertIn("zed", z_snap["harnesses"])
+        self.assertEqual(z_snap["instances"][0]["harness"], "zed")
+        self.assertEqual(z_snap["instances"][0]["harnessBadge"], {"id": "zed", "label": "Zed", "tone": "zed"})
+
 
 if __name__ == "__main__":
     unittest.main()

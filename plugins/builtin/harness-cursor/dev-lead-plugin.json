@@ -1,0 +1,67 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.harness-cursor",
+  "name": "Cursor Harness",
+  "version": "1.0.0",
+  "description": "Cursor 客户端适配插件，支持 beforeSubmitPrompt/preToolUse Hook 与 SQLite inbox 投递。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["harness.v1"],
+    "optionalCapabilities": []
+  },
+  "runtime": {
+    "mode": "inproc_python",
+    "entry": "entry.py:CursorPlugin",
+    "timeoutMs": 50,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {},
+  "contributes": {
+    "harnesses": [
+      {
+        "harnessId": "cursor",
+        "aliases": ["cursor-ide"],
+        "detectPriority": 20,
+        "installOrder": 30,
+        "badge": {
+          "id": "cursor",
+          "label": "Cursor",
+          "tone": "cursor",
+          "show": true
+        },
+        "transportSpec": {
+          "mode": "inbox_queued",
+          "defaultDelivery": "inbox_queued"
+        },
+        "installMeta": {
+          "installOrder": 30,
+          "defaultSelectedInAuto": false,
+          "autoDetectDir": "~/.cursor",
+          "clientSkillDir": "~/.cursor",
+          "sidecarPlugin": false
+        },
+        "hookConfigSpec": {
+          "configPath": "~/.cursor/hooks.json",
+          "format": "versioned_hooks_array",
+          "version": 1,
+          "commandTemplate": "{quoted_hook_cmd} --harness cursor",
+          "events": {
+            "beforeSubmitPrompt": [
+              {
+                "command": "{command}"
+              }
+            ],
+            "preToolUse": [
+              {
+                "command": "{command}"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

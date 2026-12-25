@@ -18,23 +18,10 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 
-export const VALID_HARNESSES = new Set(['antigravity', 'claude', 'codex', 'cursor']);
-
 const SAFE_NAME_RE = /^[^\s/\\.][^\s/\\]{0,47}$/;
+const SAFE_HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const CONV_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{3,127}$/;
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
-
-const HARNESS_ALIASES = Object.freeze({
-  antigravity: 'antigravity',
-  agy: 'antigravity',
-  claude: 'claude',
-  'claude-code': 'claude',
-  claude_code: 'claude',
-  claudecode: 'claude',
-  codex: 'codex',
-  'openai-codex': 'codex',
-  cursor: 'cursor',
-});
 
 export function getDevLeadHome(overrideHome) {
   const raw = (overrideHome || process.env.DEV_LEAD_HOME || '').trim();
@@ -44,10 +31,22 @@ export function getDevLeadHome(overrideHome) {
   return resolvePath(raw);
 }
 
-export function normalizeHarness(raw, fallback = 'antigravity') {
+export function isValidHarnessId(raw) {
+  if (typeof raw !== 'string') return false;
+  const key = raw.trim().toLowerCase();
+  return Boolean(key) && !key.includes('..') && SAFE_HARNESS_ID_RE.test(key);
+}
+
+export function normalizeHarness(raw, fallback = 'antigravity', { aliases = null } = {}) {
   if (typeof raw === 'string') {
-    const mapped = HARNESS_ALIASES[raw.trim().toLowerCase()];
-    if (mapped) return mapped;
+    const key = raw.trim().toLowerCase();
+    if (key && !key.includes('..') && SAFE_HARNESS_ID_RE.test(key)) {
+      if (aliases && typeof aliases === 'object') {
+        const mapped = aliases instanceof Map ? aliases.get(key) : aliases[key];
+        if (typeof mapped === 'string' && mapped.trim()) return mapped.trim().toLowerCase();
+      }
+      return key;
+    }
   }
   return fallback;
 }

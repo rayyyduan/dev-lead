@@ -1,0 +1,83 @@
+{
+  "manifestVersion": 1,
+  "id": "builtin.harness-antigravity",
+  "name": "Antigravity Harness",
+  "version": "1.0.0",
+  "description": "Antigravity 原生客户端适配插件，支持 PreInvocation/PreToolUse Hook、KaTeX 时间条、user_markdown 提示与 agentapi 投递。",
+  "author": "dev-lead",
+  "dataSchemaVersion": 1,
+  "compatibility": {
+    "pluginApiVersion": ">=1.0 <2.0",
+    "minKernelVersion": "0.5.0",
+    "requiredCapabilities": ["harness.v1"],
+    "optionalCapabilities": []
+  },
+  "runtime": {
+    "mode": "inproc_python",
+    "entry": "entry.py:AntigravityPlugin",
+    "timeoutMs": 50,
+    "failurePolicy": "fail_open"
+  },
+  "permissions": {},
+  "contributes": {
+    "harnesses": [
+      {
+        "harnessId": "antigravity",
+        "aliases": ["agy"],
+        "detectPriority": 10,
+        "installOrder": 10,
+        "badge": {
+          "id": "antigravity",
+          "label": "",
+          "tone": "neutral",
+          "show": false
+        },
+        "transportSpec": {
+          "mode": "agentapi",
+          "defaultDelivery": "agentapi",
+          "fallbackMode": "inbox_queued",
+          "fallbackDisableEnv": "DEV_LEAD_INBOX_FALLBACK",
+          "requiresConversationId": true
+        },
+        "installMeta": {
+          "installOrder": 10,
+          "defaultSelectedInAuto": true,
+          "autoDetectDir": "~/.gemini/config",
+          "clientSkillDir": "",
+          "sidecarPlugin": true,
+          "configDirEnv": "ANTIGRAVITY_CONFIG_DIR",
+          "configFilename": "hooks.json",
+          "legacySkillSubpath": "skills/dev-lead",
+          "legacyHookSubpath": "hooks/dev-lead-hook.py"
+        },
+        "hookConfigSpec": {
+          "configPath": "~/.gemini/config/hooks.json",
+          "format": "keyed_object",
+          "rootKey": "dev-lead",
+          "commandTemplate": "{hook_cmd}",
+          "events": {
+            "PreInvocation": [
+              {
+                "type": "command",
+                "command": "{command}",
+                "timeout": 5
+              }
+            ],
+            "PreToolUse": [
+              {
+                "matcher": "*",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "{command}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}
