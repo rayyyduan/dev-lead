@@ -147,8 +147,9 @@ class TestSchemaAndProjection(unittest.TestCase):
             self.assertEqual(int(conn.execute("PRAGMA busy_timeout").fetchone()[0]), 5000)
             self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 2)
 
-            db_mode = stat.S_IMODE((self.home / "dev-lead.db").stat().st_mode)
-            self.assertEqual(db_mode, 0o600)
+            if os.name != "nt":
+                db_mode = stat.S_IMODE((self.home / "dev-lead.db").stat().st_mode)
+                self.assertEqual(db_mode, 0o600)
 
             r1 = bump_rev(conn, self.home)
             r2 = bump_rev(conn, self.home)
@@ -156,7 +157,8 @@ class TestSchemaAndProjection(unittest.TestCase):
             self.assertEqual(r2, 2)
             rev_file = self.home / ".rev"
             self.assertEqual(rev_file.read_text(encoding="utf-8"), "2\n")
-            self.assertEqual(stat.S_IMODE(rev_file.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(rev_file.stat().st_mode), 0o600)
             self.assertEqual(get_meta(conn, "rev"), "2")
         finally:
             conn.close()
@@ -233,7 +235,8 @@ class TestSchemaAndProjection(unittest.TestCase):
             # One-way readonly state.md projection exists with 0600 and marker.
             state_path = render_state_md(conn, self.home, "web")
             self.assertTrue(is_readonly_projection_file(state_path))
-            self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
             state_text = state_path.read_text(encoding="utf-8")
             self.assertTrue(state_text.startswith(PROJECTION_MARKER))
             self.assertIn("是否启用双色极简主题（文案微调）", state_text)
@@ -745,6 +748,7 @@ class TestCliEndToEnd(unittest.TestCase):
             input=stdin_text,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(proc.returncode, 0, f"CLI failed: args={args}\nstdout={proc.stdout}\nstderr={proc.stderr}")

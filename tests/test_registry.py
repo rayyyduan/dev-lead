@@ -206,6 +206,7 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=True,
         )
         cli_res = json.loads(cli_proc.stdout)

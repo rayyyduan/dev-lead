@@ -616,14 +616,14 @@ class TestRealPluginsEndToEnd(unittest.TestCase):
                 sys.executable, str(CLI_PATH), "--home", str(self.home),
                 "plugin", "install", str(DAILY_BRIEF_SRC), "--approve-permissions",
             ],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         self.assertEqual(inst_proc.returncode, 0, inst_proc.stderr)
 
         # Execute `core/cli.py x daily-brief`
         x_proc = subprocess.run(
             [sys.executable, str(CLI_PATH), "--home", str(self.home), "x", "daily-brief"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         self.assertEqual(x_proc.returncode, 0, x_proc.stderr)
         out = json.loads(x_proc.stdout)
@@ -650,7 +650,7 @@ class TestRealPluginsEndToEnd(unittest.TestCase):
         # Execute with forwarded `--lead dev-core` argument
         x_lead = subprocess.run(
             [sys.executable, str(CLI_PATH), "--home", str(self.home), "x", "daily-brief", "--lead", "dev-core"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         self.assertEqual(x_lead.returncode, 0, x_lead.stderr)
         self.assertEqual(json.loads(x_lead.stdout)["result"]["activeTaskCount"], 1)

@@ -620,6 +620,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         )
         self.assertEqual(proc_bad_text.returncode, 1)
 
+    @unittest.skipIf(os.name == "nt", "Unix .githooks bash scripts require POSIX execution")
     def test_githooks_executable_and_commit_msg_and_pre_commit_hooks(self) -> None:
         for hook_path in (CHECKER_PATH, PRE_COMMIT_HOOK, COMMIT_MSG_HOOK, PRE_PUSH_HOOK):
             self.assertTrue(hook_path.is_file(), f"Missing {hook_path}")
@@ -631,6 +632,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(res_pre_commit.returncode, 0, res_pre_commit.stderr)
@@ -643,6 +645,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(res_good.returncode, 0, res_good.stderr)
@@ -654,10 +657,12 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(res_bad.returncode, 1)
 
+    @unittest.skipIf(os.name == "nt", "Unix .githooks bash scripts require POSIX execution")
     def test_pre_push_hook_enforces_dual_track_main_and_dev_rules(self) -> None:
         head_sha = _git(REPO_ROOT, "rev-parse", "HEAD").stdout.strip()
         parent_sha = _git(REPO_ROOT, "rev-parse", "HEAD~1").stdout.strip()

@@ -12,7 +12,6 @@ Covers:
 
 from __future__ import annotations
 
-import fcntl
 import http.server
 import importlib.util
 import json
@@ -155,6 +154,10 @@ class TestGithubIntakeIntegration(unittest.TestCase):
             encoding="utf-8",
         )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        if os.name == "nt":
+            wrapper = self.root / "mock-gh.cmd"
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+            return wrapper
         return script
 
     def test_github_intake_dedupe_stale_pr_patrol_and_panel_action(self) -> None:
@@ -180,7 +183,7 @@ class TestGithubIntakeIntegration(unittest.TestCase):
         # 1. Run `core/cli.py x github-sync` -> #101 deduped by UNIQUE(ext_ref), #102 inserted, stale PR card written
         proc = subprocess.run(
             [sys.executable, str(CLI_PATH), "--home", str(self.home), "x", "github-sync", "--repo", "rayyyduan/dev-lead"],
-            capture_output=True, text=True, env=env, check=False,
+            capture_output=True, text=True, encoding="utf-8", env=env, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
@@ -243,16 +246,17 @@ class TestWebhookNotifierPumpAndCircuitBreaker(unittest.TestCase):
             finally:
                 conn.close()
 
-            # Single-flight `.pump.lock` skips cleanly if another worker holds the lock
-            lock_path = self.home / PUMP_LOCK_FILENAME
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Single-flight `.pump.lock` skips cleanly if another worker holds the lock (POSIX flock + Windows msvcrt)
+            from core.plugins.pump import _acquire_pump_lock, _release_pump_lock
+
+            lock_fd = _acquire_pump_lock(self.home)
+            self.assertIsNotNone(lock_fd)
+            assert lock_fd is not None
             try:
                 locked_res = pump_events(self.home, plugin_id="builtin.webhook-notifier")
                 self.assertEqual(locked_res.get("skipped"), "locked")
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
+                _release_pump_lock(lock_fd)
 
             # Normal delivery pushes ONLY subscribed events & advances cursor + updates UI health card
             with mock.patch.dict(os.environ, {"DEV_LEAD_WEBHOOK_URL": self.webhook.url}):
@@ -326,8 +330,14 @@ class TestWebhookNotifierPumpAndCircuitBreaker(unittest.TestCase):
                     conn.close()
                 self.assertEqual(spy_popen.call_count, 1)
                 _, kwargs = spy_popen.call_args
-                self.assertTrue(kwargs["start_new_session"])
+                if os.name == "nt":
+                    expected_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                    self.assertEqual(kwargs["creationflags"], expected_flags)
+                else:
+                    self.assertTrue(kwargs["start_new_session"])
                 self.assertEqual(kwargs["env"]["DEV_LEAD_IN_PUMP"], "1")
+                self.assertEqual(kwargs["env"]["PYTHONUTF8"], "1")
+                self.assertEqual(kwargs["env"]["PYTHONIOENCODING"], "utf-8")
 
 
 class TestRepoHealthPatrolAndPreTurnHook(unittest.TestCase):
@@ -365,7 +375,7 @@ class TestRepoHealthPatrolAndPreTurnHook(unittest.TestCase):
                 "plugin", "action", "builtin.repo-health-patrol", "run_now",
                 "--payload", json.dumps({"repo": str(repo)}),
             ],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
         out = json.loads(proc_ok.stdout)
@@ -389,7 +399,7 @@ class TestRepoHealthPatrolAndPreTurnHook(unittest.TestCase):
                 sys.executable, str(CLI_PATH), "--home", str(self.home),
                 "plugin", "action", "builtin.repo-health-patrol", "rm_rf_repo",
             ],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         self.assertNotEqual(proc_bad.returncode, 0)
         self.assertIn("白名单", proc_bad.stderr)

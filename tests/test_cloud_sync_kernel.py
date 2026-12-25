@@ -236,6 +236,7 @@ def _run_cli(home: Path, *args: str, env_extra: dict[str, str] | None = None) ->
         [sys.executable, str(CLI_PATH), "--home", str(home), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
         check=False,
     )
@@ -413,7 +414,8 @@ class TestCloudSyncKernel(unittest.TestCase):
             self.assertTrue(res["applied"])
             bak_path = self.home_a / PRE_SYNC_BACKUP_FILENAME
             self.assertTrue(bak_path.is_file())
-            self.assertEqual(stat.S_IMODE(bak_path.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(bak_path.stat().st_mode), 0o600)
 
             alpha_a = core.get_instance(conn_a, "alpha")
             assert alpha_a is not None
@@ -576,7 +578,8 @@ class TestCloudSyncKernel(unittest.TestCase):
             backup = Path(c["backupPath"])
             self.assertTrue(backup.is_file())
             self.assertEqual(backup.read_text(encoding="utf-8"), "v3 local edit on A\n")
-            self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
         finally:
             conn_a.close()
             conn_b.close()
@@ -821,7 +824,8 @@ class TestCloudSyncKernel(unittest.TestCase):
         rc, exp = _run_cli(self.home_a, "sync", "export", "--out", str(out_file))
         self.assertEqual(rc, 0)
         self.assertTrue(out_file.is_file())
-        self.assertEqual(stat.S_IMODE(out_file.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(out_file.stat().st_mode), 0o600)
         self.assertEqual(exp["counts"]["instances"], 1)
 
         # Dry-run import on B leaves B untouched

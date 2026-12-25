@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
 import stat
 import subprocess
@@ -214,7 +215,8 @@ class TestSchemaV2AndBidirectionalGuard(unittest.TestCase):
             # Hot backup `dev-lead.db.bak-v1` created with 0600 permissions & exact v1 snapshot
             backup_path = self.home / "dev-lead.db.bak-v1"
             self.assertTrue(backup_path.is_file())
-            self.assertEqual(stat.S_IMODE(backup_path.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(backup_path.stat().st_mode), 0o600)
             bak_conn = sqlite3.connect(str(backup_path))
             try:
                 self.assertEqual(int(bak_conn.execute("PRAGMA user_version").fetchone()[0]), 1)
@@ -356,9 +358,14 @@ class TestManifestAndCompatibility(unittest.TestCase):
 
             outside = Path(tmp) / "secret.txt"
             outside.write_text("secret", encoding="utf-8")
-            (pdir / "leak.txt").symlink_to(outside)
-            with self.assertRaises(ManifestError):
-                compute_plugin_tree_sha256(pdir)
+            try:
+                (pdir / "leak.txt").symlink_to(outside)
+            except OSError:
+                if os.name != "nt":
+                    raise
+            else:
+                with self.assertRaises(ManifestError):
+                    compute_plugin_tree_sha256(pdir)
 
 
 class TestStoreQuotasAndCircuitBreaker(unittest.TestCase):
@@ -390,7 +397,8 @@ class TestStoreQuotasAndCircuitBreaker(unittest.TestCase):
 
         # Backup and restore round-trip
         bak = export_plugin_kv_backup(self.conn, self.home, "local.p", tag="v1")
-        self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
         put_plugin_kv(self.conn, "local.p", "k1", {"ok": False}, scope="task:T1")
         restored = restore_plugin_kv_from_backup(self.conn, "local.p", bak)
         self.assertEqual(restored, 1)
@@ -675,7 +683,7 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
         def _cli(*args: str, expect_ok: bool = True) -> dict[str, Any]:
             proc = subprocess.run(
                 [sys.executable, str(CLI_PATH), "--home", str(self.home), *args],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, encoding="utf-8", check=False,
             )
             if expect_ok:
                 self.assertEqual(proc.returncode, 0, proc.stderr)

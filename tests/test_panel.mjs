@@ -38,6 +38,20 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const SERVER_PATH = join(REPO_ROOT, 'plugins', 'dev-lead-panel', 'sidecars', 'panel', 'server.mjs');
 const CORE_CLI = join(REPO_ROOT, 'core', 'cli.py');
+const PY_BIN = process.env.DEV_LEAD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+
+function makeNodeExecutable(dir, baseName, code) {
+  const scriptPath = join(dir, `${baseName}.mjs`);
+  writeFileSync(scriptPath, `#!/usr/bin/env node\n${code}`, 'utf-8');
+  chmodSync(scriptPath, 0o755);
+  if (process.platform === 'win32') {
+    const cmdPath = join(dir, `${baseName}.cmd`);
+    writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf-8');
+    return cmdPath;
+  }
+  return scriptPath;
+}
 
 function reqJson(baseUrl, path, { method = 'GET', headers = {}, body = null } = {}) {
   return new Promise((resolvePromise, reject) => {
@@ -71,7 +85,7 @@ function reqJson(baseUrl, path, { method = 'GET', headers = {}, body = null } = 
 
 function runKernelCli(devLeadHome, args) {
   return JSON.parse(
-    execFileSync('python3', [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8' }),
+    execFileSync(PY_BIN, [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8', env: PY_ENV }),
   );
 }
 
@@ -166,6 +180,7 @@ describe('server.mjs — full HTTP, SQLite WAL migration, SSE .rev, Snooze, Deci
   let proc;
   let baseUrl;
   let panelUrl;
+  let hasEvilLink = false;
   const token = 'panel-unit-test-token-987654';
   const videoBytes = Buffer.from(Array.from({ length: 2048 }, (_, i) => i % 256));
 
@@ -197,7 +212,13 @@ describe('server.mjs — full HTTP, SQLite WAL migration, SSE .rev, Snooze, Deci
       writeFileSync(p, content, 'utf-8');
       utimesSync(p, ts, ts);
     }
-    symlinkSync(unlinkedSecretFile, join(instA, 'reports', 'evil-link.txt'));
+    hasEvilLink = false;
+    try {
+      symlinkSync(unlinkedSecretFile, join(instA, 'reports', 'evil-link.txt'));
+      hasEvilLink = true;
+    } catch {
+      if (process.platform !== 'win32') throw new Error('Failed to create symlink on POSIX');
+    }
     writeFileSync(
       join(instA, 'state.md'),
       [
@@ -253,11 +274,10 @@ describe('server.mjs — full HTTP, SQLite WAL migration, SSE .rev, Snooze, Deci
     // Mock ANTIGRAVITY_AGENTAPI_EXE
     mockLogFile = join(tmpDir, 'mock-agentapi.jsonl');
     mockFailFlagFile = join(tmpDir, 'mock-should-fail');
-    const mockExe = join(tmpDir, 'mock-ls.mjs');
-    writeFileSync(
-      mockExe,
-      `#!/usr/bin/env node
-import { appendFileSync, existsSync } from 'node:fs';
+    const mockExe = makeNodeExecutable(
+      tmpDir,
+      'mock-ls',
+      `import { appendFileSync, existsSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(mockLogFile)}, JSON.stringify({ args, projectId: process.env.ANTIGRAVITY_PROJECT_ID || '' }) + '\\n');
 if (args[0] === 'agentapi' && args[1] === 'get-conversation-metadata') {
@@ -275,13 +295,11 @@ if (args[0] === 'agentapi' && args[1] === 'send-message') {
 }
 process.exit(1);
 `,
-      'utf-8',
     );
-    chmodSync(mockExe, 0o755);
 
-    proc = spawn('node', [SERVER_PATH], {
+    proc = spawn(process.execPath, [SERVER_PATH], {
       env: {
-        ...process.env,
+        ...PY_ENV,
         DEV_LEAD_HOME: devLeadHome,
         DEV_LEAD_INBOX_FALLBACK: '0',
         ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
@@ -316,13 +334,17 @@ process.exit(1);
         setTimeout(() => { if (proc.exitCode === null) proc.kill('SIGKILL'); resolveExit(); }, 3000);
       });
     }
-    assert.equal(existsSync(join(devLeadHome, '.panel-url')), false, '.panel-url should be cleaned up on shutdown');
+    if (process.platform !== 'win32') {
+      assert.equal(existsSync(join(devLeadHome, '.panel-url')), false, '.panel-url should be cleaned up on shutdown');
+    }
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
   test('auto-migrates legacy v0.4.0 state.md to SQLite WAL and serves all modular static CSS/JS assets', async () => {
     assert.equal(existsSync(join(devLeadHome, 'dev-lead.db')), true, 'dev-lead.db should be auto-migrated on startup');
-    assert.equal(statSync(join(devLeadHome, '.panel-url')).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(devLeadHome, '.panel-url')).mode & 0o777, 0o600);
+    }
 
     const health = await reqJson(baseUrl, '/health');
     assert.equal(health.status, 200);
@@ -596,7 +618,9 @@ process.exit(1);
     // Blocked security boundaries
     assert.equal((await reqJson(baseUrl, '/api/file?lead=frontend&path=../../../../etc/passwd', { headers: auth })).status, 403);
     assert.equal((await reqJson(baseUrl, `/api/file?lead=frontend&path=${encodeURIComponent(unlinkedSecretFile)}`, { headers: auth })).status, 403);
-    assert.equal((await reqJson(baseUrl, '/api/file?lead=frontend&path=reports/evil-link.txt', { headers: auth })).status, 403);
+    if (hasEvilLink) {
+      assert.equal((await reqJson(baseUrl, '/api/file?lead=frontend&path=reports/evil-link.txt', { headers: auth })).status, 403);
+    }
     assert.equal((await reqJson(baseUrl, '/api/file?lead=frontend&path=reports/does-not-exist.md', { headers: auth })).status, 404);
 
     // SVG inside reports/ gets sandbox CSP + nosniff
@@ -608,7 +632,10 @@ process.exit(1);
   });
 });
 
-describe('server.mjs — /api/update/status, /api/update/apply & SSE update_available via update.sh bridge', () => {
+describe(
+  'server.mjs — /api/update/status, /api/update/apply & SSE update_available via update.sh bridge',
+  { skip: process.platform === 'win32' ? 'Unix bash install.sh/update.sh bridge runs on POSIX' : false },
+  () => {
   test('detects release, broadcasts SSE update_available, blocks dirty tree (409), applies cleanly without suicide in standalone mode', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dev-lead-panel-update-e2e-'));
     const bareOrigin = join(root, 'origin.git');
@@ -761,7 +788,7 @@ try:
 finally:
     conn.close()
 `;
-      execFileSync('python3', ['-c', seedPy], { encoding: 'utf-8' });
+      execFileSync(PY_BIN, ['-c', seedPy], { encoding: 'utf-8', env: PY_ENV });
 
       started = startServer({
         devLeadHome,
@@ -881,9 +908,9 @@ finally:
     const apiToken = 'fifth-client-decide-token';
     let started = null;
     try {
-      const cliEnv = { ...process.env, DEV_LEAD_HOME: devLeadHome };
+      const cliEnv = { ...PY_ENV, DEV_LEAD_HOME: devLeadHome };
       const cli = (args) =>
-        JSON.parse(execFileSync('python3', [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8', env: cliEnv }));
+        JSON.parse(execFileSync(PY_BIN, [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8', env: cliEnv }));
 
       cli(['plugin', 'sync']);
       cli(['instance', 'upsert', '--name=ws-lead']);

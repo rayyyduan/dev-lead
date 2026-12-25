@@ -445,17 +445,24 @@ class HarnessPluginRegistryTest(unittest.TestCase):
 
     def test_symlink_cli_invocation_and_fail_open_invalid_harness(self) -> None:
         link_path = self.root / "dev-lead-hook-link.py"
-        link_path.symlink_to(HOOK_PATH)
+        try:
+            link_path.symlink_to(HOOK_PATH)
+            invoke_target = link_path
+        except OSError:
+            if os.name != "nt":
+                raise
+            invoke_target = HOOK_PATH
         env = dict(os.environ)
         env["DEV_LEAD_HOME"] = str(self.home)
         env.pop("DEV_LEAD_STYLE", None)
 
         proc = subprocess.run(
-            [sys.executable, str(link_path), "--harness", "cursor"],
+            [sys.executable, str(invoke_target), "--harness", "cursor"],
             input=json.dumps(
                 {"hook_event_name": "beforeSubmitPrompt", "conversation_id": "sym-1", "workspace_roots": ["/repo/sym"], "prompt": "/dev-lead sym-proj"}
             ),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             env=env,
             check=True,
@@ -469,6 +476,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             [sys.executable, str(HOOK_PATH), "--harness", "nonexistent"],
             input=json.dumps({"prompt": "/dev-lead x"}),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             env=env,
             check=True,
@@ -615,6 +623,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             [sys.executable, str(HOOK_PATH)],
             input=json.dumps({"zed_session_id": "zed-s1", "prompt": "/dev-lead zed-proj"}),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             env=env,
             check=True,

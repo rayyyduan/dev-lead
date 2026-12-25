@@ -42,10 +42,24 @@ import { startServer } from '../plugins/dev-lead-panel/sidecars/panel/server.mjs
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const CORE_CLI = join(REPO_ROOT, 'core', 'cli.py');
+const PY_BIN = process.env.DEV_LEAD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+
+function makeNodeExecutable(dir, baseName, code) {
+  const scriptPath = join(dir, `${baseName}.mjs`);
+  writeFileSync(scriptPath, `#!/usr/bin/env node\n${code}`, 'utf-8');
+  chmodSync(scriptPath, 0o755);
+  if (process.platform === 'win32') {
+    const cmdPath = join(dir, `${baseName}.cmd`);
+    writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf-8');
+    return cmdPath;
+  }
+  return scriptPath;
+}
 
 function runCoreCli(devLeadHome, args) {
   return JSON.parse(
-    execFileSync('python3', [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8', timeout: 5_000 }),
+    execFileSync(PY_BIN, [CORE_CLI, `--home=${devLeadHome}`, ...args], { encoding: 'utf-8', env: PY_ENV, timeout: 5_000 }),
   );
 }
 
@@ -61,7 +75,7 @@ try:
 finally:
     conn.close()
 `;
-  return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf-8', timeout: 5_000 }));
+  return JSON.parse(execFileSync(PY_BIN, ['-c', py], { encoding: 'utf-8', env: PY_ENV, timeout: 5_000 }));
 }
 
 function reqJson(baseUrl, path, { method = 'GET', headers = {}, body = null } = {}) {
@@ -186,17 +200,14 @@ describe('transport.mjs — resolveTransport, Antigravity agentapi/fallback, and
 
       // Real slow mock CLI that records argv & sleeps 1.5s: detached wakeup MUST return immediately (< 1s)
       const wakeLog = join(home, 'wake-argv.json');
-      const slowMockClaude = join(home, 'mock-claude.mjs');
-      writeFileSync(
-        slowMockClaude,
-        `#!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+      const slowMockClaude = makeNodeExecutable(
+        home,
+        'mock-claude',
+        `import { writeFileSync } from 'node:fs';
 writeFileSync(${JSON.stringify(wakeLog)}, JSON.stringify(process.argv.slice(2)));
 setTimeout(() => {}, 1500);
 `,
-        'utf-8',
       );
-      chmodSync(slowMockClaude, 0o755);
 
       const t0 = Date.now();
       const claudeRes = await dispatchDecision({
@@ -270,18 +281,15 @@ describe('Multi-harness HTTP Sidecar + SQLite WAL cross-language E2E', () => {
     let started = null;
 
     try {
-      const mockAgyExe = join(tmpRoot, 'mock-agy.mjs');
-      writeFileSync(
-        mockAgyExe,
-        `#!/usr/bin/env node
-const args = process.argv.slice(2);
+      const mockAgyExe = makeNodeExecutable(
+        tmpRoot,
+        'mock-agy',
+        `const args = process.argv.slice(2);
 if (args[1] === 'get-conversation-metadata') { console.log(JSON.stringify({ response: { conversationMetadata: { metadata: { projectId: 'proj-agy-1' } } } })); process.exit(0); }
 if (args[1] === 'send-message') { console.log(JSON.stringify({ response: { delivered: true } })); process.exit(0); }
 process.exit(1);
 `,
-        'utf-8',
       );
-      chmodSync(mockAgyExe, 0o755);
       process.env.ANTIGRAVITY_AGENTAPI_EXE = mockAgyExe;
 
       // Seed 4 instances directly into SQLite WAL kernel via core/cli.py
@@ -442,9 +450,9 @@ describe('Declarative 5th harness plugin — snapshot badge metadata & transport
       );
 
       // Kernel CLI normalizes windsurf, syncs plugin, and emits declarative `harnesses` in snapshots
-      const env = { ...process.env, DEV_LEAD_HOME: tmpHome };
+      const env = { ...PY_ENV, DEV_LEAD_HOME: tmpHome };
       const runCliWithEnv = (args) =>
-        JSON.parse(execFileSync('python3', [CORE_CLI, `--home=${tmpHome}`, ...args], { encoding: 'utf-8', env, timeout: 5_000 }));
+        JSON.parse(execFileSync(PY_BIN, [CORE_CLI, `--home=${tmpHome}`, ...args], { encoding: 'utf-8', env, timeout: 5_000 }));
 
       runCliWithEnv(['plugin', 'sync']);
       runCliWithEnv(['instance', 'upsert', '--name=ws-lead']);

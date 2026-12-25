@@ -101,7 +101,7 @@ def _invoke_plugin(
     """Run `<plugin_dir>/bin/run.py` through kernel `build_sanitized_env` and `subprocess_stdio`."""
     manifest = load_manifest(plugin_dir)
     entry = plugin_dir / "bin" / "run.py"
-    home_dir = Path("/tmp/dev-lead-test-home")
+    home_dir = Path(tempfile.gettempdir()) / "dev-lead-test-home"
     req = {
         "protocolVersion": "1.0",
         "pluginId": manifest.id,
@@ -112,10 +112,14 @@ def _invoke_plugin(
     }
     raw_env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": os.environ.get("HOME", tempfile.gettempdir()),
         "LANG": "C.UTF-8",
         "UNDECLARED_LEAK_TOKEN": "should-never-reach-plugin",
     }
+    if os.name == "nt":
+        for win_key in ("SYSTEMROOT", "COMSPEC", "USERPROFILE", "TEMP", "TMP", "PATHEXT", "WINDIR", "APPDATA", "LOCALAPPDATA"):
+            if win_key in os.environ:
+                raw_env[win_key] = os.environ[win_key]
     if env:
         raw_env.update(env)
     sanitized_env = build_sanitized_env(
@@ -853,9 +857,14 @@ except urllib.error.HTTPError as exc:
                 encoding="utf-8",
             )
             fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+            gh_bin = fake_gh
+            if os.name == "nt":
+                gh_cmd = Path(td) / "fake-gh.cmd"
+                gh_cmd.write_text(f'@echo off\r\n"{sys.executable}" "{fake_gh}" %*\r\n', encoding="utf-8")
+                gh_bin = gh_cmd
 
             # authMode=auto with NO token env var falls back cleanly to gh CLI
-            env = {"DEV_LEAD_GH_BIN": str(fake_gh)}
+            env = {"DEV_LEAD_GH_BIN": str(gh_bin)}
             cfg = self._cfg(authMode="auto", apiBaseUrl="https://api.github.com", allowInsecureHttp=False)
             r_probe, _, _ = _invoke_plugin(GITHUB_PLUGIN_DIR, "sync.probe", config=cfg, env=env)
             self.assertTrue(r_probe["ok"], r_probe)
@@ -1285,11 +1294,15 @@ class TestTwoMachineFullPipeline(unittest.TestCase):
         plugin_id = f"builtin.sync-{backend_id}"
         clean_env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": os.environ.get("HOME", "/tmp"),
+            "HOME": os.environ.get("HOME", tempfile.gettempdir()),
             "LANG": "C.UTF-8",
             "DEV_LEAD_DISABLE_ASYNC_PUMP": "1",
             **env_vars,
         }
+        if os.name == "nt":
+            for win_key in ("SYSTEMROOT", "COMSPEC", "USERPROFILE", "TEMP", "TMP", "PATHEXT", "WINDIR", "APPDATA", "LOCALAPPDATA"):
+                if win_key in os.environ and win_key not in clean_env:
+                    clean_env[win_key] = os.environ[win_key]
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, clean_env, clear=True):
             home_a = Path(td) / "cloud-machine-a"
             home_b = Path(td) / "local-machine-b"

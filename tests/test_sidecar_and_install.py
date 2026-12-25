@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -102,13 +103,18 @@ class SidecarServerTest(unittest.TestCase):
             encoding="utf-8",
         )
         self.mock_exe.chmod(self.mock_exe.stat().st_mode | stat.S_IXUSR)
+        mock_exe_bin = self.mock_exe
+        if os.name == "nt":
+            mock_cmd = self.root / "mock-language-server.cmd"
+            mock_cmd.write_text(f'@echo off\r\n"{sys.executable}" "{self.mock_exe}" %*\r\n', encoding="utf-8")
+            mock_exe_bin = mock_cmd
 
         self.port = _pick_free_port()
         env = dict(os.environ)
         env["DEV_LEAD_HOME"] = str(self.dev_lead_home)
         env["ANTIGRAVITY_SIDECAR_WEB_PORT"] = str(self.port)
         env["ANTIGRAVITY_SIDECAR_UI_TOKEN"] = self.token
-        env["ANTIGRAVITY_AGENTAPI_EXE"] = str(self.mock_exe)
+        env["ANTIGRAVITY_AGENTAPI_EXE"] = str(mock_exe_bin)
         env["ANTIGRAVITY_LS_ADDRESS"] = "127.0.0.1:9999"
         env["ANTIGRAVITY_CSRF_TOKEN"] = "mock-csrf"
 
@@ -118,6 +124,8 @@ class SidecarServerTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.panel_url = self._wait_for_panel_url()
 
@@ -153,8 +161,9 @@ class SidecarServerTest(unittest.TestCase):
         # 1. /health accessible without token on the exact host-assigned port; .panel-url includes token & 0600 mode
         expected_panel_url = f"http://127.0.0.1:{self.port}/?token={self.token}"
         self.assertEqual(self.panel_url, expected_panel_url)
-        panel_url_mode = stat.S_IMODE((self.dev_lead_home / ".panel-url").stat().st_mode)
-        self.assertEqual(panel_url_mode, 0o600)
+        if os.name != "nt":
+            panel_url_mode = stat.S_IMODE((self.dev_lead_home / ".panel-url").stat().st_mode)
+            self.assertEqual(panel_url_mode, 0o600)
         base_url = f"http://127.0.0.1:{self.port}"
         status, _, body = _http_request(f"{base_url}/health")
         self.assertEqual(status, 200)
@@ -250,12 +259,17 @@ class SidecarServerTest(unittest.TestCase):
             )
             self.assertEqual(status_blk, 404, f"/api/media must block {blocked}")
 
-        # 10. Graceful shutdown cleans up .panel-url
+        # 10. Graceful shutdown cleans up .panel-url (POSIX SIGTERM; Windows TerminateProcess cannot be caught)
         self.proc.terminate()
         self.proc.wait(timeout=5)
-        self.assertFalse((self.dev_lead_home / ".panel-url").exists())
+        if os.name != "nt":
+            self.assertFalse((self.dev_lead_home / ".panel-url").exists())
 
 
+@unittest.skipIf(
+    os.name == "nt",
+    "Unix bash installer/launcher scripts (.sh) run on POSIX; cross-platform installer.py tested in test_cross_platform_matrix.py",
+)
 class InstallUninstallSandboxTest(unittest.TestCase):
     def test_idempotent_install_and_clean_uninstall_preserve_siblings_and_data(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
