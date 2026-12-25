@@ -423,6 +423,38 @@ class DevLeadHookE2ETest(unittest.TestCase):
         bad = subprocess.run([sys.executable, str(HOOK_PATH)], input="{bad-json", text=True, capture_output=True, env=env, check=True)
         self.assertEqual(json.loads(bad.stdout), {})
 
+    def test_claude_session_start_compact_before_boundary_deduplicates_recovery(self) -> None:
+        tr = self.root / "claude-sess.jsonl"
+        _append_jsonl(tr, {"type": "user", "message": {"role": "user", "content": "/dev-lead cmp-dedup"}})
+        res1 = self.mod.process_hook_payload(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "cl-cmp-1", "transcript_path": str(tr), "prompt": "/dev-lead cmp-dedup"},
+            home=self.home,
+        )
+        self.assertIn("触发=create", res1["hookSpecificOutput"]["additionalContext"])
+
+        # Real Claude Code 2.1.x fires SessionStart(source="compact") BEFORE flushing compact_boundary.
+        res_ss = self.mod.process_hook_payload(
+            {"hook_event_name": "SessionStart", "source": "compact", "session_id": "cl-cmp-1", "transcript_path": str(tr)},
+            home=self.home,
+        )
+        self.assertIn("触发=compact", res_ss["hookSpecificOutput"]["additionalContext"])
+
+        # Now Claude flushes compact_boundary, followed by next UserPromptSubmit -> MUST NOT re-inject!
+        _append_jsonl(tr, {"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"})
+        res_next = self.mod.process_hook_payload(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "cl-cmp-1", "transcript_path": str(tr), "prompt": "压缩后继续"},
+            home=self.home,
+        )
+        self.assertEqual(res_next, {})
+
+        # A subsequent transcript-only compact_boundary (without SessionStart) MUST still recover!
+        _append_jsonl(tr, {"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted again"})
+        res_fallback = self.mod.process_hook_payload(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "cl-cmp-1", "transcript_path": str(tr), "prompt": "二次压缩后继续"},
+            home=self.home,
+        )
+        self.assertIn("触发=compact", res_fallback["hookSpecificOutput"]["additionalContext"])
+
 
 if __name__ == "__main__":
     unittest.main()

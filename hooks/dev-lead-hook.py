@@ -125,7 +125,8 @@ def _check_handoff(
 
 def _run_compact(
     conn: sqlite3.Connection, home: Path, plugin: HarnessPlugin, ev: NormalizedEvent,
-    lead: str, binding: dict[str, Any], hs: dict[str, Any], scan: dict[str, Any], *, manual_bind: bool,
+    lead: str, binding: dict[str, Any], hs: dict[str, Any], scan: dict[str, Any], *,
+    manual_bind: bool, pending_boundary_consume: bool = False,
 ) -> str:
     health, inst = core.evaluate_instance_health(conn, home, lead), (core.get_instance(conn, lead) or {})
     prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
@@ -136,6 +137,7 @@ def _run_compact(
         "initialized_lead": lead, "handed_off_notified": False,
         "last_checkpoint_step": scan["max_checkpoint_step"], "last_prefs_hash": prefs_hash,
         "notified_ready_summaries": _ready_sigs(health),
+        "pending_compact_boundary_consume": bool(pending_boundary_consume),
     })
     if needs_rename:
         hs["rename_prompted_for"] = lead
@@ -187,7 +189,12 @@ def _handle_post_compact(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path)
         scan = plugin.scan_transcript(ev.transcript_path, hs)
         if (handoff_out := _check_handoff(conn, home, plugin, ev, lead, hs)) is not None:
             return handoff_out
-        msg = _run_compact(conn, home, plugin, ev, lead, binding, hs, scan, manual_bind=(hs.get("initialized_lead") != lead))
+        prev_cp = int(hs.get("last_checkpoint_step", -1))
+        msg = _run_compact(
+            conn, home, plugin, ev, lead, binding, hs, scan,
+            manual_bind=(hs.get("initialized_lead") != lead),
+            pending_boundary_consume=(scan["max_checkpoint_step"] <= prev_cp),
+        )
         return plugin.format_pre_invocation_output([msg], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
     finally:
         conn.close()
@@ -237,7 +244,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             title_synced = (not already_confirmed) and bool(ev.session_title and ev.session_title == title)
             needs_rename = not (already_confirmed or title_synced)
             health = core.evaluate_instance_health(conn, home, target)
-            hs.update({"initialized_lead": target, "last_checkpoint_step": scan["max_checkpoint_step"], "last_prefs_hash": prefs_hash, "handed_off_notified": False, "notified_ready_summaries": _ready_sigs(health)})
+            hs.update({"initialized_lead": target, "last_checkpoint_step": scan["max_checkpoint_step"], "last_prefs_hash": prefs_hash, "handed_off_notified": False, "notified_ready_summaries": _ready_sigs(health), "pending_compact_boundary_consume": False})
             if needs_rename:
                 hs["rename_prompted_for"] = target
             core.bind_session(conn, home, ev.session_id, target, harness=ev.harness, hook_state=hs)
@@ -258,6 +265,11 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         title = format_session_title(bound, inst.get("header", ""), style=style)
         confirmed = _is_rename_confirmed(conn, home, ev, bound, title, binding)
         manual_bind, compacted = hs.get("initialized_lead") != bound, scan["max_checkpoint_step"] > int(hs.get("last_checkpoint_step", -1))
+        if hs.get("pending_compact_boundary_consume"):
+            hs["pending_compact_boundary_consume"] = False
+            if compacted:
+                hs["last_checkpoint_step"] = scan["max_checkpoint_step"]
+                compacted = False
         health = core.evaluate_instance_health(conn, home, bound)
 
         if manual_bind and not compacted:
