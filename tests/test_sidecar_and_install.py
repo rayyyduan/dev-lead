@@ -293,6 +293,8 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             env = dict(os.environ)
             env["HOME"] = str(fake_home)
             env.pop("ANTIGRAVITY_CONFIG_DIR", None)
+            env.pop("CLAUDE_CONFIG_DIR", None)
+            env.pop("CODEX_HOME", None)
             env.pop("DEV_LEAD_HOME", None)
             env.pop("DEV_LEAD_SKILL_DIR", None)
             env.pop("DEV_LEAD_LINK_ALL_CLIENTS", None)
@@ -1052,6 +1054,49 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             self.assertEqual(res["status"], "synced_local")
             self.assertFalse(res["pluginSync"]["ok"])
             self.assertIn("simulated sync failure", res["pluginSync"]["warning"])
+
+    def test_custom_codex_home_and_claude_config_dir_install_and_uninstall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            fake_home = root / "home"
+            custom_claude = root / "ext" / "claude-cfg"
+            custom_codex = root / "ext" / "codex-cfg"
+            fake_home.mkdir(parents=True)
+            custom_claude.mkdir(parents=True)
+            custom_codex.mkdir(parents=True)
+
+            env = self._clean_sandbox_env(fake_home)
+            env["CLAUDE_CONFIG_DIR"] = str(custom_claude)
+            env["CODEX_HOME"] = str(custom_codex)
+
+            # Auto-detect must discover custom CLAUDE_CONFIG_DIR and CODEX_HOME without touching ~/.claude or ~/.codex.
+            subprocess.run(["bash", str(INSTALL_SH), "--harness", "auto"], env=env, check=True, capture_output=True, text=True)
+
+            claude_cfg = custom_claude / "settings.json"
+            codex_cfg = custom_codex / "hooks.json"
+            self.assertTrue(claude_cfg.is_file())
+            self.assertTrue(codex_cfg.is_file())
+            self.assertFalse((fake_home / ".claude").exists())
+            self.assertFalse((fake_home / ".codex").exists())
+
+            claude_skill = custom_claude / "skills" / "dev-lead"
+            codex_skill = custom_codex / "skills" / "dev-lead"
+            self.assertTrue(claude_skill.is_symlink() or claude_skill.is_dir())
+            self.assertTrue(codex_skill.is_symlink() or codex_skill.is_dir())
+            self.assertEqual(claude_skill.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+            self.assertEqual(codex_skill.resolve(), (REPO_ROOT / "skills" / "dev-lead").resolve())
+
+            claude_data = json.loads(claude_cfg.read_text(encoding="utf-8"))
+            codex_data = json.loads(codex_cfg.read_text(encoding="utf-8"))
+            self.assertIn("dev-lead-hook.py", json.dumps(claude_data))
+            self.assertIn("dev-lead-hook.py", json.dumps(codex_data))
+
+            # Uninstall cleans hooks and skill links inside custom directories.
+            subprocess.run(["bash", str(UNINSTALL_SH)], env=env, check=True, capture_output=True, text=True)
+            self.assertNotIn("dev-lead-hook.py", claude_cfg.read_text(encoding="utf-8"))
+            self.assertNotIn("dev-lead-hook.py", codex_cfg.read_text(encoding="utf-8"))
+            self.assertFalse(claude_skill.exists() or claude_skill.is_symlink())
+            self.assertFalse(codex_skill.exists() or codex_skill.is_symlink())
 
 
 if __name__ == "__main__":

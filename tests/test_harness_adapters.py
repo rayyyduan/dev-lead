@@ -738,6 +738,79 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertEqual(z_snap["instances"][0]["harness"], "zed")
         self.assertEqual(z_snap["instances"][0]["harnessBadge"], {"id": "zed", "label": "Zed", "tone": "zed"})
 
+    def test_real_codex_0180_payload_detection_and_rollout_transcript_scan(self) -> None:
+        """Verify verbatim Codex 0.180.0 stdin JSON (turn_id + rollout-*.jsonl) and rollout item_completed scanning."""
+        codex_prompt = {
+            "session_id": "01a2ad7f-70bd-7d03-8aed-17d64f9ada1c",
+            "turn_id": "01a2ad7f-70cf-7562-89af-41b3de161ccd",
+            "transcript_path": str(self.root / ".codex" / "sessions" / "rollout-2026-12-25T13-59-00-01a2ad7f.jsonl"),
+            "cwd": "/repo/codex-real",
+            "hook_event_name": "UserPromptSubmit",
+            "model": "gpt-5.4",
+            "permission_mode": "bypassPermissions",
+            "prompt": "/dev-lead codex-real",
+        }
+        detected = ph.detect_plugin(codex_prompt)
+        self.assertIsInstance(detected, ph.CodexPlugin)
+        ev = detected.parse_event(codex_prompt)
+        self.assertEqual((ev.harness, ev.kind, ev.session_id, ev.user_input), ("codex", "pre_turn", "01a2ad7f-70bd-7d03-8aed-17d64f9ada1c", "/dev-lead codex-real"))
+
+        # Even without turn_id, rollout-*.jsonl transcript_path must identify Codex without hijacking Claude <uuid>.jsonl.
+        rollout_only = {
+            "session_id": "01a2ad7f-70bd-7d03-8aed-17d64f9ada1c",
+            "transcript_path": "/home/u/.codex/sessions/2026/12/25/rollout-2026-12-25T13-59-00-01a2ad7f.jsonl",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"},
+        }
+        self.assertIsInstance(ph.detect_plugin(rollout_only), ph.CodexPlugin)
+
+        claude_real = {
+            "session_id": "f2715b2d-b498-4ac8-acdb-a9af4faac423",
+            "transcript_path": "/home/u/.claude/projects/-tmp-work/f2715b2d-b498-4ac8-acdb-a9af4faac423.jsonl",
+            "cwd": "/tmp/work",
+            "prompt_id": "daa4f645-3614-4500-89e3-0e587f0571c7",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "/dev-lead claude-real",
+        }
+        self.assertIsInstance(ph.detect_plugin(claude_real), ph.ClaudePlugin)
+
+        rollout_file = self.root / "rollout-2026-12-25T14-01-21-01a2ad81.jsonl"
+        _append_jsonl(
+            rollout_file,
+            {
+                "timestamp": "2026-12-25T14:01:21.124Z",
+                "ordinal": 8,
+                "type": "event_msg",
+                "payload": {
+                    "type": "item_completed",
+                    "thread_id": "01a2ad81-977a-78b0-87cc-324d9125e562",
+                    "turn_id": "01a2ad81-978d-7d42-ab03-2c5a3724257a",
+                    "item": {
+                        "type": "UserMessage",
+                        "id": "01a2ad81-97e2-7353-83b6-7eeb065da82b",
+                        "content": [{"type": "text", "text": "/dev-lead demo-rollout", "text_elements": []}],
+                    },
+                },
+            },
+        )
+        _append_jsonl(
+            rollout_file,
+            {
+                "timestamp": "2026-12-25T14:01:21.151Z",
+                "ordinal": 11,
+                "type": "token_usage_record",
+                "payload": {
+                    "usage": {"input_tokens": 234, "cached_input_tokens": 0, "output_tokens": 12, "total_tokens": 246}
+                },
+            },
+        )
+        hs: dict[str, Any] = {}
+        scan = detected.scan_transcript(str(rollout_file), hs)
+        self.assertEqual(scan["latest_user_step"], 1)
+        self.assertEqual(scan["latest_user_text"], "/dev-lead demo-rollout")
+        self.assertEqual(scan["latest_context_tokens"], 234)
+
 
 if __name__ == "__main__":
     unittest.main()

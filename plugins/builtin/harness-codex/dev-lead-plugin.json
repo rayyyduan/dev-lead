@@ -45,7 +45,9 @@
           "defaultSelectedInAuto": false,
           "autoDetectDir": "~/.codex",
           "clientSkillDir": "~/.codex",
-          "sidecarPlugin": false
+          "sidecarPlugin": false,
+          "configDirEnv": "CODEX_HOME",
+          "configFilename": "hooks.json"
         },
         "hookConfigSpec": {
           "configPath": "~/.codex/hooks.json",

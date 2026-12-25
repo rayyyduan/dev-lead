@@ -676,6 +676,8 @@ describe(
       execFileSync('git', ['clone', '--quiet', bareOrigin, localRepo], { encoding: 'utf-8' });
       const installEnv = { ...process.env, HOME: fakeHome, DEV_LEAD_HOME: devLeadHome };
       delete installEnv.ANTIGRAVITY_CONFIG_DIR;
+      delete installEnv.CLAUDE_CONFIG_DIR;
+      delete installEnv.CODEX_HOME;
       delete installEnv.DEV_LEAD_SKILL_DIR;
       delete installEnv.DEV_LEAD_LINK_ALL_CLIENTS;
       delete installEnv.DEV_LEAD_LINK_PLUGIN;

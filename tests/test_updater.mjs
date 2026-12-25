@@ -111,6 +111,8 @@ function createSandbox({ initialVersion = '0.3.0', installFlags = [] } = {}) {
     const env = { ...process.env, HOME: fakeHome, DEV_LEAD_HOME: devLeadHome, ...extra };
     for (const k of [
       'ANTIGRAVITY_CONFIG_DIR',
+      'CLAUDE_CONFIG_DIR',
+      'CODEX_HOME',
       'DEV_LEAD_SKILL_DIR',
       'DEV_LEAD_LINK_ALL_CLIENTS',
       'DEV_LEAD_LINK_PLUGIN',

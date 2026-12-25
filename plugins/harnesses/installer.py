@@ -47,6 +47,17 @@ def _discover_ordered_harnesses(repo_dir: Path, dev_lead_home: Path) -> list[dic
     )
 
 
+def _resolve_client_dir(meta: dict[str, Any], key: str, home_dir: Path) -> Path | None:
+    if not meta.get("sidecarPlugin"):
+        env_var = str(meta.get("configDirEnv") or "").strip()
+        if env_var:
+            override = os.environ.get(env_var, "").strip()
+            if override:
+                return expand_home(override, home_dir)
+    raw = str(meta.get(key) or "").strip()
+    return expand_home(raw, home_dir) if raw else None
+
+
 def _resolve_selected_harnesses(
     ordered: list[dict[str, Any]],
     harness_spec: str,
@@ -96,8 +107,8 @@ def _resolve_selected_harnesses(
     if is_auto:
         for c in ordered:
             meta = c.get("installMeta") or {}
-            auto_dir = str(meta.get("autoDetectDir") or "").strip()
-            if link_all_clients or (auto_dir and expand_home(auto_dir, home_dir).is_dir()):
+            auto_dir = _resolve_client_dir(meta, "autoDetectDir", home_dir)
+            if link_all_clients or (auto_dir is not None and auto_dir.is_dir()):
                 _add(c["harnessId"])
 
     if is_auto or is_all:
@@ -139,13 +150,19 @@ def _link_dir_or_copy(link_path: Path, target: Path, *, copy_src: Path) -> bool:
         return False
 
 
-def _link_client_skill(tool_dir: Path, skill_src: Path) -> None:
+def _link_client_skill(tool_dir: Path, skill_src: Path, skill_dst: Path | None = None) -> None:
     skills_dir = tool_dir / "skills"
     link_path = skills_dir / "dev-lead"
     skills_dir.mkdir(parents=True, exist_ok=True)
     if link_path.is_symlink() or link_path.exists():
         _remove_path(link_path)
-    rel_target = Path("..", "..", ".agents", "skills", "dev-lead")
+    if skill_dst is not None:
+        try:
+            rel_target = Path(os.path.relpath(skill_dst, skills_dir))
+        except ValueError:
+            rel_target = skill_dst
+    else:
+        rel_target = Path("..", "..", ".agents", "skills", "dev-lead")
     linked = _link_dir_or_copy(link_path, rel_target, copy_src=skill_src)
     suffix = f" -> {rel_target}" if linked else " (copied; symlink privilege unavailable)"
     print(f"  [ok] Link   -> {link_path}{suffix}")
@@ -223,11 +240,10 @@ def cmd_install(args: argparse.Namespace) -> int:
     if not custom_skill:
         for c in ordered:
             meta = c.get("installMeta") or {}
-            raw_dir = str(meta.get("clientSkillDir") or "").strip()
-            if raw_dir:
-                cdir = expand_home(raw_dir, home_dir)
+            cdir = _resolve_client_dir(meta, "clientSkillDir", home_dir)
+            if cdir is not None:
                 if c["harnessId"] in selected_set:
-                    _link_client_skill(cdir, skill_src)
+                    _link_client_skill(cdir, skill_src, skill_dst)
                 else:
                     print(f"  [skip] Link -> {cdir} (not selected/detected)")
             if c["harnessId"] in selected_set and meta.get("legacySkillSubpath"):
@@ -238,7 +254,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         for extra_raw in EXTRA_SKILL_ONLY_DIRS:
             extra_dir = expand_home(extra_raw, home_dir)
             if link_all or (is_auto and extra_dir.is_dir()):
-                _link_client_skill(extra_dir, skill_src)
+                _link_client_skill(extra_dir, skill_src, skill_dst)
             else:
                 print(f"  [skip] Link -> {extra_dir} (directory not found; pass --all-clients to force)")
 
@@ -302,9 +318,9 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
     if not custom_skill:
         skill_dirs = [
-            expand_home(str((c.get("installMeta") or {}).get("clientSkillDir") or ""), home_dir)
+            cdir
             for c in ordered
-            if str((c.get("installMeta") or {}).get("clientSkillDir") or "").strip()
+            if (cdir := _resolve_client_dir(c.get("installMeta") or {}, "clientSkillDir", home_dir)) is not None
         ]
         skill_dirs.extend(expand_home(raw, home_dir) for raw in EXTRA_SKILL_ONLY_DIRS)
         for tool_dir in skill_dirs:

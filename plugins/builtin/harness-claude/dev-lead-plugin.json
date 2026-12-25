@@ -45,7 +45,9 @@
           "defaultSelectedInAuto": false,
           "autoDetectDir": "~/.claude",
           "clientSkillDir": "~/.claude",
-          "sidecarPlugin": false
+          "sidecarPlugin": false,
+          "configDirEnv": "CLAUDE_CONFIG_DIR",
+          "configFilename": "settings.json"
         },
         "hookConfigSpec": {
           "configPath": "~/.claude/settings.json",

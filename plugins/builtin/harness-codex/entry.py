@@ -10,13 +10,14 @@ from plugins.harnesses.base import (
     HarnessPlugin,
     NormalizedEvent,
     decode_tool_input,
+    extract_text_content,
     render_hook_config_spec,
     safe_int,
 )
 from plugins.harnesses.loader import read_sibling_harness_contrib
 
 _CONTRIB = read_sibling_harness_contrib(__file__)
-_CODEX_KEYS = frozenset({"thread_id", "codex_thread_id", "rollout_path"})
+_CODEX_KEYS = frozenset({"thread_id", "codex_thread_id", "rollout_path", "turn_id"})
 _CLAUDE_DISTINCT_EVENTS = frozenset(
     {"UserPromptSubmit", "SessionStart", "PreToolUse", "PreCompact", "PostToolUse", "Stop"}
 )
@@ -66,6 +67,10 @@ class CodexPlugin(HarnessPlugin):
 
     def matches_payload(self, raw: dict[str, Any]) -> bool:
         if any(k in raw for k in _CODEX_KEYS):
+            return True
+        tp = str(raw.get("transcript_path") or "").strip().replace("\\", "/")
+        tp_base = tp.rsplit("/", 1)[-1].lower() if tp else ""
+        if tp_base.startswith("rollout-") and tp_base.endswith(".jsonl"):
             return True
         env_thread = os.environ.get("CODEX_THREAD_ID", "").strip()
         if not env_thread:
@@ -201,9 +206,16 @@ class CodexPlugin(HarnessPlugin):
         result: dict[str, Any],
     ) -> None:
         for line_num, obj in entries:
+            top_type = str(obj.get("type") or "").strip()
+            if top_type == "token_usage_record" and isinstance(obj.get("payload"), dict):
+                tok = _extract_codex_token_count(obj["payload"])
+                if tok > 0:
+                    result["latest_context_tokens"] = tok
+                continue
+
             inner = (
                 obj["payload"]
-                if obj.get("type") == "event_msg" and isinstance(obj.get("payload"), dict)
+                if top_type == "event_msg" and isinstance(obj.get("payload"), dict)
                 else obj
             )
             ev_type = str(inner.get("type") or "").strip()
@@ -217,6 +229,15 @@ class CodexPlugin(HarnessPlugin):
                 if text and line_num >= result["latest_user_step"]:
                     result["latest_user_step"] = line_num
                     result["latest_user_text"] = text
+            elif ev_type == "item_completed" and isinstance(inner.get("item"), dict):
+                item = inner["item"]
+                item_type = str(item.get("type") or "").strip().lower()
+                if item_type in ("usermessage", "user_message"):
+                    raw_content = item.get("content") if "content" in item else item.get("message")
+                    text = extract_text_content(raw_content).strip()
+                    if text and line_num >= result["latest_user_step"]:
+                        result["latest_user_step"] = line_num
+                        result["latest_user_text"] = text
             elif ev_type == "token_count":
                 tok = _extract_codex_token_count(inner)
                 if tok > 0:
