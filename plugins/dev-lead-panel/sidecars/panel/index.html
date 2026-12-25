@@ -25,8 +25,38 @@
             <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
               <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
+            <span id="scope-update-dot" class="scope-update-dot hidden" aria-hidden="true"></span>
           </button>
           <div id="scope-menu" class="popover scope-menu hidden" role="menu"></div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div id="view-tabs" class="segmented-tabs" role="tablist" aria-label="视图切换">
+          <button
+            id="tab-triage"
+            class="seg-tab is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="triage-view"
+          >
+            <span>待拍板</span>
+            <span id="triage-tab-badge" class="seg-badge num hidden">0</span>
+          </button>
+          <button
+            id="tab-overview"
+            class="seg-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="overview-view"
+            title="在途总览 (O)"
+          >
+            <span>在途</span>
+            <span id="overview-tab-badge" class="seg-badge num hidden">0</span>
+            <span id="overview-alert-dot" class="seg-alert-dot hidden" aria-hidden="true"></span>
+          </button>
         </div>
       </div>
 
@@ -45,58 +75,21 @@
           </button>
           <div id="inflight-popover" class="popover inflight-popover hidden"></div>
         </div>
-
-        <div id="stepper" class="stepper hidden" aria-label="决策队列导航">
-          <button id="btn-prev" class="icon-btn" type="button" title="上一条 (K)" aria-label="上一条">
-            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
-              <path d="M8.5 3.5L5 7L8.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
-
-          <div class="menu-anchor" id="queue-anchor">
-            <button
-              id="queue-btn"
-              class="topbar-btn queue-btn"
-              type="button"
-              aria-haspopup="listbox"
-              aria-expanded="false"
-            >
-              <span id="queue-pos" class="num">1 / 1</span>
-              <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
-            <div id="queue-popover" class="popover queue-popover hidden" role="listbox"></div>
-          </div>
-
-          <button id="btn-next" class="icon-btn" type="button" title="下一条 (J)" aria-label="下一条">
-            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
-              <path d="M5.5 3.5L9 7L5.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
-        </div>
       </div>
     </header>
 
     <main id="workspace" class="workspace">
-      <!-- Wide-screen Quick Look Split Pane (>= 780px) -->
-      <aside id="wide-quicklook" class="wide-quicklook hidden" aria-label="证据预览">
-        <div class="ql-header">
-          <div class="ql-title-group">
-            <span id="wide-ql-label" class="ql-label"></span>
-            <div id="wide-ql-controls" class="ql-controls"></div>
-          </div>
-          <button id="wide-ql-close" class="icon-btn" type="button" title="关闭预览 (Esc)" aria-label="关闭预览">
-            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
-              <path d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-            </svg>
-          </button>
+      <!-- Left Permanent Queue Rail (Wide >= 900px, auto-hidden in overview & 900-1179px preview) -->
+      <aside id="queue-rail" class="queue-rail hidden" aria-label="待拍板队列">
+        <div class="queue-rail-header">
+          <span class="queue-rail-heading">待拍板</span>
+          <span id="queue-rail-count" class="queue-rail-count num">0</span>
         </div>
-        <div id="wide-ql-body" class="ql-body"></div>
+        <div id="queue-rail-list" class="queue-rail-list" role="listbox" aria-label="待拍板条目列表"></div>
       </aside>
 
-      <!-- Main Decision Column -->
-      <section id="decision-column" class="decision-column" aria-live="polite">
+      <!-- Main Decision / Overview Column -->
+      <section id="decision-column" class="decision-column">
         <!-- Empty State (Inbox Zero) -->
         <div id="empty-state" class="empty-state hidden">
           <div class="empty-mark" aria-hidden="true">
@@ -124,113 +117,184 @@
           <div id="empty-actions" class="empty-actions hidden"></div>
         </div>
 
-        <!-- Active Decision Letter + Unified Composer -->
+        <!-- Active Decision Letter + Queue Strip + Unified Composer -->
         <div id="triage-view" class="triage-view hidden">
-          <div id="letter-stage" class="letter-stage">
-            <!-- Narrow-screen Quick Look Overlay (< 780px, keeps composer pinned below) -->
-            <div id="narrow-quicklook" class="narrow-quicklook hidden" aria-label="证据预览">
-              <div class="ql-header ql-header-narrow">
-                <div class="ql-title-group">
-                  <div class="ql-title-stack">
-                    <span id="narrow-ql-decision" class="ql-decision-title"></span>
-                    <span id="narrow-ql-label" class="ql-label"></span>
-                  </div>
-                  <div id="narrow-ql-controls" class="ql-controls"></div>
-                </div>
-                <button id="narrow-ql-close" class="icon-btn" type="button" title="关闭预览 (Esc)" aria-label="关闭预览">
-                  <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
-                    <path d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          <!-- Lightweight Queue Strip (Visible on narrow < 900px, and 900-1179px when rail collapses for preview) -->
+          <div id="queue-strip" class="queue-strip hidden" aria-label="决策队列导航">
+            <div class="queue-strip-nav">
+              <button id="btn-prev" class="icon-btn" type="button" title="上一条 (K)" aria-label="上一条">
+                <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M8.5 3.5L5 7L8.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+
+              <div class="menu-anchor queue-strip-anchor" id="queue-anchor">
+                <button
+                  id="queue-btn"
+                  class="topbar-btn queue-btn"
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                >
+                  <span id="queue-pos" class="num">1 / 1</span>
+                  <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </button>
+                <div id="queue-popover" class="popover queue-popover hidden" role="listbox"></div>
+              </div>
+
+              <button id="btn-next" class="icon-btn" type="button" title="下一条 (J)" aria-label="下一条">
+                <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M5.5 3.5L9 7L5.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+
+            <div class="queue-progress-wrap" aria-hidden="true">
+              <div class="queue-progress-track">
+                <div id="queue-progress-fill" class="queue-progress-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="letter-stage" class="letter-stage">
+            <!-- Narrow-screen Quick Look Overlay (< 900px, keeps composer pinned below) -->
+            <div id="narrow-quicklook" class="narrow-quicklook hidden" aria-label="证据预览">
+              <div class="ql-header ql-header-narrow">
+                <div class="ql-narrow-top">
+                  <button id="narrow-ql-close" class="ql-back-btn" type="button" title="返回决策信 (Esc)" aria-label="返回决策信">
+                    <svg class="ico ico-sm" viewBox="0 0 14 14" aria-hidden="true">
+                      <path d="M8.8 3.2L4.8 7L8.8 10.8" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span id="narrow-ql-back-text">返回决策信</span>
+                  </button>
+                  <div id="narrow-ql-controls" class="ql-controls"></div>
+                </div>
+                <div class="ql-title-stack">
+                  <div id="narrow-ql-decision" class="ql-decision-title"></div>
+                  <div id="narrow-ql-label" class="ql-label"></div>
+                </div>
               </div>
               <div id="narrow-ql-body" class="ql-body"></div>
             </div>
 
             <article id="letter-scroll" class="letter-scroll">
-              <div class="meta-row">
-                <div class="meta-left">
-                  <span id="meta-lead" class="meta-lead"></span>
-                  <span id="meta-sep" class="meta-sep hidden">·</span>
-                  <span id="meta-issue-slot"></span>
+              <div class="letter-inner">
+                <div class="meta-row">
+                  <div class="meta-left">
+                    <span id="meta-lead" class="meta-lead"></span>
+                    <span id="meta-harness-slot" class="meta-harness-slot hidden"></span>
+                    <span id="meta-sep" class="meta-sep hidden">·</span>
+                    <span id="meta-issue-slot"></span>
+                  </div>
+                  <div id="meta-wait" class="meta-wait num"></div>
                 </div>
-                <div id="meta-wait" class="meta-wait num"></div>
+
+                <h1 id="decision-title" class="decision-title"></h1>
+
+                <div id="decision-body-wrap" class="decision-body-wrap hidden">
+                  <div id="decision-body" class="decision-body is-clamped"></div>
+                  <button id="btn-expand" class="text-link expand-btn hidden" type="button" aria-expanded="false">展开</button>
+                </div>
+
+                <div id="evidence-row" class="evidence-row hidden"></div>
               </div>
-
-              <h1 id="decision-title" class="decision-title"></h1>
-
-              <div id="decision-body-wrap" class="decision-body-wrap hidden">
-                <div id="decision-body" class="decision-body is-clamped"></div>
-                <button id="btn-expand" class="text-link expand-btn hidden" type="button">展开</button>
-              </div>
-
-              <div id="evidence-row" class="evidence-row hidden"></div>
             </article>
           </div>
 
           <div class="composer-dock">
-            <div id="composer-box" class="composer-box">
-              <div id="option-row" class="option-row hidden" role="group" aria-label="可选方案"></div>
-              <textarea
-                id="composer-input"
-                class="composer-input"
-                rows="1"
-                placeholder="写下你的决定…"
-                aria-label="输入决定或补充条件"
-              ></textarea>
-            </div>
-
-            <div class="action-bar">
-              <div class="action-left">
-                <div class="menu-anchor" id="followup-anchor">
-                  <button id="btn-followup" class="ghost-action" type="button">
-                    <span>去追问</span>
-                    <svg class="ico ico-sm" viewBox="0 0 12 12" aria-hidden="true">
-                      <path d="M3.5 8.5L8.5 3.5M4.5 3.5H8.5V7.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                  <div id="followup-hint" class="popover followup-hint hidden"></div>
-                </div>
+            <div class="composer-inner">
+              <div id="composer-box" class="composer-box">
+                <div id="option-row" class="option-row hidden" role="group" aria-label="可选方案"></div>
+                <textarea
+                  id="composer-input"
+                  class="composer-input"
+                  rows="1"
+                  placeholder="写下你的决定…"
+                  aria-label="输入决定或补充条件"
+                ></textarea>
               </div>
 
-              <div class="action-center">
-                <div class="menu-anchor" id="snooze-anchor">
-                  <button
-                    id="btn-snooze"
-                    class="ghost-action"
-                    type="button"
-                    aria-haspopup="menu"
-                    aria-expanded="false"
-                  >
-                    <span>稍后</span>
-                    <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
-                      <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                  <div id="snooze-menu" class="popover popover-up snooze-menu hidden" role="menu">
-                    <button class="menu-item" type="button" role="menuitem" data-snooze="15m">15 分钟后</button>
-                    <button class="menu-item" type="button" role="menuitem" data-snooze="1h">1 小时后</button>
-                    <button class="menu-item" type="button" role="menuitem" data-snooze="tomorrow">明天上午</button>
+              <div class="action-bar">
+                <div class="action-left">
+                  <div class="menu-anchor" id="followup-anchor">
+                    <button id="btn-followup" class="ghost-action" type="button" title="切换至大管家会话追问">
+                      <span>去追问</span>
+                      <svg class="ico ico-sm" viewBox="0 0 12 12" aria-hidden="true">
+                        <path d="M3.5 8.5L8.5 3.5M4.5 3.5H8.5V7.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </button>
+                    <div id="followup-hint" class="popover followup-hint hidden"></div>
                   </div>
                 </div>
-              </div>
 
-              <div class="action-right">
-                <button id="btn-send" class="send-btn" type="button" disabled>
-                  <span>发送决定</span>
-                  <span class="enter-glyph" aria-hidden="true">↵</span>
-                </button>
+                <div class="action-center">
+                  <div class="menu-anchor" id="snooze-anchor">
+                    <button
+                      id="btn-snooze"
+                      class="ghost-action"
+                      type="button"
+                      title="稍后处理"
+                      aria-haspopup="menu"
+                      aria-expanded="false"
+                    >
+                      <span>稍后</span>
+                      <svg class="ico ico-chev" viewBox="0 0 12 12" aria-hidden="true">
+                        <path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </button>
+                    <div id="snooze-menu" class="popover popover-up snooze-menu hidden" role="menu">
+                      <button class="menu-item" type="button" role="menuitem" data-snooze="15m">15 分钟后</button>
+                      <button class="menu-item" type="button" role="menuitem" data-snooze="1h">1 小时后</button>
+                      <button class="menu-item" type="button" role="menuitem" data-snooze="tomorrow">明天上午</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="action-right">
+                  <button id="btn-send" class="send-btn" type="button" title="发送决定 (Enter)" disabled>
+                    <span>发送决定</span>
+                    <span class="enter-glyph" aria-hidden="true">↵</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Bottom Floating Bars (Undo / Error) -->
-        <div id="toast-stack" class="toast-stack">
+        <!-- Upgraded In-Progress Task Health Radar Overview -->
+        <div id="overview-view" class="overview-view hidden" role="tabpanel" aria-labelledby="tab-overview" aria-label="在途总览">
+          <div class="overview-header">
+            <div class="overview-header-inner">
+              <div class="overview-header-left">
+                <span class="overview-heading">在途总览</span>
+                <span id="overview-meta" class="overview-meta num"></span>
+              </div>
+              <div id="overview-health-summary" class="overview-health-summary hidden" aria-label="健康状态摘要"></div>
+            </div>
+          </div>
+          <div id="overview-scroll" class="overview-scroll"></div>
+        </div>
+
+        <!-- Non-overlapping Bottom Toast Stack (Undo / Info / Error) -->
+        <div id="toast-stack" class="toast-stack hidden">
           <div id="undo-bar" class="toast-bar undo-bar hidden" role="status">
             <span id="undo-text" class="toast-text"></span>
             <div class="toast-actions">
-              <span id="undo-countdown" class="undo-countdown num"></span>
-              <button id="btn-undo" class="toast-action-btn" type="button">撤销</button>
+              <span id="undo-countdown" class="undo-countdown num" aria-hidden="true"></span>
+              <button id="btn-undo" class="toast-action-btn" type="button" title="撤销 (Z)">撤销</button>
+            </div>
+          </div>
+
+          <div id="info-bar" class="toast-bar info-bar hidden" role="status">
+            <span id="info-text" class="toast-text"></span>
+            <div class="toast-actions">
+              <button id="btn-info-close" class="icon-btn" type="button" aria-label="关闭提示">
+                <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M4 4L10 10M10 4L4 10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+                </svg>
+              </button>
             </div>
           </div>
 
@@ -247,9 +311,25 @@
           </div>
         </div>
       </section>
+
+      <!-- Wide-screen Quick Look Split Pane (Right side, >= 900px; 3-col workbench >= 1180px) -->
+      <aside id="wide-quicklook" class="wide-quicklook hidden" aria-label="证据预览">
+        <div class="ql-header">
+          <div class="ql-title-group">
+            <span id="wide-ql-label" class="ql-label"></span>
+            <div id="wide-ql-controls" class="ql-controls"></div>
+          </div>
+          <button id="wide-ql-close" class="icon-btn" type="button" title="关闭预览 (Esc)" aria-label="关闭预览">
+            <svg class="ico" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div id="wide-ql-body" class="ql-body"></div>
+      </aside>
     </main>
   </div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

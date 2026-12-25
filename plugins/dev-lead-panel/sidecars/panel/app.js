@@ -1,1770 +1,1157 @@
-(() => {
-  'use strict';
+/**
+ * Frontend Application Controller — Wires theme sync, store, transport API,
+ * Quick Look 3-column workbench, view renderer, one-click recommended send,
+ * hot-update polling loop, keyboard triage flow, transition lock, and pagehide flush.
+ */
 
-  const $ = (id) => document.getElementById(id);
+import { createPanelApi, detectIsInHost } from './client/api.js';
+import { escHtml } from './client/format.js';
+import { createQuickLookController } from './client/quicklook.js';
+import { autoGrowTextarea, createRenderer } from './client/renderer.js';
+import {
+  UNDO_WINDOW_MS,
+  createPanelStore,
+  createScopeStorage,
+  createThemeStorage,
+  cycleThemePreference,
+  parseThemeQueryParam,
+  resolveEffectiveTheme,
+} from './client/store.js';
 
-  // ---------- Environment & Auth Token ----------
-  const rawSearch =
-    (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) ||
-    window.location.search ||
-    '';
-  const urlParams = new URLSearchParams(
-    rawSearch.startsWith('?') ? rawSearch : rawSearch ? `?${rawSearch}` : '',
-  );
-  const injectedConfig =
-    typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__
-      ? window.__ANTIGRAVITY_SIDECAR_CONFIG__
-      : null;
+const $ = (id) => document.getElementById(id);
+const isInHost = detectIsInHost();
+const WIDE_MQ = window.matchMedia('(min-width: 900px)');
+const HOT_RESTART_POLL_TIMEOUT_MS = 10_000;
+const HOT_RESTART_POLL_INTERVAL_MS = 400;
 
-  const isInHost = (() => {
-    try {
-      return window.parent && window.parent !== window;
-    } catch {
-      return true;
-    }
-  })();
+const localStorageRef = (() => {
+  try { return window.localStorage; } catch { return null; }
+})();
+const sessionStorageRef = (() => {
+  try { return window.sessionStorage; } catch { return null; }
+})();
 
-  let authToken =
-    (injectedConfig && typeof injectedConfig.token === 'string' ? injectedConfig.token : '') ||
-    (window.sidecar && typeof window.sidecar.token === 'string' ? window.sidecar.token : '') ||
-    urlParams.get('token') ||
-    '';
+// ---------- Theme Sync (Host theme-change + Standalone preference / ?theme=) ----------
+const lightMedia = window.matchMedia('(prefers-color-scheme: light)');
+const themeStorage = createThemeStorage({ isInHost, localStorageRef });
+let storedThemePref = themeStorage.load();
+let activeQueryTheme = isInHost ? null : parseThemeQueryParam(window.location.search);
 
-  const getConvId = () =>
-    (window.sidecar && window.sidecar.conversationId) || urlParams.get('conversationId') || '';
+function readHostBgLuminance() {
+  const hostBg = document.documentElement.style.getPropertyValue('--background').trim();
+  if (!hostBg) return null;
+  const probe = document.createElement('span');
+  probe.style.cssText = 'position:absolute;visibility:hidden;color:var(--background)';
+  document.documentElement.appendChild(probe);
+  const computed = getComputedStyle(probe).color;
+  probe.remove();
+  const nums = (computed.match(/[\d.]+/g) || []).map(Number);
+  if (nums.length < 3) return null;
+  const scale = computed.startsWith('color(') ? 1 : 255;
+  const [r, g, b] = nums.slice(0, 3).map((v) => v / scale);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
-  const sidecarFetch = (url, opts = {}) => {
-    if (window.sidecar && typeof window.sidecar.fetch === 'function') {
-      return window.sidecar.fetch(url, opts);
-    }
-    const headers = new Headers(opts.headers || {});
-    if (authToken) headers.set('X-Sidecar-Token', authToken);
-    if (opts.body && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    return fetch(url, { ...opts, headers });
-  };
+function getThemePreference() {
+  if (isInHost) return 'system';
+  return activeQueryTheme || storedThemePref;
+}
 
-  function extractTokenFromPanelUrl(panelUrl) {
-    if (!panelUrl) return '';
-    try {
-      return new URL(panelUrl).searchParams.get('token') || '';
-    } catch {
-      return '';
-    }
-  }
-
-  function buildFileUrl(leadName, rawPath) {
-    const q = new URLSearchParams();
-    q.set('lead', leadName);
-    q.set('path', rawPath);
-    if (authToken) q.set('token', authToken);
-    return `/api/file?${q.toString()}`;
-  }
-
-  // ---------- Theme Sync (Host theme-change + prefers-color-scheme) ----------
-  const lightMedia = window.matchMedia('(prefers-color-scheme: light)');
-
-  function syncTheme() {
-    const hostBg = document.documentElement.style.getPropertyValue('--background').trim();
-    if (hostBg) {
-      const probe = document.createElement('span');
-      probe.style.cssText = 'position:absolute;visibility:hidden;color:var(--background)';
-      document.documentElement.appendChild(probe);
-      const computed = getComputedStyle(probe).color;
-      probe.remove();
-      const nums = (computed.match(/[\d.]+/g) || []).map(Number);
-      if (nums.length >= 3) {
-        const scale = computed.startsWith('color(') ? 1 : 255;
-        const [r, g, b] = nums.slice(0, 3).map((v) => v / scale);
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        document.documentElement.dataset.theme = lum < 0.5 ? 'dark' : 'light';
-        return;
-      }
-    }
-    // Standalone default: follow OS light preference, dark (#111214) by default
-    document.documentElement.dataset.theme = lightMedia.matches ? 'light' : 'dark';
-  }
-
-  syncTheme();
-  new MutationObserver(syncTheme).observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['style'],
+function syncTheme() {
+  const effective = resolveEffectiveTheme({
+    isInHost,
+    hostBgLuminance: readHostBgLuminance(),
+    queryTheme: activeQueryTheme,
+    storedPreference: storedThemePref,
+    systemPrefersLight: lightMedia.matches,
   });
-  window.addEventListener('message', (event) => {
-    if (event.data && event.data.type === 'theme-change') {
-      // preload.js applies vars in its own listener; defer slightly to read final style
-      queueMicrotask(syncTheme);
-    }
-  });
-  if (typeof lightMedia.addEventListener === 'function') {
-    lightMedia.addEventListener('change', syncTheme);
-  }
+  document.documentElement.dataset.theme = effective;
+}
 
-  // ---------- State ----------
-  const WIDE_MQ = window.matchMedia('(min-width: 780px)');
-  const UNDO_WINDOW_MS = 5000;
-  const SLOW_CONFIRM_MS = 30_000;
-  const SCOPE_STORAGE_KEY = 'devLeadPanel.scopeChoice.v1';
-
-  const state = {
-    scope: 'auto', // 'auto' | 'current' | 'all' | 'lead'
-    selectedLead: '',
-    userChoseScope: false,
-    currentLead: null,
-    panelUrl: '',
-    instances: [],
-    rawDecisions: [],
-    snoozedCount: 0,
-    snoozedItems: [],
-    nextSnoozeUntilMs: null,
-    totalPendingAll: 0,
-    otherInstancesPendingCount: 0,
-    activeKey: null,
-    drafts: new Map(), // key -> { selectedOption, note, expanded }
-    pendingUndos: [], // [{ key, item, selectedOption, note, expiresAt, timerId }]
-    inFlight: new Map(), // key -> { key, item, selectedOption, note, sentAt }
-    lastError: null, // { item, selectedOption, note, message }
-    preview: null, // { decisionKey, decisionTitle, evidenceIndex, evidence, fileUrl }
-    letterScrollTop: 0,
-    videoTimes: new Map(), // url -> seconds
-    reportScrolls: new Map(), // url -> scrollTop
-    reportCache: new Map(), // url -> markdown text
-    sse: null,
-    sseRetryTimer: null,
-    isComposing: false,
-    isTransitioning: false,
-  };
-
+function cycleStandaloneTheme() {
+  if (isInHost) return 'system';
+  const next = cycleThemePreference(getThemePreference());
+  activeQueryTheme = null;
+  storedThemePref = next;
+  themeStorage.save(next);
   try {
-    const saved = localStorage.getItem(SCOPE_STORAGE_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (parsed && (parsed.scope === 'current' || parsed.scope === 'all' || parsed.scope === 'lead')) {
-        state.scope = parsed.scope;
-        state.selectedLead = parsed.selectedLead || '';
-        state.userChoseScope = true;
-      }
+    const cleaned = new URL(window.location.href);
+    if (cleaned.searchParams.has('theme')) {
+      cleaned.searchParams.delete('theme');
+      window.history.replaceState(null, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
     }
   } catch {
-    // Ignore storage errors inside restricted webviews.
+    // Ignore restricted history APIs.
   }
+  syncTheme();
+  return next;
+}
 
-  function persistScopeChoice() {
-    try {
-      localStorage.setItem(
-        SCOPE_STORAGE_KEY,
-        JSON.stringify({ scope: state.scope, selectedLead: state.selectedLead }),
-      );
-    } catch {
-      // Ignore storage errors.
-    }
+syncTheme();
+new MutationObserver(syncTheme).observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ['style'],
+});
+window.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'theme-change') {
+    queueMicrotask(syncTheme);
   }
+});
+if (typeof lightMedia.addEventListener === 'function') {
+  lightMedia.addEventListener('change', syncTheme);
+}
 
-  // ---------- Formatting & Safe Escaping ----------
-  function escHtml(str) {
-    return String(str ?? '').replace(/[&<>"']/g, (ch) => {
-      switch (ch) {
-        case '&': return '&amp;';
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        case '"': return '&quot;';
-        case "'": return '&#39;';
-        default: return ch;
-      }
-    });
-  }
+// ---------- Core Modules Wiring ----------
+const api = createPanelApi({ isInHost });
+const scopeStorage = createScopeStorage({
+  isInHost,
+  conversationId: api.getConversationId(),
+  localStorageRef,
+  sessionStorageRef,
+});
+const store = createPanelStore({ isInHost, scopeStorage });
+const { state } = store;
 
-  function formatWait(sinceMs, nowMs = Date.now(), { verbose = false } = {}) {
-    const diffMs = Math.max(0, nowMs - (sinceMs || nowMs));
-    const totalMin = Math.floor(diffMs / 60_000);
-    const isOverdue = totalMin >= 30;
-    const isUrgent = totalMin >= 120;
+// ---------- Popover Management ----------
+const POPOVER_IDS = ['scope-menu', 'queue-popover', 'inflight-popover', 'snooze-menu', 'followup-hint'];
+const POPOVER_TRIGGERS = {
+  'scope-menu': 'scope-btn',
+  'queue-popover': 'queue-btn',
+  'inflight-popover': 'inflight-btn',
+  'snooze-menu': 'btn-snooze',
+};
 
-    let label = '';
-    if (totalMin < 1) {
-      label = '刚刚';
-    } else if (totalMin < 60) {
-      label = `${totalMin}min`;
-    } else if (totalMin < 24 * 60) {
-      const h = Math.floor(totalMin / 60);
-      const m = totalMin % 60;
-      const core = m > 0 ? `${h}h${m}m` : `${h}h`;
-      label = verbose && isUrgent ? `已等待 ${core}` : core;
-    } else {
-      const d = Math.floor(totalMin / (24 * 60));
-      const h = Math.floor((totalMin % (24 * 60)) / 60);
-      const core = h > 0 ? `${d}d${h}h` : `${d}d`;
-      label = verbose ? `已等待 ${core}` : core;
-    }
-    return { label, isOverdue, isUrgent };
-  }
-
-  function formatClock(ms) {
-    const d = new Date(ms);
-    const now = new Date();
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    const sameDay =
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate();
-    if (sameDay) return `${hh}:${mm}`;
-    return `明天 ${hh}:${mm}`;
-  }
-
-  function openExternalUrl(url) {
-    if (!url || !/^https?:\/\//i.test(url)) return;
-    if (isInHost && window.sidecar?.ui?.openExternal) {
-      window.sidecar.ui.openExternal(url);
-      return;
-    }
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
-
-  // ---------- Safe Markdown Renderer (for Quick Look Report Preview) ----------
-  function renderSafeInline(escapedText) {
-    // Input is ALREADY HTML-escaped via escHtml!
-    let out = escapedText;
-    // Inline code first (protect content inside backticks)
-    const codeSlots = [];
-    out = out.replace(/`([^`\n]+)`/g, (_, code) => {
-      const idx = codeSlots.length;
-      codeSlots.push(`<code>${code}</code>`);
-      return `\u0000CODE${idx}\u0000`;
-    });
-    // Links (only allow http/https)
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, href) => {
-      return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-    });
-    // Bold & italic
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
-    // Restore inline code slots
-    out = out.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSlots[Number(i)]);
-    return out;
-  }
-
-  function renderSafeMarkdown(rawMd) {
-    const lines = String(rawMd || '').replace(/\r\n?/g, '\n').split('\n');
-    const out = [];
-    let i = 0;
-
-    while (i < lines.length) {
-      const line = lines[i];
-
-      // Fenced code block
-      const fence = /^```([A-Za-z0-9_-]*)\s*$/.exec(line);
-      if (fence) {
-        const codeLines = [];
-        i += 1;
-        while (i < lines.length && !/^```\s*$/.test(lines[i])) {
-          codeLines.push(lines[i]);
-          i += 1;
-        }
-        i += 1;
-        out.push(`<pre><code>${escHtml(codeLines.join('\n'))}</code></pre>`);
-        continue;
-      }
-
-      if (!line.trim()) {
-        i += 1;
-        continue;
-      }
-
-      // Heading
-      const heading = /^(#{1,4})\s+(.+)$/.exec(line);
-      if (heading) {
-        const lvl = heading[1].length;
-        out.push(`<h${lvl}>${renderSafeInline(escHtml(heading[2].trim()))}</h${lvl}>`);
-        i += 1;
-        continue;
-      }
-
-      // Horizontal rule
-      if (/^([-*_])\1{2,}\s*$/.test(line.trim())) {
-        out.push('<hr>');
-        i += 1;
-        continue;
-      }
-
-      // Blockquote
-      if (/^>\s?/.test(line)) {
-        const qLines = [];
-        while (i < lines.length && /^>\s?/.test(lines[i])) {
-          qLines.push(lines[i].replace(/^>\s?/, ''));
-          i += 1;
-        }
-        out.push(`<blockquote>${renderSafeInline(escHtml(qLines.join('\n'))).replace(/\n/g, '<br>')}</blockquote>`);
-        continue;
-      }
-
-      // Simple Markdown table
-      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-        const parseCells = (row) =>
-          row
-            .trim()
-            .replace(/^\|/, '')
-            .replace(/\|$/, '')
-            .split('|')
-            .map((c) => renderSafeInline(escHtml(c.trim())));
-        const headers = parseCells(line);
-        i += 2;
-        const rows = [];
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-          rows.push(parseCells(lines[i]));
-          i += 1;
-        }
-        const thead = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead>`;
-        const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>`;
-        out.push(`<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`);
-        continue;
-      }
-
-      // Unordered list
-      if (/^\s*[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\s*[-*]\s+/, ''));
-          i += 1;
-        }
-        out.push(`<ul>${items.map((it) => `<li>${renderSafeInline(escHtml(it))}</li>`).join('')}</ul>`);
-        continue;
-      }
-
-      // Ordered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
-          i += 1;
-        }
-        out.push(`<ol>${items.map((it) => `<li>${renderSafeInline(escHtml(it))}</li>`).join('')}</ol>`);
-        continue;
-      }
-
-      // Paragraph
-      const pLines = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !/^(#{1,4}\s+|```|>\s?|\s*[-*]\s+|\s*\d+\.\s+|([-*_])\2{2,}\s*$)/.test(lines[i])
-      ) {
-        pLines.push(lines[i]);
-        i += 1;
-      }
-      out.push(`<p>${renderSafeInline(escHtml(pLines.join('\n'))).replace(/\n/g, '<br>')}</p>`);
-    }
-
-    return out.join('\n');
-  }
-
-  // ---------- Visible Queue Computation ----------
-  function getHiddenKeys() {
-    const hidden = new Set();
-    for (const u of state.pendingUndos) hidden.add(u.key);
-    for (const k of state.inFlight.keys()) hidden.add(k);
-    return hidden;
-  }
-
-  function getVisibleDecisions() {
-    const hidden = getHiddenKeys();
-    return state.rawDecisions.filter((d) => !hidden.has(d.key));
-  }
-
-  function getActiveDecision() {
-    const list = getVisibleDecisions();
-    if (list.length === 0) return { list, index: -1, item: null };
-    let idx = list.findIndex((d) => d.key === state.activeKey);
-    if (idx === -1) {
-      idx = 0;
-      state.activeKey = list[0].key;
-    }
-    return { list, index: idx, item: list[idx] };
-  }
-
-  function getDraft(key) {
-    if (!state.drafts.has(key)) {
-      state.drafts.set(key, { selectedOption: '', note: '', expanded: false });
-    }
-    return state.drafts.get(key);
-  }
-
-  // ---------- API & SSE ----------
-  async function fetchDecisions({ silent = false } = {}) {
-    const convId = getConvId();
-    const q = new URLSearchParams();
-    if (convId) q.set('conversationId', convId);
-
-    if (state.scope === 'lead' && state.selectedLead) {
-      q.set('lead', state.selectedLead);
-    } else if (state.scope === 'current' || state.scope === 'all') {
-      q.set('scope', state.scope);
-    } else {
-      // Auto default: inside AGY host -> server picks 'current' if bound, else 'all';
-      // in standalone browser -> always 'all'
-      if (!isInHost || !convId) {
-        q.set('scope', 'all');
-      }
-    }
-
-    try {
-      const res = await sidecarFetch(`/api/decisions?${q.toString()}`, { method: 'GET' });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-
-      if (!authToken && data.panelUrl) {
-        authToken = extractTokenFromPanelUrl(data.panelUrl);
-      }
-
-      state.currentLead = data.currentLead || null;
-      state.panelUrl = data.panelUrl || '';
-      state.instances = data.instances || [];
-      state.rawDecisions = data.decisions || [];
-      state.snoozedCount = data.snoozedCount || 0;
-      state.snoozedItems = data.snoozedItems || [];
-      state.nextSnoozeUntilMs = data.nextSnoozeUntilMs || null;
-      state.totalPendingAll = data.totalPendingAll || 0;
-      state.otherInstancesPendingCount = data.otherInstancesPendingCount || 0;
-
-      // Resolve auto scope after first response
-      if (state.scope === 'auto') {
-        state.scope = isInHost && state.currentLead ? 'current' : 'all';
-      } else if (state.scope === 'current' && !state.currentLead) {
-        state.scope = 'all';
-      } else if (state.scope === 'lead' && !state.instances.some((i) => i.name === state.selectedLead)) {
-        state.scope = state.currentLead && isInHost ? 'current' : 'all';
-        state.selectedLead = '';
-      }
-
-      // Reconcile in-flight items: once an item disappears from state.md, clear silently
-      const liveKeys = new Set(state.rawDecisions.map((d) => d.key));
-      for (const key of [...state.inFlight.keys()]) {
-        if (!liveKeys.has(key)) {
-          state.inFlight.delete(key);
-        }
-      }
-
-      ensureSseConnected();
-      renderAll();
-    } catch (err) {
-      if (!silent) {
-        showErrorToast(`加载失败：${err.message || err}`, null);
-      }
-    }
-  }
-
-  function ensureSseConnected() {
-    if (state.sse) return;
-    const q = new URLSearchParams();
-    if (authToken) q.set('token', authToken);
-    const url = q.toString() ? `/api/events?${q.toString()}` : '/api/events';
-
-    try {
-      const es = new EventSource(url);
-      state.sse = es;
-      es.addEventListener('decisions_updated', () => {
-        fetchDecisions({ silent: true });
-      });
-      es.onerror = () => {
-        if (state.sse === es) {
-          es.close();
-          state.sse = null;
-          if (!state.sseRetryTimer) {
-            state.sseRetryTimer = setTimeout(() => {
-              state.sseRetryTimer = null;
-              ensureSseConnected();
-            }, 3000);
-          }
-        }
-      };
-    } catch {
-      // EventSource unavailable; fallback poll remains active.
-    }
-  }
-
-  // ---------- Popover Management ----------
-  const POPOVER_IDS = ['scope-menu', 'queue-popover', 'inflight-popover', 'snooze-menu', 'followup-hint'];
-
-  function closeAllPopovers(exceptId = null) {
-    for (const id of POPOVER_IDS) {
-      if (id === exceptId) continue;
-      const el = $(id);
-      if (el) el.classList.add('hidden');
-    }
-    if (exceptId !== 'scope-menu') $('scope-btn')?.setAttribute('aria-expanded', 'false');
-    if (exceptId !== 'queue-popover') $('queue-btn')?.setAttribute('aria-expanded', 'false');
-    if (exceptId !== 'inflight-popover') $('inflight-btn')?.setAttribute('aria-expanded', 'false');
-    if (exceptId !== 'snooze-menu') $('btn-snooze')?.setAttribute('aria-expanded', 'false');
-  }
-
-  function hasOpenPopover() {
-    return POPOVER_IDS.some((id) => {
+function getOpenPopoverId() {
+  return (
+    POPOVER_IDS.find((id) => {
       const el = $(id);
       return el && !el.classList.contains('hidden');
-    });
+    }) || null
+  );
+}
+
+function getPopoverFocusableItems(popEl) {
+  if (!popEl) return [];
+  return [...popEl.querySelectorAll('button:not(:disabled)')];
+}
+
+function focusPopoverItem(popId, preferredIndex = null) {
+  const popEl = $(popId);
+  const items = getPopoverFocusableItems(popEl);
+  if (items.length === 0) return;
+  let targetIdx = preferredIndex;
+  if (targetIdx === null) {
+    const activeIdx = items.findIndex((el) => el.classList.contains('is-current') || el.classList.contains('is-active'));
+    targetIdx = activeIdx !== -1 ? activeIdx : 0;
   }
+  const clamped = ((targetIdx % items.length) + items.length) % items.length;
+  items[clamped].focus();
+}
 
-  // ---------- Rendering: Topbar & Popovers ----------
-  function getScopeDisplayLabel() {
-    if (state.scope === 'current' && state.currentLead) return '当前实例';
-    if (state.scope === 'lead' && state.selectedLead) return state.selectedLead;
-    return '全部实例';
+function closeAllPopovers(exceptId = null, { restoreFocus = false } = {}) {
+  const openId = restoreFocus ? getOpenPopoverId() : null;
+  const openEl = openId ? $(openId) : null;
+  const hadFocusInside = Boolean(openEl && openEl.contains(document.activeElement));
+
+  for (const id of POPOVER_IDS) {
+    if (id === exceptId) continue;
+    const el = $(id);
+    if (el) el.classList.add('hidden');
   }
+  if (exceptId !== 'scope-menu') $('scope-btn')?.setAttribute('aria-expanded', 'false');
+  if (exceptId !== 'queue-popover') $('queue-btn')?.setAttribute('aria-expanded', 'false');
+  if (exceptId !== 'inflight-popover') $('inflight-btn')?.setAttribute('aria-expanded', 'false');
+  if (exceptId !== 'snooze-menu') $('btn-snooze')?.setAttribute('aria-expanded', 'false');
 
-  function renderTopbar() {
-    $('scope-label').textContent = getScopeDisplayLabel();
-
-    const { list, index } = getActiveDecision();
-    const count = list.length;
-
-    // Sync Antigravity auxiliary pane tab title with pending badge count
-    if (isInHost && window.sidecar?.ui?.setTabTitle) {
-      window.sidecar.ui.setTabTitle(count > 0 ? `Dev Lead · ${count}` : 'Dev Lead');
-    }
-    document.title = count > 0 ? `Dev Lead (${count})` : 'Dev Lead';
-
-    // Async in-flight pulse badge
-    const inFlightSize = state.inFlight.size;
-    const inflightAnchor = $('inflight-anchor');
-    if (inFlightSize > 0) {
-      inflightAnchor.classList.remove('hidden');
-      $('inflight-count').textContent = String(inFlightSize);
-    } else {
-      inflightAnchor.classList.add('hidden');
-      $('inflight-popover').classList.add('hidden');
-    }
-
-    // Queue stepper
-    const stepper = $('stepper');
-    if (count > 0) {
-      stepper.classList.remove('hidden');
-      $('queue-pos').textContent = `${index + 1} / ${count}`;
-      $('btn-prev').disabled = index <= 0;
-      $('btn-next').disabled = index >= count - 1;
-    } else {
-      stepper.classList.add('hidden');
-      $('queue-popover').classList.add('hidden');
-    }
+  if (restoreFocus && hadFocusInside && openId && openId !== exceptId && POPOVER_TRIGGERS[openId]) {
+    $(POPOVER_TRIGGERS[openId])?.focus();
   }
+}
 
-  function renderScopeMenu() {
-    const menu = $('scope-menu');
-    menu.textContent = '';
+function hasOpenPopover() {
+  return Boolean(getOpenPopoverId());
+}
 
-    if (state.currentLead) {
-      const currInst = state.instances.find((i) => i.name === state.currentLead);
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = `menu-item${state.scope === 'current' ? ' is-active' : ''}`;
-      item.setAttribute('role', 'menuitem');
-      item.innerHTML = `<span>当前实例（${escHtml(state.currentLead)}）</span><span class="menu-item-meta num">${currInst ? currInst.pendingCount : 0}</span>`;
-      item.addEventListener('click', () => {
-        state.scope = 'current';
-        state.selectedLead = '';
-        state.userChoseScope = true;
-        persistScopeChoice();
-        closeAllPopovers();
-        closePreview();
-        fetchDecisions();
-      });
-      menu.appendChild(item);
+function openExternalUrl(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return;
+  if (isInHost && window.sidecar?.ui?.openExternal) {
+    window.sidecar.ui.openExternal(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+async function copyTextQuietly(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
     }
+  } catch {
+    // Fallback below.
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
-    const allItem = document.createElement('button');
-    allItem.type = 'button';
-    allItem.className = `menu-item${state.scope === 'all' ? ' is-active' : ''}`;
-    allItem.setAttribute('role', 'menuitem');
-    allItem.innerHTML = `<span>全部实例</span><span class="menu-item-meta num">${state.totalPendingAll}</span>`;
-    allItem.addEventListener('click', () => {
-      state.scope = 'all';
-      state.selectedLead = '';
-      state.userChoseScope = true;
-      persistScopeChoice();
-      closeAllPopovers();
-      closePreview();
-      fetchDecisions();
-    });
-    menu.appendChild(allItem);
+function focusConversation(item) {
+  if (!item) return;
+  if (isInHost && window.sidecar?.ui?.toggleConversation && item.owner) {
+    window.sidecar.ui.toggleConversation(item.owner);
+    return;
+  }
+  const leadName = item.leadName || item.name || '';
+  const ownerShort = item.owner ? item.owner.slice(0, 8) : '未绑定会话';
+  const suffix = item.title ? `继续追问「${item.title}」` : '查看进度';
+  const triageVisible = !$('triage-view').classList.contains('hidden');
+  if (triageVisible) {
+    const hint = $('followup-hint');
+    hint.innerHTML = `请在 Antigravity 中切换至大管家实例 <strong>${escHtml(leadName)}</strong>（会话 <code>${escHtml(ownerShort)}</code>）${escHtml(suffix)}。`;
+    closeAllPopovers('followup-hint');
+    hint.classList.remove('hidden');
+  } else {
+    renderer.showInfoToast(`请在 Antigravity 中切换至「${leadName}」（会话 ${ownerShort}）${suffix}`);
+  }
+}
 
-    if (state.instances.length > 1) {
-      const div = document.createElement('div');
-      div.className = 'menu-divider';
-      menu.appendChild(div);
+let overviewRequestSeq = 0;
+let initialUpdateChecked = false;
+let hotRestartPolling = false;
 
-      for (const inst of state.instances) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        const isActive = state.scope === 'lead' && state.selectedLead === inst.name;
-        btn.className = `menu-item${isActive ? ' is-active' : ''}`;
-        btn.setAttribute('role', 'menuitem');
-        btn.innerHTML = `<span>${escHtml(inst.name)}</span><span class="menu-item-meta num">${inst.pendingCount}</span>`;
-        btn.addEventListener('click', () => {
-          state.scope = 'lead';
-          state.selectedLead = inst.name;
-          state.userChoseScope = true;
-          persistScopeChoice();
-          closeAllPopovers();
-          closePreview();
-          fetchDecisions();
-        });
-        menu.appendChild(btn);
+function enterOverview({ switchToAll = false } = {}) {
+  closeAllPopovers();
+  quickLook.closePreview({ rerender: false });
+  if (switchToAll) {
+    store.setScope('all', '');
+    fetchDecisions({ silent: true });
+  }
+  store.setViewMode('overview');
+  renderer.renderAll();
+  fetchOverview();
+}
+
+function exitOverview() {
+  closeAllPopovers();
+  quickLook.closePreview({ rerender: false });
+  store.setViewMode('triage');
+  renderer.renderAll();
+}
+
+function toggleOverview() {
+  if (state.viewMode === 'overview') {
+    exitOverview();
+  } else {
+    enterOverview();
+  }
+}
+
+const quickLook = createQuickLookController({
+  $,
+  store,
+  api,
+  wideMq: WIDE_MQ,
+  isInHost,
+  openExternalUrl,
+  onAfterChange({ restoreLetterScroll }) {
+    if (state.viewMode === 'overview') {
+      renderer.renderOverview();
+      if (restoreLetterScroll) {
+        const scroller = $('overview-scroll');
+        if (scroller && state.overviewScrollTop > 0) {
+          scroller.scrollTop = state.overviewScrollTop;
+        }
+      }
+      return;
+    }
+    const { item } = store.getActiveDecision();
+    if (!item) return;
+    renderer.renderDecisionLetter(item);
+    if (restoreLetterScroll) {
+      const scroller = $('letter-scroll');
+      if (scroller && state.letterScrollTop > 0) {
+        scroller.scrollTop = state.letterScrollTop;
       }
     }
+  },
+});
 
-    const divBottom = document.createElement('div');
-    divBottom.className = 'menu-divider';
-    menu.appendChild(divBottom);
-
-    if (state.snoozedCount > 0) {
-      const restoreBtn = document.createElement('button');
-      restoreBtn.type = 'button';
-      restoreBtn.className = 'menu-item';
-      restoreBtn.setAttribute('role', 'menuitem');
-      restoreBtn.innerHTML = `<span>恢复稍后处理</span><span class="menu-item-meta num">${state.snoozedCount}</span>`;
-      restoreBtn.addEventListener('click', async () => {
-        closeAllPopovers();
-        await unsnoozeAll();
-      });
-      menu.appendChild(restoreBtn);
-    }
-
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'menu-item';
-    copyBtn.setAttribute('role', 'menuitem');
-    copyBtn.innerHTML = `<span>复制本机 Web 地址</span><span class="menu-item-meta" id="copy-url-status"></span>`;
-    copyBtn.addEventListener('click', async () => {
+const renderer = createRenderer({
+  $,
+  store,
+  api,
+  isInHost,
+  callbacks: {
+    onSelectScope(scope, lead) {
+      store.setScope(scope, lead);
+      closeAllPopovers();
+      quickLook.closePreview({ rerender: false });
+      fetchDecisions();
+      if (state.viewMode === 'overview') {
+        fetchOverview();
+      }
+    },
+    async onUnsnoozeAll() {
+      closeAllPopovers();
+      await unsnoozeAll();
+    },
+    async onUnsnoozeOne(key) {
+      closeAllPopovers();
+      await unsnoozeOne(key);
+    },
+    async onCopyPanelUrl(copyBtn) {
       const targetUrl = state.panelUrl || window.location.href;
       const ok = await copyTextQuietly(targetUrl);
       const status = copyBtn.querySelector('#copy-url-status');
       if (status) status.textContent = ok ? '已复制' : '复制失败';
       setTimeout(() => closeAllPopovers(), 700);
-    });
-    menu.appendChild(copyBtn);
-  }
-
-  function renderQueuePopover() {
-    const pop = $('queue-popover');
-    pop.textContent = '';
-
-    const { list, item: currentItem } = getActiveDecision();
-    const nowMs = Date.now();
-
-    const header = document.createElement('div');
-    header.className = 'menu-section-title';
-    header.innerHTML = `<span>待你决定</span><span class="num">${list.length}</span>`;
-    pop.appendChild(header);
-
-    for (const dec of list) {
-      const wait = formatWait(dec.sinceMs, nowMs);
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = `queue-row${currentItem && dec.key === currentItem.key ? ' is-current' : ''}`;
-      row.setAttribute('role', 'option');
-      const dot = wait.isUrgent ? '<span class="urgent-dot" aria-hidden="true"></span>' : '';
-      const subParts = [dec.leadName];
-      if (dec.issue && dec.issue.id) subParts.push(dec.issue.id);
-      row.innerHTML = `
-        <div class="queue-row-top">
-          <span class="queue-row-title">${dot}<span class="queue-row-title-text">${escHtml(dec.title)}</span></span>
-          <span class="queue-row-wait num${wait.isOverdue ? ' is-overdue' : ''}">${escHtml(wait.label)}</span>
-        </div>
-        <div class="queue-row-sub">${escHtml(subParts.join(' · '))}</div>
-      `;
-      row.addEventListener('click', () => {
-        jumpToDecision(dec.key);
-        closeAllPopovers();
-      });
-      pop.appendChild(row);
-    }
-
-    if (state.snoozedItems.length > 0) {
-      const div = document.createElement('div');
-      div.className = 'menu-divider';
-      pop.appendChild(div);
-
-      const sHeader = document.createElement('div');
-      sHeader.className = 'menu-section-title';
-      sHeader.innerHTML = `<span>稍后处理</span><span class="num">${state.snoozedItems.length}</span>`;
-      pop.appendChild(sHeader);
-
-      for (const sItem of state.snoozedItems) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'menu-item';
-        btn.innerHTML = `<span class="menu-item-label">${escHtml(sItem.title)}</span><span class="menu-item-meta num">${escHtml(formatClock(sItem.untilMs))}</span>`;
-        btn.addEventListener('click', async () => {
-          closeAllPopovers();
-          await unsnoozeOne(sItem.key);
-        });
-        pop.appendChild(btn);
-      }
-    }
-
-    if (state.inFlight.size > 0) {
-      const div = document.createElement('div');
-      div.className = 'menu-divider';
-      pop.appendChild(div);
-
-      const fHeader = document.createElement('div');
-      fHeader.className = 'menu-section-title';
-      fHeader.innerHTML = `<span>等待大管家确认</span><span class="num">${state.inFlight.size}</span>`;
-      pop.appendChild(fHeader);
-    }
-  }
-
-  function renderInflightPopover() {
-    const pop = $('inflight-popover');
-    pop.textContent = '';
-    const nowMs = Date.now();
-
-    const header = document.createElement('div');
-    header.className = 'menu-section-title';
-    header.innerHTML = `<span>等待大管家消化</span><span class="num">${state.inFlight.size}</span>`;
-    pop.appendChild(header);
-
-    for (const entry of state.inFlight.values()) {
-      const elapsed = nowMs - entry.sentAt;
-      const isSlow = elapsed >= SLOW_CONFIRM_MS;
-      const row = document.createElement('div');
-      row.className = 'queue-row';
-      row.style.cursor = isSlow && entry.item.owner ? 'pointer' : 'default';
-      row.innerHTML = `
-        <div class="queue-row-top">
-          <span class="queue-row-title"><span class="queue-row-title-text">${escHtml(entry.item.title)}</span></span>
-          <span class="queue-row-wait num${isSlow ? ' is-overdue' : ''}">${isSlow ? '确认较慢' : '处理中'}</span>
-        </div>
-        <div class="queue-row-sub">${escHtml(entry.item.leadName)}${isSlow ? ' · 点击查看原会话' : ''}</div>
-      `;
-      if (isSlow && entry.item.owner) {
-        row.addEventListener('click', () => {
-          focusConversation(entry.item);
-          closeAllPopovers();
-        });
-      }
-      pop.appendChild(row);
-    }
-  }
-
-  // ---------- Rendering: Empty State & Decision Letter ----------
-  function renderEmptyState() {
-    $('triage-view').classList.add('hidden');
-    closePreview({ rerender: false });
-
-    const empty = $('empty-state');
-    empty.classList.remove('hidden');
-
-    const titleEl = $('empty-title');
-    const subEl = $('empty-sub');
-    const actionsEl = $('empty-actions');
-    subEl.textContent = '';
-    subEl.classList.add('hidden');
-    actionsEl.textContent = '';
-    actionsEl.classList.add('hidden');
-
-    if (state.inFlight.size > 0) {
-      titleEl.textContent = '已全部回复';
-      subEl.textContent = `正在等待大管家处理 ${state.inFlight.size} 项`;
-      subEl.classList.remove('hidden');
-    } else if (state.scope === 'current' && state.otherInstancesPendingCount > 0) {
-      titleEl.textContent = '当前实例已清零';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'empty-link';
-      btn.textContent = `查看其他 ${state.otherInstancesPendingCount} 项`;
-      btn.addEventListener('click', () => {
-        state.scope = 'all';
-        state.selectedLead = '';
-        state.userChoseScope = true;
-        persistScopeChoice();
-        fetchDecisions();
-      });
-      actionsEl.appendChild(btn);
-      actionsEl.classList.remove('hidden');
-    } else {
-      titleEl.textContent = '全部清零';
-    }
-
-    if (state.snoozedCount > 0) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'empty-link';
-      btn.textContent = `${state.snoozedCount} 项稍后处理 · 恢复查看`;
-      btn.addEventListener('click', () => unsnoozeAll());
-      actionsEl.appendChild(btn);
-      actionsEl.classList.remove('hidden');
-    }
-  }
-
-  function evidenceIconSvg(kind) {
-    if (kind === 'video') {
-      return '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.2 3L11 7L4.2 11V3Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>';
-    }
-    if (kind === 'image') {
-      return '<svg viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="2.5" width="10" height="9" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="5.2" cy="5.5" r="0.9" fill="currentColor"/><path d="M2.6 9.8L5.5 7.1L7.8 9.2L9.4 7.8L11.5 9.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    }
-    if (kind === 'link') {
-      return '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.2 9.8L9.8 4.2M5.5 4.2H9.8V8.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    }
-    // report
-    return '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 3.8H11.5M2.5 7H11.5M2.5 10.2H8.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>';
-  }
-
-  function renderDecisionLetter(item) {
-    $('empty-state').classList.add('hidden');
-    $('triage-view').classList.remove('hidden');
-
-    // Meta row
-    $('meta-lead').textContent = item.leadName;
-    const issueSlot = $('meta-issue-slot');
-    issueSlot.textContent = '';
-    if (item.issue && item.issue.id) {
-      $('meta-sep').classList.remove('hidden');
-      if (item.issue.url) {
-        const a = document.createElement('a');
-        a.className = 'meta-issue-link';
-        a.href = item.issue.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.textContent = item.issue.id;
-        a.addEventListener('click', (e) => {
-          if (isInHost && window.sidecar?.ui?.openExternal) {
-            e.preventDefault();
-            openExternalUrl(item.issue.url);
-          }
-        });
-        issueSlot.appendChild(a);
+    },
+    getThemePreference,
+    onCycleTheme: cycleStandaloneTheme,
+    async onCheckUpdate() {
+      await checkForUpdatesManual();
+    },
+    async onApplyUpdate() {
+      await applyPanelUpdate();
+    },
+    onJumpToDecision(key) {
+      jumpToDecision(key);
+      closeAllPopovers();
+    },
+    onFocusConversation(entry) {
+      closeAllPopovers();
+      focusConversation(entry);
+    },
+    async onReleaseInFlight(key) {
+      closeAllPopovers();
+      await releaseInFlight(key);
+    },
+    onClosePreviewSilent() {
+      quickLook.closePreview({ rerender: false });
+    },
+    onSyncPreviewForDecision(item) {
+      quickLook.syncPreviewForDecision(item);
+    },
+    onOpenExternalUrl: openExternalUrl,
+    onOpenEvidence(item, idx) {
+      quickLook.openEvidence(item, idx);
+    },
+    onToggleOption(item, label, opts) {
+      toggleOption(item, label, opts);
+    },
+    onQuickSendOption(item, label) {
+      quickSendOption(item, label);
+    },
+    onOpenOverview(opts) {
+      enterOverview(opts);
+    },
+    onJumpToInstanceTriage(inst) {
+      if (!inst) return;
+      closeAllPopovers();
+      quickLook.closePreview({ rerender: false });
+      if (inst.isCurrent) {
+        store.setScope('current', '');
       } else {
-        const sp = document.createElement('span');
-        sp.textContent = item.issue.id;
-        issueSlot.appendChild(sp);
+        store.setScope('lead', inst.name);
       }
-    } else {
-      $('meta-sep').classList.add('hidden');
+      store.setViewMode('triage');
+      fetchDecisions();
+    },
+    onToggleSummary(sumKey) {
+      store.toggleSummaryExpanded(sumKey);
+      renderer.renderOverview();
+    },
+    onToggleEvents(leadName) {
+      store.toggleEventsExpanded(leadName);
+      renderer.renderOverview();
+    },
+    onOpenOverviewReport(opts) {
+      quickLook.openReport(opts);
+    },
+  },
+});
+
+const sse = api.createSseController({
+  onUpdated(payload) {
+    // Invalidate report cache on filesystem updates so updated reports always re-fetch.
+    if (!payload?.reason || payload.reason === 'fs') {
+      store.invalidateReportCache();
+      quickLook.refreshActiveReportIfOpen();
     }
-
-    renderWaitTime(item);
-
-    // Title
-    $('decision-title').textContent = item.title;
-
-    // Body (3-line default clamp, borderless expand toggle only if overflowing)
-    const draft = getDraft(item.key);
-    const bodyWrap = $('decision-body-wrap');
-    const bodyEl = $('decision-body');
-    const expandBtn = $('btn-expand');
-
-    if (item.body && item.body.trim()) {
-      bodyWrap.classList.remove('hidden');
-      bodyEl.textContent = item.body;
-      bodyEl.classList.toggle('is-clamped', !draft.expanded);
-      expandBtn.textContent = draft.expanded ? '收起' : '展开';
-      expandBtn.classList.add('hidden');
-
-      requestAnimationFrame(() => {
-        if (state.activeKey !== item.key) return;
-        if (draft.expanded) {
-          expandBtn.classList.remove('hidden');
-        } else {
-          const overflows = bodyEl.scrollHeight > bodyEl.clientHeight + 2;
-          expandBtn.classList.toggle('hidden', !overflows);
-        }
-      });
-    } else {
-      bodyWrap.classList.add('hidden');
+    fetchDecisions({ silent: true });
+    if (state.viewMode === 'overview') {
+      fetchOverview({ silent: true });
     }
-
-    // Evidences (hidden completely if none)
-    const evRow = $('evidence-row');
-    evRow.textContent = '';
-    if (item.evidences && item.evidences.length > 0) {
-      evRow.classList.remove('hidden');
-      item.evidences.forEach((ev, idx) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        const isActive =
-          state.preview &&
-          state.preview.decisionKey === item.key &&
-          state.preview.evidenceIndex === idx;
-        btn.className = `evidence-link${isActive ? ' is-active' : ''}`;
-        btn.innerHTML = `${evidenceIconSvg(ev.kind)}<span>${escHtml(ev.label)}</span>`;
-        btn.addEventListener('click', () => openEvidence(item, idx));
-        evRow.appendChild(btn);
-      });
-    } else {
-      evRow.classList.add('hidden');
+  },
+  onUpdateAvailable(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    store.applyUpdateStatus(payload);
+    renderer.renderTopbar();
+    if (!$('scope-menu').classList.contains('hidden')) {
+      renderer.renderScopeMenu();
     }
+    if (payload.restarting) {
+      store.setUpdateBusy(true, 'restarting');
+      renderer.showInfoToast('更新完成，正在热重启面板…', 0);
+      pollHealthAndReload(null);
+    }
+  },
+});
 
-    // Unified Composer
-    renderComposer(item);
+// ---------- Panel One-Click Hot Update ----------
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function checkUpdateStatusSilent() {
+  if (initialUpdateChecked) return;
+  initialUpdateChecked = true;
+  try {
+    const data = await api.fetchUpdateStatus({ force: false });
+    store.applyUpdateStatus(data);
+    renderer.renderTopbar();
+    if (!$('scope-menu').classList.contains('hidden')) {
+      renderer.renderScopeMenu();
+    }
+  } catch {
+    // Silently ignore background update check failures; never disturb the user.
   }
+}
 
-  function renderWaitTime(item) {
-    const waitEl = $('meta-wait');
-    const wait = formatWait(item.sinceMs, Date.now(), { verbose: true });
-    waitEl.className = `meta-wait num${wait.isOverdue ? ' is-overdue' : ''}`;
-    waitEl.innerHTML = `${wait.isUrgent ? '<span class="urgent-dot" aria-hidden="true"></span>' : ''}<span>${escHtml(wait.label)}</span>`;
+async function checkForUpdatesManual() {
+  if (state.updateBusy) return;
+  store.setUpdateBusy(true, 'checking');
+  if (!$('scope-menu').classList.contains('hidden')) {
+    renderer.renderScopeMenu();
   }
-
-  function renderComposer(item) {
-    const draft = getDraft(item.key);
-    const optRow = $('option-row');
-    optRow.textContent = '';
-
-    if (item.options && item.options.length > 0) {
-      optRow.classList.remove('hidden');
-      item.options.forEach((opt, idx) => {
-        const selected = draft.selectedOption === opt.label;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `option-chip${selected ? ' is-selected' : ''}`;
-        btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
-        btn.title = idx < 3 ? `快捷键 ${idx + 1}` : '';
-
-        const checkSvg = selected
-          ? '<svg class="option-check" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4L4.8 9L9.8 3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-          : '';
-        const recHtml = opt.recommended ? '<span class="option-rec">推荐</span>' : '';
-        btn.innerHTML = `${checkSvg}<span>${escHtml(opt.label)}</span>${recHtml}`;
-
-        btn.addEventListener('click', () => toggleOption(item, opt.label, { focusInput: true }));
-        optRow.appendChild(btn);
-      });
-    } else {
-      optRow.classList.add('hidden');
-    }
-
-    const input = $('composer-input');
-    if (input.value !== draft.note) {
-      input.value = draft.note;
-    }
-    input.placeholder = draft.selectedOption ? '补充条件（可选）…' : '写下你的决定…';
-    autoGrowTextarea(input);
-    updateSendButton(item);
-  }
-
-  function autoGrowTextarea(el) {
-    el.style.height = 'auto';
-    const next = Math.min(92, Math.max(42, el.scrollHeight));
-    el.style.height = `${next}px`;
-  }
-
-  function updateSendButton(item) {
-    const draft = item ? getDraft(item.key) : null;
-    const canSend = Boolean(draft && (draft.selectedOption || draft.note.trim()));
-    $('btn-send').disabled = !canSend;
-  }
-
-  function toggleOption(item, optionLabel, { focusInput = false } = {}) {
-    const draft = getDraft(item.key);
-    draft.selectedOption = draft.selectedOption === optionLabel ? '' : optionLabel;
-    renderComposer(item);
-    if (focusInput) {
-      $('composer-input').focus();
-    }
-  }
-
-  // ---------- Quick Look Evidence Viewer (Wide Split + Narrow Pinned Overlay) ----------
-  function saveCurrentPreviewPosition() {
-    if (!state.preview) return;
-    const container = WIDE_MQ.matches ? $('wide-ql-body') : $('narrow-ql-body');
-    const url = state.preview.fileUrl;
-    if (!container || !url) return;
-    const video = container.querySelector('video');
-    if (video && Number.isFinite(video.currentTime)) {
-      state.videoTimes.set(url, video.currentTime);
-    } else if (state.preview.evidence.kind === 'report') {
-      state.reportScrolls.set(url, container.scrollTop);
-    }
-  }
-
-  function closePreview({ rerender = true } = {}) {
-    saveCurrentPreviewPosition();
-    if (!state.preview) return;
-    state.preview = null;
-    $('wide-quicklook').classList.add('hidden');
-    $('narrow-quicklook').classList.add('hidden');
-    $('workspace').classList.remove('has-wide-preview');
-    $('triage-view').classList.remove('has-narrow-preview');
-    $('wide-ql-body').textContent = '';
-    $('narrow-ql-body').textContent = '';
-    if (rerender) {
-      const { item } = getActiveDecision();
-      if (item) {
-        renderDecisionLetter(item);
-        const scroller = $('letter-scroll');
-        if (scroller && state.letterScrollTop > 0) {
-          scroller.scrollTop = state.letterScrollTop;
-        }
-      }
-    }
-  }
-
-  async function openEvidence(item, idx) {
-    const ev = item.evidences[idx];
-    if (!ev) return;
-
-    if (ev.kind === 'link' && ev.url) {
-      openExternalUrl(ev.url);
-      return;
-    }
-
-    // Toggle off if clicking the already open evidence
-    if (state.preview && state.preview.decisionKey === item.key && state.preview.evidenceIndex === idx) {
-      closePreview();
-      return;
-    }
-
-    // On narrow AGY sidebar (< 780px), prefer host toggleAuxPane for local Markdown reports
-    if (!WIDE_MQ.matches && ev.kind === 'report' && isInHost && window.sidecar?.ui?.toggleAuxPane && ev.fileUri) {
-      try {
-        window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: ev.fileUri });
-        return;
-      } catch {
-        // Fall back to narrow Quick Look overlay below.
-      }
-    }
-
-    saveCurrentPreviewPosition();
-    const scroller = $('letter-scroll');
-    if (scroller && !state.preview) {
-      state.letterScrollTop = scroller.scrollTop;
-    }
-    const rawPath = ev.rawTarget || ev.path || '';
-    const fileUrl = buildFileUrl(item.leadName, rawPath);
-    state.preview = {
-      decisionKey: item.key,
-      decisionTitle: item.title,
-      evidenceIndex: idx,
-      evidence: ev,
-      fileUrl,
-    };
-
-    renderPreview();
-    renderDecisionLetter(item);
-  }
-
-  async function renderPreview() {
-    const prev = state.preview;
-    if (!prev) return;
-
-    const isWide = WIDE_MQ.matches;
-    const widePane = $('wide-quicklook');
-    const narrowPane = $('narrow-quicklook');
-    const workspace = $('workspace');
-    const triage = $('triage-view');
-
-    if (isWide) {
-      narrowPane.classList.add('hidden');
-      triage.classList.remove('has-narrow-preview');
-      widePane.classList.remove('hidden');
-      workspace.classList.add('has-wide-preview');
-    } else {
-      widePane.classList.add('hidden');
-      workspace.classList.remove('has-wide-preview');
-      narrowPane.classList.remove('hidden');
-      triage.classList.add('has-narrow-preview');
-    }
-
-    const labelEl = isWide ? $('wide-ql-label') : $('narrow-ql-label');
-    const controlsEl = isWide ? $('wide-ql-controls') : $('narrow-ql-controls');
-    const bodyEl = isWide ? $('wide-ql-body') : $('narrow-ql-body');
-
-    if (!isWide) {
-      const decTitleEl = $('narrow-ql-decision');
-      if (decTitleEl) decTitleEl.textContent = prev.decisionTitle || '';
-    }
-    labelEl.textContent = prev.evidence.label;
-    controlsEl.textContent = '';
-    bodyEl.textContent = '';
-    bodyEl.className = 'ql-body';
-
-    if (prev.evidence.kind === 'video') {
-      const video = document.createElement('video');
-      video.className = 'ql-video';
-      video.controls = true;
-      video.playsInline = true;
-      video.muted = true;
-      video.autoplay = true;
-      video.preload = 'metadata';
-      video.src = prev.fileUrl;
-
-      const savedTime = state.videoTimes.get(prev.fileUrl);
-      if (savedTime && savedTime > 0) {
-        video.addEventListener(
-          'loadedmetadata',
-          () => {
-            if (savedTime < video.duration) video.currentTime = savedTime;
-          },
-          { once: true },
-        );
-      }
-
-      // Speed selector (1x / 1.5x / 2x)
-      const speeds = [1, 1.5, 2];
-      let speedIdx = 0;
-      const speedBtn = document.createElement('button');
-      speedBtn.type = 'button';
-      speedBtn.className = 'ql-ctrl-btn num';
-      speedBtn.textContent = '1x';
-      speedBtn.title = '切换倍速';
-      speedBtn.addEventListener('click', () => {
-        speedIdx = (speedIdx + 1) % speeds.length;
-        video.playbackRate = speeds[speedIdx];
-        speedBtn.textContent = `${speeds[speedIdx]}x`;
-      });
-      controlsEl.appendChild(speedBtn);
-
-      const zoomBtn = document.createElement('button');
-      zoomBtn.type = 'button';
-      zoomBtn.className = 'ql-ctrl-btn';
-      zoomBtn.textContent = '放大';
-      zoomBtn.addEventListener('click', () => {
-        const zoomed = video.classList.toggle('is-zoomed');
-        zoomBtn.classList.toggle('is-active', zoomed);
-        zoomBtn.textContent = zoomed ? '适应' : '放大';
-      });
-      controlsEl.appendChild(zoomBtn);
-
-      bodyEl.appendChild(video);
-      return;
-    }
-
-    if (prev.evidence.kind === 'image') {
-      const img = document.createElement('img');
-      img.className = 'ql-image';
-      img.alt = prev.evidence.label;
-      img.src = prev.fileUrl;
-      img.addEventListener('click', () => img.classList.toggle('is-zoomed'));
-      bodyEl.appendChild(img);
-      return;
-    }
-
-    // Report (.md / text)
-    bodyEl.classList.add('is-report');
-    const cached = state.reportCache.get(prev.fileUrl);
-    if (cached !== undefined) {
-      const wrapper = document.createElement('div');
-      wrapper.className = 'md-view';
-      wrapper.innerHTML = renderSafeMarkdown(cached);
-      bodyEl.appendChild(wrapper);
-      const savedScroll = state.reportScrolls.get(prev.fileUrl);
-      if (savedScroll) bodyEl.scrollTop = savedScroll;
-      return;
-    }
-
-    bodyEl.innerHTML = '<div class="ql-loading">正在加载详报…</div>';
-    try {
-      const res = await sidecarFetch(prev.fileUrl, { method: 'GET' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      state.reportCache.set(prev.fileUrl, text);
-      if (!state.preview || state.preview.fileUrl !== prev.fileUrl) return;
-      bodyEl.textContent = '';
-      const wrapper = document.createElement('div');
-      wrapper.className = 'md-view';
-      wrapper.innerHTML = renderSafeMarkdown(text);
-      bodyEl.appendChild(wrapper);
-      const savedScroll = state.reportScrolls.get(prev.fileUrl);
-      if (savedScroll) bodyEl.scrollTop = savedScroll;
-    } catch (err) {
-      if (!state.preview || state.preview.fileUrl !== prev.fileUrl) return;
-      bodyEl.innerHTML = `<div class="ql-error">无法加载文件（${escHtml(err.message || err)}）</div>`;
-    }
-  }
-
-  WIDE_MQ.addEventListener('change', () => {
-    if (state.preview) renderPreview();
-  });
-
-  // ---------- Decision Sending + 5s Real Undo ----------
-  function animateQueueStep(fn) {
-    const triage = $('triage-view');
-    triage.classList.add('is-transitioning');
-    setTimeout(() => {
-      fn();
-      requestAnimationFrame(() => triage.classList.remove('is-transitioning'));
-    }, 150);
-  }
-
-  function submitCurrentDecision() {
-    const { list, index, item } = getActiveDecision();
-    if (!item) return;
-
-    const draft = getDraft(item.key);
-    const selectedOption = draft.selectedOption.trim();
-    const note = draft.note.trim();
-    if (!selectedOption && !note) return;
-
+  try {
+    const data = await api.fetchUpdateStatus({ force: true });
+    store.applyUpdateStatus(data);
+    store.setUpdateBusy(false, 'idle');
+    renderer.renderTopbar();
     closeAllPopovers();
-    if (state.preview && state.preview.decisionKey === item.key) {
-      closePreview({ rerender: false });
+
+    if (store.hasAvailableUpdate()) {
+      const msg = store.isDriftOnlyUpdate()
+        ? '检测到本地代码已更新，可在左上角菜单一键同步插件'
+        : `发现新版本${data.remoteVersion ? ` v${data.remoteVersion}` : ''}，可在左上角菜单一键更新`;
+      renderer.showInfoToast(msg, 5000);
+    } else if (data.status === 'off' || data.mode === 'off') {
+      renderer.showInfoToast('自动更新检查已关闭');
+    } else if (data.status === 'skipped_dirty') {
+      renderer.showErrorToast('工作区有未提交改动，暂无法自动更新', null);
+    } else if (data.status === 'offline') {
+      renderer.showInfoToast('无法连接远程仓库，请稍后再试');
+    } else if (data.status === 'skipped_no_meta') {
+      renderer.showInfoToast('未找到安装元信息，请先运行 install.sh');
+    } else {
+      const ver = data.installedVersion || data.localVersion;
+      renderer.showInfoToast(ver ? `当前已是最新版本 (v${ver})` : '当前已是最新版本');
     }
-    hideErrorToast();
+  } catch (err) {
+    store.setUpdateBusy(false, 'idle');
+    closeAllPopovers();
+    renderer.showErrorToast(`检查更新失败：${err.message || err}`, null);
+  }
+}
 
-    // Determine next active item before hiding current one
-    const nextItem = list[index + 1] || list[index - 1] || null;
-    const entry = {
+async function pollHealthAndReload(prevPid) {
+  if (hotRestartPolling) return;
+  hotRestartPolling = true;
+  const deadline = Date.now() + HOT_RESTART_POLL_TIMEOUT_MS;
+  let sawDisconnect = false;
+
+  // Give the server restart callback time to begin shutting down cleanly.
+  await sleep(500);
+
+  try {
+    while (Date.now() < deadline) {
+      try {
+        const health = await api.checkHealth();
+        const pidChanged = Boolean(prevPid && health?.pid && health.pid !== prevPid);
+        if (sawDisconnect || pidChanged || Date.now() >= deadline - 6500) {
+          window.location.reload();
+          return;
+        }
+      } catch {
+        sawDisconnect = true;
+      }
+      await sleep(HOT_RESTART_POLL_INTERVAL_MS);
+    }
+    store.setUpdateBusy(false, 'idle');
+    renderer.showInfoToast('更新已完成，请刷新页面或重新打开面板查看新版本', 7000);
+  } finally {
+    hotRestartPolling = false;
+  }
+}
+
+async function applyPanelUpdate() {
+  if (state.updateBusy) return;
+  closeAllPopovers();
+  renderer.hideErrorToast();
+
+  const isDriftOnly = store.isDriftOnlyUpdate();
+  store.setUpdateBusy(true, 'applying');
+  renderer.renderTopbar();
+  renderer.showInfoToast(isDriftOnly ? '正在同步插件…' : '正在拉取更新并同步插件…', 0);
+
+  let prevPid = null;
+  try {
+    const h = await api.checkHealth();
+    prevPid = h?.pid || null;
+  } catch {
+    prevPid = null;
+  }
+
+  try {
+    const res = await api.applyUpdate();
+    store.applyUpdateStatus({
+      available: false,
+      driftDetected: false,
+      status: res.status || 'updated',
+      installedVersion: res.toVersion || state.updateStatus?.installedVersion || '',
+      localVersion: res.toVersion || state.updateStatus?.localVersion || '',
+      restarting: Boolean(res.restartRecommended),
+    });
+
+    if (res.restartRecommended) {
+      store.setUpdateBusy(true, 'restarting');
+      renderer.renderTopbar();
+      renderer.showInfoToast('更新完成，正在热重启面板…', 0);
+      await pollHealthAndReload(prevPid);
+      return;
+    }
+
+    store.setUpdateBusy(false, 'idle');
+    renderer.renderTopbar();
+    renderer.showInfoToast('当前已是最新版本');
+  } catch (err) {
+    store.setUpdateBusy(false, 'idle');
+    renderer.hideInfoToast();
+    renderer.renderTopbar();
+    renderer.showErrorToast(err.message || '更新失败，请稍后重试', null);
+  }
+}
+
+// ---------- Data Sync ----------
+async function fetchDecisions({ silent = false } = {}) {
+  try {
+    const data = await api.fetchDecisions({
+      scope: state.scope,
+      selectedLead: state.selectedLead,
+    });
+    store.applyServerDecisions(data);
+    sse.connect();
+    renderer.renderAll();
+    if (!initialUpdateChecked) {
+      checkUpdateStatusSilent();
+    }
+  } catch (err) {
+    if (!silent) {
+      renderer.showErrorToast(`加载失败：${err.message || err}`, null);
+    }
+  }
+}
+
+async function fetchOverview({ silent = false } = {}) {
+  const reqId = ++overviewRequestSeq;
+  try {
+    const data = await api.fetchOverview({
+      scope: state.scope,
+      selectedLead: state.selectedLead,
+    });
+    if (reqId !== overviewRequestSeq) return;
+    store.applyServerOverview(data);
+    renderer.renderTopbar();
+    if (state.viewMode === 'overview') {
+      renderer.renderOverview();
+    }
+  } catch (err) {
+    if (!silent) {
+      renderer.showErrorToast(`加载在途总览失败：${err.message || err}`, null);
+    }
+  }
+}
+
+// ---------- Decision Actions & 5s Real Undo ----------
+function toggleOption(item, optionLabel, { focusInput = false } = {}) {
+  const draft = store.getDraft(item.key);
+  draft.selectedOption = draft.selectedOption === optionLabel ? '' : optionLabel;
+  renderer.renderComposer(item);
+  if (focusInput) {
+    $('composer-input').focus();
+  }
+}
+
+function animateQueueStep(fn) {
+  const triage = $('triage-view');
+  state.isTransitioning = true;
+  triage.classList.add('is-transitioning');
+  setTimeout(() => {
+    try {
+      fn();
+    } finally {
+      requestAnimationFrame(() => {
+        triage.classList.remove('is-transitioning');
+        state.isTransitioning = false;
+      });
+    }
+  }, 150);
+}
+
+function submitDecisionPayload(item, { selectedOption, note }) {
+  if (state.isTransitioning || !item) return;
+  const cleanOption = String(selectedOption || '').trim();
+  const cleanNote = String(note || '').trim();
+  if (!cleanOption && !cleanNote) return;
+
+  closeAllPopovers();
+  const hadWidePreview = Boolean(WIDE_MQ.matches && state.preview && state.preview.source === 'triage');
+  if (!hadWidePreview && state.preview && state.preview.decisionKey === item.key) {
+    quickLook.closePreview({ rerender: false });
+  }
+  renderer.hideErrorToast();
+
+  const queued = store.enqueuePendingUndo(item, {
+    selectedOption: cleanOption,
+    note: cleanNote,
+    undoWindowMs: UNDO_WINDOW_MS,
+  });
+  if (!queued) return;
+
+  const { entry, nextActiveKey } = queued;
+  entry.timerId = setTimeout(() => {
+    commitDecision(entry);
+  }, UNDO_WINDOW_MS);
+
+  animateQueueStep(() => {
+    state.activeKey = nextActiveKey;
+    if (hadWidePreview) {
+      const { item: nextItem } = store.getActiveDecision();
+      quickLook.syncPreviewForDecision(nextItem);
+    }
+    renderer.renderAll();
+  });
+}
+
+function submitCurrentDecision() {
+  if (state.isTransitioning) return;
+  const { item } = store.getActiveDecision();
+  if (!item) return;
+  const draft = store.getDraft(item.key);
+  submitDecisionPayload(item, {
+    selectedOption: draft.selectedOption,
+    note: draft.note,
+  });
+}
+
+function quickSendOption(item, optionLabel) {
+  if (state.isTransitioning || !item || !optionLabel) return;
+  const draft = store.getDraft(item.key);
+  submitDecisionPayload(item, {
+    selectedOption: optionLabel,
+    note: draft.note,
+  });
+}
+
+function undoLatestDecision() {
+  const entry = store.popLatestPendingUndo();
+  if (!entry) return;
+  clearTimeout(entry.timerId);
+  if (state.viewMode === 'overview') {
+    quickLook.closePreview({ rerender: false });
+    store.setViewMode('triage');
+  }
+  renderer.renderAll();
+}
+
+async function commitDecision(entry) {
+  store.beginCommitUndo(entry);
+  renderer.renderTopbar();
+  renderer.renderUndoBar();
+  if (state.viewMode === 'triage' && !store.getActiveDecision().item) {
+    renderer.renderEmptyState();
+  }
+
+  try {
+    const res = await api.submitDecision(entry);
+    if (res && typeof res.delivery === 'string' && res.delivery) {
+      store.setLocalInFlightDelivery(entry.key, res.delivery);
+      if (!$('inflight-popover').classList.contains('hidden')) {
+        renderer.renderInflightPopover();
+      }
+    }
+    setTimeout(() => {
+      fetchDecisions({ silent: true });
+      if (state.viewMode === 'overview') fetchOverview({ silent: true });
+    }, 1200);
+  } catch (err) {
+    store.rollbackCommitFailure(entry, `发送失败（${entry.item.title}）：${err.message || err}`);
+    renderer.showErrorToast(state.lastError.message, entry);
+    renderer.renderAll();
+  }
+}
+
+function flushPendingUndosOnUnload() {
+  if (state.pendingUndos.length === 0) return;
+  const pending = state.pendingUndos.splice(0, state.pendingUndos.length);
+  for (const entry of pending) {
+    clearTimeout(entry.timerId);
+    try {
+      api.submitDecision(entry, { keepalive: true }).catch(() => {});
+    } catch {
+      // Best-effort keepalive flush on page unload.
+    }
+  }
+}
+
+window.addEventListener('pagehide', flushPendingUndosOnUnload);
+
+// ---------- Snooze / Unsnooze / Release In-Flight ----------
+async function snoozeCurrent(duration) {
+  if (state.isTransitioning) return;
+  const { list, index, item } = store.getActiveDecision();
+  if (!item) return;
+  closeAllPopovers();
+
+  const nextItem = list[index + 1] || list[index - 1] || null;
+  const hadWidePreview = Boolean(WIDE_MQ.matches && state.preview && state.preview.source === 'triage');
+  try {
+    await api.snoozeDecision({
+      leadName: item.leadName,
+      decisionId: item.decisionId,
       key: item.key,
-      item,
-      selectedOption,
-      note,
-      expiresAt: Date.now() + UNDO_WINDOW_MS,
-      timerId: null,
-    };
-
-    entry.timerId = setTimeout(() => {
-      commitDecision(entry);
-    }, UNDO_WINDOW_MS);
-
-    state.pendingUndos.push(entry);
-    state.drafts.delete(item.key);
-
+      duration,
+    });
+    if (!hadWidePreview && state.preview && state.preview.decisionKey === item.key) {
+      quickLook.closePreview({ rerender: false });
+    }
     animateQueueStep(() => {
       state.activeKey = nextItem ? nextItem.key : null;
-      renderAll();
+      if (hadWidePreview) {
+        quickLook.syncPreviewForDecision(nextItem);
+      }
+      fetchDecisions({ silent: true });
     });
+  } catch (err) {
+    renderer.showErrorToast(`延后失败：${err.message || err}`, null);
   }
+}
 
-  function undoLatestDecision() {
-    if (state.pendingUndos.length === 0) return;
-    const entry = state.pendingUndos.pop();
-    clearTimeout(entry.timerId);
-
-    // Restore original selection & note draft and jump directly back
-    state.drafts.set(entry.key, {
-      selectedOption: entry.selectedOption,
-      note: entry.note,
-      expanded: false,
-    });
-    state.activeKey = entry.key;
-    renderAll();
+async function unsnoozeAll() {
+  try {
+    const firstRestoredKey = state.snoozedItems.length > 0 ? state.snoozedItems[0].key : null;
+    const body = { all: true };
+    if (state.scope === 'current' && state.currentLead) body.leadName = state.currentLead;
+    if (state.scope === 'lead' && state.selectedLead) body.leadName = state.selectedLead;
+    await api.unsnoozeDecision(body);
+    if (firstRestoredKey) state.activeKey = firstRestoredKey;
+    await fetchDecisions({ silent: true });
+    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+  } catch (err) {
+    renderer.showErrorToast(`恢复失败：${err.message || err}`, null);
   }
+}
 
-  async function commitDecision(entry) {
-    const idx = state.pendingUndos.indexOf(entry);
-    if (idx !== -1) state.pendingUndos.splice(idx, 1);
-
-    state.inFlight.set(entry.key, {
-      key: entry.key,
-      item: entry.item,
-      selectedOption: entry.selectedOption,
-      note: entry.note,
-      sentAt: Date.now(),
-    });
-    renderTopbar();
-    renderUndoBar();
-    if (!getActiveDecision().item) {
-      renderEmptyState();
-    }
-
-    try {
-      const res = await sidecarFetch('/api/decide', {
-        method: 'POST',
-        body: JSON.stringify({
-          leadName: entry.item.leadName,
-          decisionId: entry.item.decisionId,
-          title: entry.item.title,
-          selectedOption: entry.selectedOption,
-          note: entry.note,
-          conversationId: entry.item.owner || getConvId(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 409 && data.duplicate) {
-          return;
-        }
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      // Keep in inFlight until SSE removes it from state.md; refresh once shortly after
-      setTimeout(() => fetchDecisions({ silent: true }), 1200);
-    } catch (err) {
-      // Delivery failed: restore item & full draft back into queue + show retry error bar!
-      state.inFlight.delete(entry.key);
-      state.drafts.set(entry.key, {
-        selectedOption: entry.selectedOption,
-        note: entry.note,
-        expanded: false,
-      });
-      state.activeKey = entry.key;
-      showErrorToast(
-        `发送失败（${entry.item.title}）：${err.message || err}`,
-        entry,
-      );
-      renderAll();
-    }
-  }
-
-  function renderUndoBar() {
-    const bar = $('undo-bar');
-    if (state.pendingUndos.length === 0) {
-      bar.classList.add('hidden');
-      return;
-    }
-    const latest = state.pendingUndos[state.pendingUndos.length - 1];
-    const secs = Math.max(1, Math.ceil((latest.expiresAt - Date.now()) / 1000));
-    const text =
-      state.pendingUndos.length === 1
-        ? '上一项已确认'
-        : `已确认 ${state.pendingUndos.length} 项`;
-    $('undo-text').textContent = text;
-    $('undo-countdown').textContent = `${secs}s`;
-    bar.classList.remove('hidden');
-  }
-
-  function showErrorToast(message, retryEntry) {
-    state.lastError = { message, retryEntry };
-    $('error-text').textContent = message;
-    $('btn-retry').classList.toggle('hidden', !retryEntry);
-    $('error-bar').classList.remove('hidden');
-  }
-
-  function hideErrorToast() {
-    state.lastError = null;
-    $('error-bar').classList.add('hidden');
-  }
-
-  // ---------- Snooze / Unsnooze ----------
-  async function snoozeCurrent(duration) {
-    const { list, index, item } = getActiveDecision();
-    if (!item) return;
-    closeAllPopovers();
-
-    const nextItem = list[index + 1] || list[index - 1] || null;
-    try {
-      const res = await sidecarFetch('/api/snooze', {
-        method: 'POST',
-        body: JSON.stringify({
-          leadName: item.leadName,
-          decisionId: item.decisionId,
-          key: item.key,
-          duration,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      if (state.preview && state.preview.decisionKey === item.key) {
-        closePreview({ rerender: false });
-      }
-      animateQueueStep(() => {
-        state.activeKey = nextItem ? nextItem.key : null;
-        fetchDecisions({ silent: true });
-      });
-    } catch (err) {
-      showErrorToast(`延后失败：${err.message || err}`, null);
-    }
-  }
-
-  async function unsnoozeAll() {
-    try {
-      const firstRestoredKey = state.snoozedItems.length > 0 ? state.snoozedItems[0].key : null;
-      const body = { all: true };
-      if (state.scope === 'current' && state.currentLead) body.leadName = state.currentLead;
-      if (state.scope === 'lead' && state.selectedLead) body.leadName = state.selectedLead;
-      await sidecarFetch('/api/unsnooze', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      });
-      if (firstRestoredKey) state.activeKey = firstRestoredKey;
-      await fetchDecisions({ silent: true });
-    } catch (err) {
-      showErrorToast(`恢复失败：${err.message || err}`, null);
-    }
-  }
-
-  async function unsnoozeOne(key) {
-    try {
-      await sidecarFetch('/api/unsnooze', {
-        method: 'POST',
-        body: JSON.stringify({ key }),
-      });
-      state.activeKey = key;
-      await fetchDecisions({ silent: true });
-    } catch (err) {
-      showErrorToast(`恢复失败：${err.message || err}`, null);
-    }
-  }
-
-  // ---------- Follow-up Navigation (Never mutates clipboard) ----------
-  function focusConversation(item) {
-    if (!item) return;
-    if (isInHost && window.sidecar?.ui?.toggleConversation && item.owner) {
-      window.sidecar.ui.toggleConversation(item.owner);
-      return;
-    }
-
-    const hint = $('followup-hint');
-    const ownerShort = item.owner ? item.owner.slice(0, 8) : '未绑定会话';
-    hint.innerHTML = `请在 Antigravity 中切换至大管家实例 <strong>${escHtml(item.leadName)}</strong>（会话 <code>${escHtml(ownerShort)}</code>）继续追问「${escHtml(item.title)}」。`;
-    closeAllPopovers('followup-hint');
-    hint.classList.remove('hidden');
-  }
-
-  async function copyTextQuietly(text) {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // Fallback below.
-    }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
-
-  // ---------- Navigation ----------
-  function jumpToDecision(key) {
-    if (!key || key === state.activeKey) return;
-    if (state.preview && state.preview.decisionKey !== key) {
-      closePreview({ rerender: false });
-    }
+async function unsnoozeOne(key) {
+  try {
+    await api.unsnoozeDecision({ key });
     state.activeKey = key;
-    renderAll();
+    if (state.viewMode === 'overview') {
+      store.setViewMode('triage');
+    }
+    await fetchDecisions({ silent: true });
+    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+  } catch (err) {
+    renderer.showErrorToast(`恢复失败：${err.message || err}`, null);
   }
+}
 
-  function stepDecision(delta) {
-    const { list, index } = getActiveDecision();
-    if (list.length <= 1) return;
-    const nextIdx = index + delta;
-    if (nextIdx < 0 || nextIdx >= list.length) return;
-    jumpToDecision(list[nextIdx].key);
+async function releaseInFlight(key) {
+  try {
+    await api.clearPendingAck({ key });
+    state.localInFlight.delete(key);
+    state.activeKey = key;
+    await fetchDecisions({ silent: true });
+    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+  } catch (err) {
+    renderer.showErrorToast(`放回失败：${err.message || err}`, null);
   }
+}
 
-  // ---------- Master Render ----------
-  function renderAll() {
-    renderTopbar();
-    renderUndoBar();
-
-    const { item } = getActiveDecision();
-    if (!item) {
-      renderEmptyState();
-      return;
-    }
-    // Keep preview consistent with active item
-    if (state.preview && state.preview.decisionKey !== item.key) {
-      closePreview({ rerender: false });
-    }
-    renderDecisionLetter(item);
+// ---------- Navigation ----------
+function jumpToDecision(key) {
+  if (!key || key === state.activeKey) return;
+  state.activeKey = key;
+  const { item } = store.getActiveDecision();
+  if (state.preview && state.preview.source === 'triage') {
+    quickLook.syncPreviewForDecision(item);
   }
+  renderer.renderAll();
+}
 
-  // ---------- Event Wiring ----------
-  $('scope-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const menu = $('scope-menu');
-    const willOpen = menu.classList.contains('hidden');
-    closeAllPopovers();
-    if (willOpen) {
-      renderScopeMenu();
-      menu.classList.remove('hidden');
-      $('scope-btn').setAttribute('aria-expanded', 'true');
+function stepDecision(delta) {
+  const { list, index } = store.getActiveDecision();
+  if (list.length <= 1) return;
+  const nextIdx = index + delta;
+  if (nextIdx < 0 || nextIdx >= list.length) return;
+  jumpToDecision(list[nextIdx].key);
+}
+
+// ---------- DOM Event Wiring ----------
+$('scope-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('scope-menu');
+  const willOpen = menu.classList.contains('hidden');
+  closeAllPopovers();
+  if (willOpen) {
+    renderer.renderScopeMenu();
+    menu.classList.remove('hidden');
+    $('scope-btn').setAttribute('aria-expanded', 'true');
+    if (e.detail === 0) focusPopoverItem('scope-menu');
+  }
+});
+
+$('tab-triage')?.addEventListener('click', () => {
+  if (state.viewMode !== 'triage') exitOverview();
+});
+$('tab-overview')?.addEventListener('click', () => {
+  if (state.viewMode !== 'overview') enterOverview();
+});
+$('view-tabs')?.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    if (state.viewMode === 'triage') {
+      enterOverview();
+      $('tab-overview')?.focus();
+    } else {
+      exitOverview();
+      $('tab-triage')?.focus();
     }
-  });
+  }
+});
 
-  $('queue-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const pop = $('queue-popover');
-    const willOpen = pop.classList.contains('hidden');
-    closeAllPopovers();
-    if (willOpen) {
-      renderQueuePopover();
-      pop.classList.remove('hidden');
-      $('queue-btn').setAttribute('aria-expanded', 'true');
-    }
-  });
+$('queue-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('queue-popover');
+  const willOpen = pop.classList.contains('hidden');
+  closeAllPopovers();
+  if (willOpen) {
+    renderer.renderQueuePopover();
+    pop.classList.remove('hidden');
+    $('queue-btn').setAttribute('aria-expanded', 'true');
+    if (e.detail === 0) focusPopoverItem('queue-popover');
+  }
+});
 
-  $('inflight-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const pop = $('inflight-popover');
-    const willOpen = pop.classList.contains('hidden');
-    closeAllPopovers();
-    if (willOpen) {
-      renderInflightPopover();
-      pop.classList.remove('hidden');
-      $('inflight-btn').setAttribute('aria-expanded', 'true');
-    }
-  });
+$('inflight-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('inflight-popover');
+  const willOpen = pop.classList.contains('hidden');
+  closeAllPopovers();
+  if (willOpen) {
+    renderer.renderInflightPopover();
+    pop.classList.remove('hidden');
+    $('inflight-btn').setAttribute('aria-expanded', 'true');
+    if (e.detail === 0) focusPopoverItem('inflight-popover');
+  }
+});
 
-  $('btn-prev').addEventListener('click', () => stepDecision(-1));
-  $('btn-next').addEventListener('click', () => stepDecision(1));
+$('btn-prev')?.addEventListener('click', () => stepDecision(-1));
+$('btn-next')?.addEventListener('click', () => stepDecision(1));
 
-  $('btn-expand').addEventListener('click', () => {
-    const { item } = getActiveDecision();
-    if (!item) return;
-    const draft = getDraft(item.key);
-    draft.expanded = !draft.expanded;
-    renderDecisionLetter(item);
-  });
+$('btn-expand').addEventListener('click', () => {
+  const { item } = store.getActiveDecision();
+  if (!item) return;
+  const draft = store.getDraft(item.key);
+  draft.expanded = !draft.expanded;
+  renderer.renderDecisionLetter(item);
+});
 
-  $('wide-ql-close').addEventListener('click', () => closePreview());
-  $('narrow-ql-close').addEventListener('click', () => closePreview());
+$('wide-ql-close').addEventListener('click', () => quickLook.closePreview());
+$('narrow-ql-close').addEventListener('click', () => quickLook.closePreview());
 
-  const composerInput = $('composer-input');
-  composerInput.addEventListener('compositionstart', () => {
-    state.isComposing = true;
-  });
-  composerInput.addEventListener('compositionend', () => {
-    state.isComposing = false;
-  });
-  composerInput.addEventListener('input', () => {
-    const { item } = getActiveDecision();
-    if (!item) return;
-    const draft = getDraft(item.key);
-    draft.note = composerInput.value;
-    autoGrowTextarea(composerInput);
-    updateSendButton(item);
-  });
-  composerInput.addEventListener('keydown', (e) => {
-    // Image gallery arrow navigation inside Quick Look
-    if (!isEditableFocus() && state.preview && state.preview.evidence.kind === 'image') {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const { item } = getActiveDecision();
-        if (item) {
-          const imgIndices = item.evidences
-            .map((ev, i) => (ev.kind === 'image' ? i : -1))
-            .filter((i) => i !== -1);
-          if (imgIndices.length > 1) {
-            const pos = imgIndices.indexOf(state.preview.evidenceIndex);
-            const nextPos = e.key === 'ArrowRight'
-              ? (pos + 1) % imgIndices.length
-              : (pos - 1 + imgIndices.length) % imgIndices.length;
-            e.preventDefault();
-            openEvidence(item, imgIndices[nextPos]);
-            return;
-          }
-        }
-      }
-    }
-
-    if (e.key === 'Escape') {
-      if (state.preview) {
-        e.preventDefault();
-        closePreview();
-      } else if (hasOpenPopover()) {
-        e.preventDefault();
-        closeAllPopovers();
-      } else {
-        composerInput.blur();
-      }
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      // Strictly guard Chinese / Japanese IME composition
-      if (state.isComposing || e.isComposing || e.keyCode === 229) return;
-      const { item } = getActiveDecision();
-      if (!item) return;
-      const draft = getDraft(item.key);
-      if (draft.selectedOption || draft.note.trim()) {
-        e.preventDefault();
-        submitCurrentDecision();
-      }
-    }
-  });
-
-  $('btn-send').addEventListener('click', submitCurrentDecision);
-  $('btn-undo').addEventListener('click', undoLatestDecision);
-
-  $('btn-retry').addEventListener('click', () => {
-    if (!state.lastError || !state.lastError.retryEntry) return;
-    const prevEntry = state.lastError.retryEntry;
-    const latestDraft = state.drafts.get(prevEntry.key);
-    const entry = {
-      ...prevEntry,
-      selectedOption: latestDraft ? latestDraft.selectedOption.trim() : prevEntry.selectedOption,
-      note: latestDraft ? latestDraft.note.trim() : prevEntry.note,
-    };
-    hideErrorToast();
-    state.drafts.delete(entry.key);
-    commitDecision(entry);
-  });
-  $('btn-error-close').addEventListener('click', hideErrorToast);
-
-  $('btn-followup').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const { item } = getActiveDecision();
-    if (item) focusConversation(item);
-  });
-
-  $('btn-snooze').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const menu = $('snooze-menu');
-    const willOpen = menu.classList.contains('hidden');
-    closeAllPopovers();
-    if (willOpen) {
-      menu.classList.remove('hidden');
-      $('btn-snooze').setAttribute('aria-expanded', 'true');
-    }
-  });
-
-  $('snooze-menu').addEventListener('click', (e) => {
-    const target = e.target.closest('[data-snooze]');
-    if (!target) return;
-    snoozeCurrent(target.getAttribute('data-snooze'));
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('.menu-anchor')) {
+const composerInput = $('composer-input');
+composerInput.addEventListener('compositionstart', () => {
+  state.isComposing = true;
+});
+composerInput.addEventListener('compositionend', () => {
+  state.isComposing = false;
+});
+composerInput.addEventListener('input', () => {
+  const { item } = store.getActiveDecision();
+  if (!item) return;
+  const draft = store.getDraft(item.key);
+  draft.note = composerInput.value;
+  autoGrowTextarea(composerInput);
+  renderer.updateSendButton(item);
+});
+composerInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (hasOpenPopover()) {
+      e.preventDefault();
+      e.stopPropagation();
       closeAllPopovers();
+    } else if (state.preview) {
+      e.preventDefault();
+      e.stopPropagation();
+      quickLook.closePreview();
+    } else {
+      e.stopPropagation();
+      composerInput.blur();
     }
-  });
+    return;
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    if (state.isComposing || e.isComposing || e.keyCode === 229) return;
+    const { item } = store.getActiveDecision();
+    if (!item) return;
+    const draft = store.getDraft(item.key);
+    if (draft.selectedOption || draft.note.trim()) {
+      e.preventDefault();
+      submitCurrentDecision();
+    }
+  }
+});
 
-  // ---------- Global Keyboard Flow (Non-Input Focus) ----------
-  function isEditableFocus() {
-    const el = document.activeElement;
-    if (!el) return false;
-    const tag = el.tagName;
-    return tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || el.isContentEditable;
+$('btn-send').addEventListener('click', submitCurrentDecision);
+$('btn-undo').addEventListener('click', undoLatestDecision);
+
+$('btn-retry').addEventListener('click', () => {
+  if (!state.lastError || !state.lastError.retryEntry) return;
+  const prevEntry = state.lastError.retryEntry;
+  const latestDraft = state.drafts.get(prevEntry.key);
+  const entry = {
+    ...prevEntry,
+    selectedOption: latestDraft ? latestDraft.selectedOption.trim() : prevEntry.selectedOption,
+    note: latestDraft ? latestDraft.note.trim() : prevEntry.note,
+  };
+  renderer.hideErrorToast();
+  state.drafts.delete(entry.key);
+  commitDecision(entry);
+});
+$('btn-error-close').addEventListener('click', () => renderer.hideErrorToast());
+$('btn-info-close')?.addEventListener('click', () => renderer.hideInfoToast());
+
+$('btn-followup').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const { item } = store.getActiveDecision();
+  if (item) focusConversation(item);
+});
+
+$('btn-snooze').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('snooze-menu');
+  const willOpen = menu.classList.contains('hidden');
+  closeAllPopovers();
+  if (willOpen) {
+    menu.classList.remove('hidden');
+    $('btn-snooze').setAttribute('aria-expanded', 'true');
+    if (e.detail === 0) focusPopoverItem('snooze-menu');
+  }
+});
+
+$('snooze-menu').addEventListener('click', (e) => {
+  const target = e.target.closest('[data-snooze]');
+  if (!target) return;
+  snoozeCurrent(target.getAttribute('data-snooze'));
+});
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.menu-anchor')) {
+    closeAllPopovers();
+  }
+});
+
+// ---------- Global Keyboard Flow (Non-Input Focus) ----------
+function isEditableFocus() {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || el.isContentEditable;
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (state.isComposing || e.isComposing || e.keyCode === 229) return;
+
+  const openPopId = getOpenPopoverId();
+  if (openPopId && !isEditableFocus()) {
+    const items = getPopoverFocusableItems($(openPopId));
+    if (items.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
+      e.preventDefault();
+      const curIdx = items.indexOf(document.activeElement);
+      if (e.key === 'Home') {
+        focusPopoverItem(openPopId, 0);
+      } else if (e.key === 'End') {
+        focusPopoverItem(openPopId, items.length - 1);
+      } else if (e.key === 'ArrowDown') {
+        focusPopoverItem(openPopId, curIdx === -1 ? 0 : curIdx + 1);
+      } else {
+        focusPopoverItem(openPopId, curIdx === -1 ? items.length - 1 : curIdx - 1);
+      }
+      return;
+    }
   }
 
-  document.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (state.isComposing || e.isComposing || e.keyCode === 229) return;
-
-    // Video playback controls inside Quick Look when not typing
-    if (!isEditableFocus() && state.preview && state.preview.evidence.kind === 'video') {
-      const container = WIDE_MQ.matches ? $('wide-ql-body') : $('narrow-ql-body');
-      const video = container?.querySelector('video');
-      if (video) {
-        if (e.key === ' ') {
-          e.preventDefault();
-          if (video.paused) video.play().catch(() => {});
-          else video.pause();
-          return;
-        }
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          video.currentTime = Math.max(0, video.currentTime - 5);
-          return;
-        }
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5);
-          return;
-        }
-      }
-    }
-
-    // Image gallery arrow navigation inside Quick Look
-    if (!isEditableFocus() && state.preview && state.preview.evidence.kind === 'image') {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const { item } = getActiveDecision();
-        if (item) {
-          const imgIndices = item.evidences
-            .map((ev, i) => (ev.kind === 'image' ? i : -1))
-            .filter((i) => i !== -1);
-          if (imgIndices.length > 1) {
-            const pos = imgIndices.indexOf(state.preview.evidenceIndex);
-            const nextPos = e.key === 'ArrowRight'
-              ? (pos + 1) % imgIndices.length
-              : (pos - 1 + imgIndices.length) % imgIndices.length;
-            e.preventDefault();
-            openEvidence(item, imgIndices[nextPos]);
-            return;
-          }
-        }
-      }
-    }
-
-    if (e.key === 'Escape') {
-      if (hasOpenPopover()) {
-        e.preventDefault();
-        closeAllPopovers();
-      } else if (state.preview) {
-        e.preventDefault();
-        closePreview();
-      }
-      return;
-    }
-
-    if (isEditableFocus()) return;
-
-    const key = e.key.toLowerCase();
-    const { item } = getActiveDecision();
-
-    if (key === 'z') {
-      if (state.pendingUndos.length > 0) {
-        e.preventDefault();
-        undoLatestDecision();
-      }
-      return;
-    }
-
-    if (!item) return;
-
-    if (key === 'j') {
+  if (e.key === 'Escape') {
+    if (hasOpenPopover()) {
       e.preventDefault();
-      stepDecision(1);
-    } else if (key === 'k') {
+      closeAllPopovers(null, { restoreFocus: true });
+    } else if (state.preview) {
       e.preventDefault();
-      stepDecision(-1);
-    } else if (key === '1' || key === '2' || key === '3') {
-      const idx = Number(key) - 1;
-      if (item.options && item.options[idx]) {
+      quickLook.closePreview();
+    } else if (state.viewMode === 'overview') {
+      e.preventDefault();
+      exitOverview();
+    }
+    return;
+  }
+
+  if (openPopId) return;
+
+  if (!isEditableFocus() && state.preview && state.preview.evidence.kind === 'video') {
+    const container = WIDE_MQ.matches ? $('wide-ql-body') : $('narrow-ql-body');
+    const video = container?.querySelector('video');
+    if (video) {
+      if (e.key === ' ') {
         e.preventDefault();
-        toggleOption(item, item.options[idx].label, { focusInput: false });
+        if (video.paused) video.play().catch(() => {});
+        else video.pause();
+        return;
       }
-    } else if (e.key === 'Enter') {
-      const draft = getDraft(item.key);
-      if (draft.selectedOption || draft.note.trim()) {
+      if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        submitCurrentDecision();
+        video.currentTime = Math.max(0, video.currentTime - 5);
+        return;
       }
-    } else if (key === 'e') {
-      const reportIdx = item.evidences.findIndex((ev) => ev.kind === 'report');
-      const targetIdx = reportIdx !== -1 ? reportIdx : item.evidences.length > 0 ? 0 : -1;
-      if (targetIdx !== -1) {
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
-        openEvidence(item, targetIdx);
-      }
-    } else if (key === 'r') {
-      const videoIdx = item.evidences.findIndex((ev) => ev.kind === 'video');
-      const fallbackIdx = videoIdx !== -1 ? videoIdx : item.evidences.findIndex((ev) => ev.kind === 'image');
-      if (fallbackIdx !== -1) {
-        e.preventDefault();
-        openEvidence(item, fallbackIdx);
+        video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5);
+        return;
       }
     }
-  });
+  }
 
-  // ---------- Timers (Undo 1s tick, Wait-time 30s tick, Snooze expiry / fallback sync) ----------
-  setInterval(() => {
+  if (!isEditableFocus() && state.preview && state.preview.evidence.kind === 'image') {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const { item } = store.getActiveDecision();
+      if (item) {
+        const imgIndices = item.evidences
+          .map((ev, i) => (ev.kind === 'image' ? i : -1))
+          .filter((i) => i !== -1);
+        if (imgIndices.length > 1) {
+          const pos = imgIndices.indexOf(state.preview.evidenceIndex);
+          const nextPos = e.key === 'ArrowRight'
+            ? (pos + 1) % imgIndices.length
+            : (pos - 1 + imgIndices.length) % imgIndices.length;
+          e.preventDefault();
+          quickLook.openEvidence(item, imgIndices[nextPos]);
+          return;
+        }
+      }
+    }
+  }
+
+  if (isEditableFocus()) return;
+
+  const key = e.key.toLowerCase();
+
+  if (key === 'z') {
     if (state.pendingUndos.length > 0) {
-      renderUndoBar();
+      e.preventDefault();
+      undoLatestDecision();
     }
-  }, 250);
+    return;
+  }
 
-  setInterval(() => {
-    const { item } = getActiveDecision();
+  if (key === 'o') {
+    e.preventDefault();
+    toggleOverview();
+    return;
+  }
+
+  if (state.viewMode === 'overview') return;
+
+  const { item } = store.getActiveDecision();
+  if (!item) return;
+
+  if (key === 'j') {
+    e.preventDefault();
+    stepDecision(1);
+  } else if (key === 'k') {
+    e.preventDefault();
+    stepDecision(-1);
+  } else if (key === '1' || key === '2' || key === '3') {
+    const idx = Number(key) - 1;
+    if (item.options && item.options[idx]) {
+      e.preventDefault();
+      toggleOption(item, item.options[idx].label, { focusInput: false });
+    }
+  } else if (e.key === 'Enter') {
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'BUTTON' || activeTag === 'A') return;
+    const draft = store.getDraft(item.key);
+    if (draft.selectedOption || draft.note.trim()) {
+      e.preventDefault();
+      submitCurrentDecision();
+    }
+  } else if (key === 'e') {
+    const reportIdx = item.evidences.findIndex((ev) => ev.kind === 'report');
+    const targetIdx = reportIdx !== -1 ? reportIdx : item.evidences.length > 0 ? 0 : -1;
+    if (targetIdx !== -1) {
+      e.preventDefault();
+      quickLook.openEvidence(item, targetIdx);
+    }
+  } else if (key === 'r') {
+    const videoIdx = item.evidences.findIndex((ev) => ev.kind === 'video');
+    const fallbackIdx = videoIdx !== -1 ? videoIdx : item.evidences.findIndex((ev) => ev.kind === 'image');
+    if (fallbackIdx !== -1) {
+      e.preventDefault();
+      quickLook.openEvidence(item, fallbackIdx);
+    }
+  }
+});
+
+// ---------- Timers ----------
+setInterval(() => {
+  if (state.pendingUndos.length > 0) {
+    renderer.renderUndoBar();
+  }
+}, 250);
+
+setInterval(() => {
+  if (state.viewMode === 'overview') {
+    renderer.refreshOverviewTimestamps();
+  } else {
+    const { item } = store.getActiveDecision();
     if (item && !$('triage-view').classList.contains('hidden')) {
-      renderWaitTime(item);
+      renderer.renderWaitTime(item);
+      renderer.renderQueueRail();
     }
-    if (state.nextSnoozeUntilMs && Date.now() >= state.nextSnoozeUntilMs) {
-      fetchDecisions({ silent: true });
-    }
-  }, 15_000);
+  }
+  if (state.nextSnoozeUntilMs && Date.now() >= state.nextSnoozeUntilMs) {
+    fetchDecisions({ silent: true });
+  }
+}, 15_000);
 
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      fetchDecisions({ silent: true });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    fetchDecisions({ silent: true });
+    if (state.viewMode === 'overview') {
+      fetchOverview({ silent: true });
     }
-  });
+  }
+});
 
-  // ---------- Boot ----------
-  fetchDecisions();
-})();
+// ---------- Boot ----------
+fetchDecisions();
