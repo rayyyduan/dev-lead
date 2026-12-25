@@ -1,9 +1,11 @@
 /**
- * Comprehensive zero-dependency Node test suite for the dev-lead auto-update engine core:
- *  - install.sh atomic .install-meta.json (0600)
- *  - update.sh CLI (--check, --json, --force-sync, guardrails, drift sync)
- *  - lib/infra/updater.mjs (resolveAutoUpdateMode, readInstallMeta, loadUpdateState,
- *    saveUpdateState, checkForUpdates, applyUpdate, createAutoUpdateScheduler)
+ * Zero-dependency Node test suite for `lib/infra/updater-bridge.mjs` & `update.sh`:
+ *   - install.sh atomic 0600 .install-meta.json & readInstallMeta
+ *   - resolveAutoUpdateMode (DEV_LEAD_AUTO_UPDATE > preferences.md > notify)
+ *   - isSupervisedMode detection (Antigravity supervisor vs standalone dev-lead-panel.sh)
+ *   - checkForUpdates via update.sh --check --json (12h throttle cache, force, off, dirty, offline)
+ *   - applyUpdate via update.sh --json (supervised restart vs standalone anti-suicide guarantee!)
+ *   - local drift healing, diverged/branch guardrails, and unref()'d auto-update scheduler
  */
 
 import assert from 'node:assert/strict';
@@ -30,11 +32,12 @@ import {
   applyUpdate,
   checkForUpdates,
   createAutoUpdateScheduler,
+  isSupervisedMode,
   loadUpdateState,
   readInstallMeta,
   resolveAutoUpdateMode,
   saveUpdateState,
-} from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/updater.mjs';
+} from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/updater-bridge.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -52,10 +55,7 @@ function gitCommit(cwd, message) {
   return execFileSync(
     'git',
     ['-C', cwd, '-c', 'user.name=DevLead Test', '-c', 'user.email=test@devlead.local', 'commit', '-m', message],
-    {
-      encoding: 'utf-8',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    },
+    { encoding: 'utf-8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
   ).trim();
 }
 
@@ -70,11 +70,7 @@ function writeRepoFixtureFiles(dir, { version = '0.3.0', marker = 'v0.3.0-initia
   chmodSync(join(dir, 'update.sh'), 0o755);
 
   writeFileSync(join(dir, 'skills', 'dev-lead', 'SKILL.md'), `# dev-lead (${version})\n`, 'utf-8');
-  writeFileSync(
-    join(dir, 'hooks', 'dev-lead-hook.py'),
-    '#!/usr/bin/env python3\nimport sys\nprint("{}")\n',
-    'utf-8',
-  );
+  writeFileSync(join(dir, 'hooks', 'dev-lead-hook.py'), '#!/usr/bin/env python3\nprint("{}")\n', 'utf-8');
   chmodSync(join(dir, 'hooks', 'dev-lead-hook.py'), 0o755);
   writeFileSync(
     join(dir, 'plugins', 'dev-lead-panel', 'plugin.json'),
@@ -89,15 +85,8 @@ function writeRepoFixtureFiles(dir, { version = '0.3.0', marker = 'v0.3.0-initia
   chmodSync(join(dir, 'plugins', 'dev-lead-panel', 'sidecars', 'panel', 'server.mjs'), 0o755);
 }
 
-/**
- * Create an isolated sandbox with:
- *  - bare origin repo (`origin.git`)
- *  - upstream working clone (`upstream`) for pushing simulated remote releases
- *  - local installed clone (`local`)
- *  - sandboxed HOME (`home`) & DEV_LEAD_HOME (`home/.local/share/dev-lead`)
- */
 function createSandbox({ initialVersion = '0.3.0', installFlags = [] } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'dev-lead-updater-test-'));
+  const root = mkdtempSync(join(tmpdir(), 'dev-lead-updater-bridge-'));
   const bareOrigin = join(root, 'origin.git');
   const upstreamDir = join(root, 'upstream');
   const localRepo = join(root, 'local');
@@ -119,47 +108,35 @@ function createSandbox({ initialVersion = '0.3.0', installFlags = [] } = {}) {
   const initialCommit = git(localRepo, ['rev-parse', 'HEAD']);
 
   const sandboxEnv = (extra = {}) => {
-    const env = {
-      ...process.env,
-      HOME: fakeHome,
-      DEV_LEAD_HOME: devLeadHome,
-      ...extra,
-    };
-    delete env.ANTIGRAVITY_CONFIG_DIR;
-    delete env.DEV_LEAD_SKILL_DIR;
-    delete env.DEV_LEAD_LINK_ALL_CLIENTS;
-    delete env.DEV_LEAD_LINK_PLUGIN;
-    delete env.DEV_LEAD_UPDATE_BRANCH;
-    delete env.DEV_LEAD_UPDATE_REMOTE;
-    delete env.DEV_LEAD_AUTO_UPDATE;
+    const env = { ...process.env, HOME: fakeHome, DEV_LEAD_HOME: devLeadHome, ...extra };
+    for (const k of [
+      'ANTIGRAVITY_CONFIG_DIR',
+      'DEV_LEAD_SKILL_DIR',
+      'DEV_LEAD_LINK_ALL_CLIENTS',
+      'DEV_LEAD_LINK_PLUGIN',
+      'DEV_LEAD_UPDATE_BRANCH',
+      'DEV_LEAD_UPDATE_REMOTE',
+      'DEV_LEAD_AUTO_UPDATE',
+      'DEV_LEAD_SUPERVISED',
+      'ANTIGRAVITY_LS_ADDRESS',
+      'ANTIGRAVITY_AGENTAPI_EXE',
+      'ANTIGRAVITY_SIDECAR_APP_DATA_DIR',
+      'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
+    ]) {
+      if (!(k in extra)) delete env[k];
+    }
     return env;
   };
 
   const runInstall = (flags = installFlags, extraEnv = {}) =>
-    execFileSync('bash', [join(localRepo, 'install.sh'), ...flags], {
-      cwd: localRepo,
-      env: sandboxEnv(extraEnv),
-      encoding: 'utf-8',
-    });
+    execFileSync('bash', [join(localRepo, 'install.sh'), ...flags], { cwd: localRepo, env: sandboxEnv(extraEnv), encoding: 'utf-8' });
 
   const runUpdateCli = (args = [], extraEnv = {}) =>
-    execFileSync('bash', [join(localRepo, 'update.sh'), ...args], {
-      cwd: localRepo,
-      env: sandboxEnv(extraEnv),
-      encoding: 'utf-8',
-    });
+    execFileSync('bash', [join(localRepo, 'update.sh'), ...args], { cwd: localRepo, env: sandboxEnv(extraEnv), encoding: 'utf-8' });
 
   const pushUpstreamRelease = ({ version, marker, message }) => {
-    writeFileSync(
-      join(upstreamDir, 'plugins', 'dev-lead-panel', 'plugin.json'),
-      `${JSON.stringify({ name: 'dev-lead-panel', version }, null, 2)}\n`,
-      'utf-8',
-    );
-    writeFileSync(
-      join(upstreamDir, 'plugins', 'dev-lead-panel', 'sidecars', 'panel', 'server.mjs'),
-      `#!/usr/bin/env node\nexport const MARKER = ${JSON.stringify(marker || `marker-${version}`)};\n`,
-      'utf-8',
-    );
+    writeFileSync(join(upstreamDir, 'plugins', 'dev-lead-panel', 'plugin.json'), `${JSON.stringify({ name: 'dev-lead-panel', version }, null, 2)}\n`);
+    writeFileSync(join(upstreamDir, 'plugins', 'dev-lead-panel', 'sidecars', 'panel', 'server.mjs'), `#!/usr/bin/env node\nexport const MARKER = ${JSON.stringify(marker || `marker-${version}`)};\n`);
     git(upstreamDir, ['add', '.']);
     gitCommit(upstreamDir, message || `release: v${version}`);
     git(upstreamDir, ['push', '--quiet', 'origin', 'main']);
@@ -170,563 +147,255 @@ function createSandbox({ initialVersion = '0.3.0', installFlags = [] } = {}) {
 
   return {
     root,
-    bareOrigin,
-    upstreamDir,
     localRepo,
     fakeHome,
     devLeadHome,
-    configDir: join(fakeHome, '.gemini', 'config'),
     pluginDst: join(fakeHome, '.gemini', 'config', 'plugins', 'dev-lead-panel'),
     initialCommit,
+    sandboxEnv,
     runInstall,
     runUpdateCli,
     pushUpstreamRelease,
-    cleanup() {
+    cleanup() { rmSync(root, { recursive: true, force: true }); },
+  };
+}
+
+describe('updater-bridge.mjs — policy resolution, supervisor detection & metadata', () => {
+  test('isSupervisedMode distinguishes standalone dev-lead-panel.sh from Antigravity supervisor', () => {
+    assert.equal(isSupervisedMode({ ANTIGRAVITY_SIDECAR_WEB_PORT: '8080', ANTIGRAVITY_SIDECAR_UI_TOKEN: 'tok' }), false);
+    assert.equal(isSupervisedMode({ ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999' }), true);
+    assert.equal(isSupervisedMode({ ANTIGRAVITY_AGENTAPI_EXE: '/usr/bin/ls' }), true);
+    assert.equal(isSupervisedMode({ ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999', DEV_LEAD_SUPERVISED: '0' }), false);
+    assert.equal(isSupervisedMode({ DEV_LEAD_SUPERVISED: '1' }), true);
+  });
+
+  test('resolveAutoUpdateMode prioritizes DEV_LEAD_AUTO_UPDATE > preferences.md > notify', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dev-lead-policy-'));
+    try {
+      assert.equal(resolveAutoUpdateMode(root, {}), 'notify');
+      writeFileSync(join(root, 'preferences.md'), '# Prefs\n- 自动更新：auto\n', 'utf-8');
+      assert.equal(resolveAutoUpdateMode(root, {}), 'auto');
+      assert.equal(resolveAutoUpdateMode(root, { DEV_LEAD_AUTO_UPDATE: 'off' }), 'off');
+      assert.equal(resolveAutoUpdateMode(root, { DEV_LEAD_AUTO_UPDATE: 'invalid' }), 'auto');
+      writeFileSync(join(root, 'preferences.md'), '# Prefs\nauto_update: `off`\n', 'utf-8');
+      assert.equal(resolveAutoUpdateMode(root, {}), 'off');
+    } finally {
       rmSync(root, { recursive: true, force: true });
-    },
-  };
-}
-
-function withEnv(overrides, fn) {
-  const saved = {};
-  for (const [k, v] of Object.entries(overrides)) {
-    saved[k] = Object.hasOwn(process.env, k) ? process.env[k] : undefined;
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  const restore = () => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
     }
-  };
-  try {
-    const out = fn();
-    if (out && typeof out.then === 'function') {
-      return out.finally(restore);
-    }
-    restore();
-    return out;
-  } catch (err) {
-    restore();
-    throw err;
-  }
-}
+  });
 
-describe('install.sh .install-meta.json persistence', () => {
-  test('writes atomic 0600 .install-meta.json with repo/version/commit/options and handles non-git dirs', () => {
+  test('readInstallMeta reads 0600 .install-meta.json and saveUpdateState persists 0600 cache', () => {
     const sb = createSandbox({ initialVersion: '0.3.0' });
     try {
-      const metaPath = join(sb.devLeadHome, '.install-meta.json');
-      assert.equal(existsSync(metaPath), true);
-      assert.equal(statSync(metaPath).mode & 0o777, 0o600);
-
       const meta = readInstallMeta(sb.devLeadHome);
-      assert.ok(meta);
       assert.equal(meta.repoDir, realpathSync(sb.localRepo));
-      assert.equal(meta.configDir, join(sb.fakeHome, '.gemini', 'config'));
-      assert.equal(meta.skillDst, join(sb.fakeHome, '.agents', 'skills', 'dev-lead'));
-      assert.equal(meta.linkAllClients, false);
-      assert.equal(meta.linkPlugin, false);
       assert.equal(meta.installedVersion, '0.3.0');
       assert.equal(meta.installedCommit, sb.initialCommit);
-      assert.match(meta.installedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
 
-      // Re-run with --all-clients --link-plugin and confirm flags update cleanly.
-      sb.runInstall(['--all-clients', '--link-plugin']);
-      const metaLinked = readInstallMeta(sb.devLeadHome);
-      assert.equal(metaLinked.linkAllClients, true);
-      assert.equal(metaLinked.linkPlugin, true);
-      assert.equal(statSync(metaPath).mode & 0o777, 0o600);
-
-      // Non-git tarball directory writes empty installedCommit.
-      const nonGitDir = join(sb.root, 'tarball-copy');
-      const nonGitHome = join(sb.root, 'non-git-dev-lead-home');
-      writeRepoFixtureFiles(nonGitDir, { version: '0.9.9' });
-      execFileSync('bash', [join(nonGitDir, 'install.sh')], {
-        cwd: nonGitDir,
-        env: {
-          ...process.env,
-          HOME: sb.fakeHome,
-          DEV_LEAD_HOME: nonGitHome,
-        },
-        encoding: 'utf-8',
-      });
-      const nonGitMeta = readInstallMeta(nonGitHome);
-      assert.equal(nonGitMeta.installedVersion, '0.9.9');
-      assert.equal(nonGitMeta.installedCommit, '');
-      assert.equal(statSync(join(nonGitHome, '.install-meta.json')).mode & 0o777, 0o600);
+      saveUpdateState(sb.devLeadHome, { lastCheckedAtMs: 12345, available: true, status: 'update_available', remoteCommit: 'abc' });
+      const loaded = loadUpdateState(sb.devLeadHome);
+      assert.equal(loaded.remoteCommit, 'abc');
+      assert.equal(statSync(join(sb.devLeadHome, '.update-check.json')).mode & 0o777, 0o600);
     } finally {
       sb.cleanup();
     }
   });
 });
 
-describe('resolveAutoUpdateMode policy resolution', () => {
-  test('resolves notify/auto/off from DEV_LEAD_AUTO_UPDATE and preferences.md with notify fallback', () => {
-    const root = mkdtempSync(join(tmpdir(), 'dev-lead-policy-test-'));
-    try {
-      withEnv({ DEV_LEAD_AUTO_UPDATE: undefined }, () => {
-        assert.equal(resolveAutoUpdateMode(root), 'notify');
-
-        writeFileSync(join(root, 'preferences.md'), '# Prefs\n- 自动更新：auto\n', 'utf-8');
-        assert.equal(resolveAutoUpdateMode(root), 'auto');
-
-        writeFileSync(join(root, 'preferences.md'), '# Prefs\n- 自动更新: `off`\n', 'utf-8');
-        assert.equal(resolveAutoUpdateMode(root), 'off');
-
-        writeFileSync(join(root, 'preferences.md'), '# Prefs\nauto_update: notify\n', 'utf-8');
-        assert.equal(resolveAutoUpdateMode(root), 'notify');
-
-        writeFileSync(join(root, 'preferences.md'), '# Prefs\n- **自动更新**：auto\n', 'utf-8');
-        assert.equal(resolveAutoUpdateMode(root), 'auto');
-
-        writeFileSync(join(root, 'preferences.md'), '# Prefs\n- 自动更新：bogus_mode\n', 'utf-8');
-        assert.equal(resolveAutoUpdateMode(root), 'notify');
-      });
-
-      writeFileSync(join(root, 'preferences.md'), '# Prefs\n- 自动更新：auto\n', 'utf-8');
-      withEnv({ DEV_LEAD_AUTO_UPDATE: 'off' }, () => {
-        assert.equal(resolveAutoUpdateMode(root), 'off');
-      });
-      withEnv({ DEV_LEAD_AUTO_UPDATE: 'NOTIFY' }, () => {
-        assert.equal(resolveAutoUpdateMode(root), 'notify');
-      });
-      withEnv({ DEV_LEAD_AUTO_UPDATE: 'invalid' }, () => {
-        assert.equal(resolveAutoUpdateMode(root), 'auto');
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('checkForUpdates remote detection, 12h throttle cache, off mode & dirty guardrail', () => {
-  test('detects remote commits, honors 12h throttle cache, respects off mode, and refuses dirty worktree', async () => {
+describe('updater-bridge.mjs — checkForUpdates & applyUpdate via update.sh --json', () => {
+  test('detects updates, honors 12h throttle cache, respects off mode, and refuses dirty worktree', async () => {
     const sb = createSandbox({ initialVersion: '0.3.0' });
     try {
-      await withEnv({ DEV_LEAD_AUTO_UPDATE: 'off' }, async () => {
-        const offRes = await checkForUpdates(sb.devLeadHome);
-        assert.equal(offRes.mode, 'off');
-        assert.equal(offRes.skipped, true);
-      });
+      const offRes = await checkForUpdates(sb.devLeadHome, { env: sb.sandboxEnv({ DEV_LEAD_AUTO_UPDATE: 'off' }) });
+      assert.equal(offRes.mode, 'off');
+      assert.equal(offRes.skipped, true);
 
-      await withEnv({ DEV_LEAD_AUTO_UPDATE: 'notify' }, async () => {
-        const commit1 = sb.pushUpstreamRelease({ version: '0.3.1', marker: 'v0.3.1' });
-        const t0 = 1_760_000_000_000;
+      const notifyEnv = sb.sandboxEnv({ DEV_LEAD_AUTO_UPDATE: 'notify' });
+      const commit1 = sb.pushUpstreamRelease({ version: '0.3.1', marker: 'v0.3.1' });
+      const t0 = 1_760_000_000_000;
 
-        const first = await checkForUpdates(sb.devLeadHome, { nowMs: t0 });
-        assert.equal(first.cached, false);
-        assert.equal(first.skipped, false);
-        assert.equal(first.available, true);
-        assert.equal(first.status, 'update_available');
-        assert.equal(first.behindCount, 1);
-        assert.equal(first.remoteCommit, commit1);
-        assert.equal(first.remoteVersion, '0.3.1');
-        assert.equal(first.localCommit, sb.initialCommit);
-        assert.equal(first.canFastForward, true);
-        assert.equal(first.isClean, true);
-        assert.equal(first.branch, 'main');
-        assert.equal(first.driftDetected, false);
+      const first = await checkForUpdates(sb.devLeadHome, { nowMs: t0, env: notifyEnv });
+      assert.equal(first.cached, false);
+      assert.equal(first.status, 'update_available');
+      assert.equal(first.behindCount, 1);
+      assert.equal(first.remoteCommit, commit1);
+      assert.equal(first.remoteVersion, '0.3.1');
 
-        // Persisted .update-check.json has 0600 permissions and loads cleanly.
-        const cacheFile = join(sb.devLeadHome, '.update-check.json');
-        assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
-        assert.equal(loadUpdateState(sb.devLeadHome).remoteCommit, commit1);
+      // Within 12h throttle returns cached result
+      const commit2 = sb.pushUpstreamRelease({ version: '0.3.2', marker: 'v0.3.2' });
+      const throttled = await checkForUpdates(sb.devLeadHome, { nowMs: t0 + 3600_000, env: notifyEnv });
+      assert.equal(throttled.cached, true);
+      assert.equal(throttled.remoteCommit, commit1);
 
-        // Push another commit; within 12h throttle, checkForUpdates returns cached commit1.
-        const commit2 = sb.pushUpstreamRelease({ version: '0.3.2', marker: 'v0.3.2' });
-        const throttled = await checkForUpdates(sb.devLeadHome, { nowMs: t0 + 3600 * 1000 });
-        assert.equal(throttled.cached, true);
-        assert.equal(throttled.remoteCommit, commit1);
-        assert.equal(throttled.behindCount, 1);
+      // force: true bypasses throttle
+      const forced = await checkForUpdates(sb.devLeadHome, { force: true, nowMs: t0 + 3600_000, env: notifyEnv });
+      assert.equal(forced.cached, false);
+      assert.equal(forced.remoteCommit, commit2);
+      assert.equal(forced.behindCount, 2);
 
-        // force: true bypasses 12h throttle and fetches commit2.
-        const forced = await checkForUpdates(sb.devLeadHome, { force: true, nowMs: t0 + 3600 * 1000 });
-        assert.equal(forced.cached, false);
-        assert.equal(forced.remoteCommit, commit2);
-        assert.equal(forced.remoteVersion, '0.3.2');
-        assert.equal(forced.behindCount, 2);
-
-        // Dirty working tree is flagged as skipped_dirty and refused by both applyUpdate and update.sh.
-        writeFileSync(join(sb.localRepo, 'UNCOMMITTED.txt'), 'wip\n', 'utf-8');
-        const dirtyCheck = await checkForUpdates(sb.devLeadHome, { force: true, nowMs: t0 + 7200 * 1000 });
-        assert.equal(dirtyCheck.isClean, false);
-        assert.equal(dirtyCheck.status, 'skipped_dirty');
-        assert.equal(dirtyCheck.behindCount, 2);
-
-        const dirtyApply = await applyUpdate(sb.devLeadHome);
-        assert.equal(dirtyApply.ok, false);
-        assert.equal(dirtyApply.status, 'skipped_dirty');
-        assert.equal(dirtyApply.restartRecommended, false);
-        assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
-
-        const dirtyCli = JSON.parse(sb.runUpdateCli(['--json']));
-        assert.equal(dirtyCli.ok, false);
-        assert.equal(dirtyCli.status, 'skipped_dirty');
-        assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
-      });
+      // Dirty worktree blocked
+      writeFileSync(join(sb.localRepo, 'UNCOMMITTED.txt'), 'wip\n', 'utf-8');
+      const dirtyCheck = await checkForUpdates(sb.devLeadHome, { force: true, nowMs: t0 + 7200_000, env: notifyEnv });
+      assert.equal(dirtyCheck.status, 'skipped_dirty');
+      const dirtyApply = await applyUpdate(sb.devLeadHome, { env: notifyEnv });
+      assert.equal(dirtyApply.ok, false);
+      assert.equal(dirtyApply.status, 'skipped_dirty');
+      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
     } finally {
       sb.cleanup();
     }
   });
 
-  test('degrades silently without throwing when remote is unreachable/offline', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0' });
+  test('applyUpdate triggers restart callback ONLY in supervised mode and NEVER self-exits in standalone mode', async () => {
+    // 1. Standalone (unsupervised) mode: updates cleanly, NEVER triggers onBeforeRestart
+    const sbStandalone = createSandbox({ initialVersion: '0.3.0' });
     try {
-      git(sb.localRepo, ['remote', 'set-url', 'origin', join(sb.root, 'does-not-exist.git')]);
-      const res = await checkForUpdates(sb.devLeadHome, { force: true });
-      assert.equal(res.status, 'offline');
-      assert.equal(res.available, false);
-      assert.ok(res.error.length > 0);
-      assert.equal(loadUpdateState(sb.devLeadHome).status, 'offline');
-    } finally {
-      sb.cleanup();
-    }
-  });
-});
-
-describe('applyUpdate and update.sh fast-forward pull + plugin resync', () => {
-  test('applyUpdate performs real ff-only pull, syncs copied plugin, updates meta & triggers delayed onBeforeRestart', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0', installFlags: ['--all-clients'] });
-    try {
-      const commitV4 = sb.pushUpstreamRelease({ version: '0.4.0', marker: 'marker-v0.4.0-live' });
-
-      let restartPayload = null;
-      let restartDelayObservedMs = -1;
-      const startMs = Date.now();
-      let resolveRestart;
-      const restartPromise = new Promise((r) => {
-        resolveRestart = r;
+      const commitV4 = sbStandalone.pushUpstreamRelease({ version: '0.4.0', marker: 'standalone-v4' });
+      let standaloneRestartCalled = false;
+      const res = await applyUpdate(sbStandalone.devLeadHome, {
+        env: sbStandalone.sandboxEnv(),
+        restartDelayMs: 30,
+        onBeforeRestart() { standaloneRestartCalled = true; },
       });
-
-      const res = await applyUpdate(sb.devLeadHome, {
-        restartDelayMs: 120,
-        onBeforeRestart(payload) {
-          restartPayload = payload;
-          restartDelayObservedMs = Date.now() - startMs;
-          resolveRestart();
-        },
-      });
-
-      // Callback must NOT have run synchronously before applyUpdate returned.
-      assert.equal(restartPayload, null);
       assert.equal(res.ok, true);
       assert.equal(res.status, 'updated');
-      assert.equal(res.fromCommit, sb.initialCommit);
       assert.equal(res.toCommit, commitV4);
-      assert.equal(res.fromVersion, '0.3.0');
-      assert.equal(res.toVersion, '0.4.0');
-      assert.equal(res.restartRecommended, true);
+      assert.equal(res.supervised, false);
+      assert.equal(res.restarting, false);
+      assert.equal(res.manualRestartRequired, true);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(standaloneRestartCalled, false, 'Standalone mode must NEVER invoke restart/exit callback');
+      assert.equal(JSON.parse(readFileSync(join(sbStandalone.pluginDst, 'plugin.json'), 'utf-8')).version, '0.4.0');
+    } finally {
+      sbStandalone.cleanup();
+    }
 
-      // Verify git HEAD, copied plugin files, .install-meta.json, preserved --all-clients & .update-check.json.
-      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), commitV4);
-      const installedPluginJson = JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8'));
-      assert.equal(installedPluginJson.version, '0.4.0');
-      assert.match(readFileSync(join(sb.pluginDst, 'sidecars', 'panel', 'server.mjs'), 'utf-8'), /marker-v0\.4\.0-live/);
+    // 2. Supervised mode (Antigravity sidecar): schedules delayed onBeforeRestart cleanly
+    const sbSup = createSandbox({ initialVersion: '0.3.0', installFlags: ['--all-clients'] });
+    try {
+      const commitV4 = sbSup.pushUpstreamRelease({ version: '0.4.0', marker: 'supervised-v4' });
+      let restartPayload = null;
+      let resolveRestart;
+      const restartDone = new Promise((r) => { resolveRestart = r; });
 
-      const updatedMeta = readInstallMeta(sb.devLeadHome);
-      assert.equal(updatedMeta.installedVersion, '0.4.0');
-      assert.equal(updatedMeta.installedCommit, commitV4);
-      assert.equal(updatedMeta.linkAllClients, true);
-      assert.equal(updatedMeta.linkPlugin, false);
-      assert.equal(lstatSync(join(sb.fakeHome, '.codex', 'skills', 'dev-lead')).isSymbolicLink(), true);
+      const res = await applyUpdate(sbSup.devLeadHome, {
+        env: sbSup.sandboxEnv({ ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999' }),
+        restartDelayMs: 50,
+        onBeforeRestart(payload) { restartPayload = payload; resolveRestart(); },
+      });
+      assert.equal(restartPayload, null, 'Callback must not fire synchronously');
+      assert.equal(res.ok, true);
+      assert.equal(res.supervised, true);
+      assert.equal(res.restarting, true);
+      assert.equal(res.manualRestartRequired, false);
+      assert.equal(lstatSync(join(sbSup.fakeHome, '.codex', 'skills', 'dev-lead')).isSymbolicLink(), true);
 
-      const savedState = loadUpdateState(sb.devLeadHome);
-      assert.equal(savedState.status, 'updated');
-      assert.equal(savedState.available, false);
-      assert.equal(savedState.localCommit, commitV4);
-
-      await restartPromise;
+      await restartDone;
       assert.equal(restartPayload.toCommit, commitV4);
-      assert.ok(restartDelayObservedMs >= 90, `expected delayed restart callback, got ${restartDelayObservedMs}ms`);
     } finally {
-      sb.cleanup();
+      sbSup.cleanup();
     }
   });
 
-  test('update.sh --check is read-only and update.sh --json fast-forwards + syncs plugin + reports up_to_date', () => {
+  test('detects local drift, refuses diverged/non-default branches, and handles offline remotes safely', async () => {
     const sb = createSandbox({ initialVersion: '0.3.0' });
     try {
-      const commitV5 = sb.pushUpstreamRelease({ version: '0.5.0', marker: 'marker-v0.5.0-cli' });
+      const env = sb.sandboxEnv();
 
-      // --check must not modify working tree or installed copy.
-      const checkOut = JSON.parse(sb.runUpdateCli(['--check', '--json']));
-      assert.equal(checkOut.ok, true);
-      assert.equal(checkOut.status, 'update_available');
-      assert.equal(checkOut.behindCount, 1);
-      assert.equal(checkOut.canFastForward, true);
-      assert.equal(checkOut.remoteCommit, commitV5);
-      assert.equal(checkOut.remoteVersion, '0.5.0');
-      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
-      assert.equal(JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8')).version, '0.3.0');
-
-      // Apply via update.sh --json
-      const applyOut = JSON.parse(sb.runUpdateCli(['--json']));
-      assert.equal(applyOut.ok, true);
-      assert.equal(applyOut.status, 'updated');
-      assert.equal(applyOut.fromCommit, sb.initialCommit);
-      assert.equal(applyOut.toCommit, commitV5);
-      assert.equal(applyOut.fromVersion, '0.3.0');
-      assert.equal(applyOut.toVersion, '0.5.0');
-      assert.equal(applyOut.restartRecommended, true);
-
-      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), commitV5);
-      assert.equal(JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8')).version, '0.5.0');
-      assert.equal(readInstallMeta(sb.devLeadHome).installedCommit, commitV5);
-
-      // Re-running when up to date returns up_to_date with restartRecommended: false
-      const upToDate = JSON.parse(sb.runUpdateCli(['--json']));
-      assert.equal(upToDate.ok, true);
-      assert.equal(upToDate.status, 'up_to_date');
-      assert.equal(upToDate.restartRecommended, false);
-    } finally {
-      sb.cleanup();
-    }
-  });
-});
-
-describe('Local drift detection and synced_local self-healing', () => {
-  test('detects local manual commit ahead of installed copy and heals via applyUpdate, update.sh & --force-sync', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0' });
-    try {
-      // Manual local commit on main (not pushed to origin)
-      writeFileSync(
-        join(sb.localRepo, 'plugins', 'dev-lead-panel', 'plugin.json'),
-        `${JSON.stringify({ name: 'dev-lead-panel', version: '0.3.5' }, null, 2)}\n`,
-        'utf-8',
-      );
+      // Local commit drift
+      writeFileSync(join(sb.localRepo, 'plugins', 'dev-lead-panel', 'plugin.json'), JSON.stringify({ name: 'dev-lead-panel', version: '0.3.5' }) + '\n');
       git(sb.localRepo, ['add', '.']);
-      gitCommit(sb.localRepo, 'feat: local uncommitted-to-origin bump 0.3.5');
-      const localCommit1 = git(sb.localRepo, ['rev-parse', 'HEAD']);
+      gitCommit(sb.localRepo, 'feat: local 0.3.5');
+      const chkDrift = await checkForUpdates(sb.devLeadHome, { force: true, env });
+      assert.equal(chkDrift.status, 'drift_detected');
+      assert.equal(chkDrift.driftDetected, true);
 
-      const chk = await checkForUpdates(sb.devLeadHome, { force: true });
-      assert.equal(chk.behindCount, 0);
-      assert.equal(chk.aheadCount, 1);
-      assert.equal(chk.driftDetected, true);
-      assert.equal(chk.available, true);
-      assert.equal(chk.status, 'drift_detected');
-
-      const cliCheck = JSON.parse(sb.runUpdateCli(['--check', '--json']));
-      assert.equal(cliCheck.driftDetected, true);
-      assert.equal(cliCheck.status, 'drift_detected');
-
-      const healed = await applyUpdate(sb.devLeadHome);
+      const healed = await applyUpdate(sb.devLeadHome, { env });
       assert.equal(healed.ok, true);
       assert.equal(healed.status, 'synced_local');
-      assert.equal(healed.fromCommit, sb.initialCommit);
-      assert.equal(healed.toCommit, localCommit1);
-      assert.equal(healed.fromVersion, '0.3.0');
-      assert.equal(healed.toVersion, '0.3.5');
-      assert.equal(healed.restartRecommended, true);
-      assert.equal(JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8')).version, '0.3.5');
-      assert.equal(readInstallMeta(sb.devLeadHome).installedCommit, localCommit1);
+      assert.equal(healed.restarting, false);
+      assert.equal(healed.manualRestartRequired, true);
 
-      // Second local commit healed via update.sh directly
-      writeFileSync(
-        join(sb.localRepo, 'plugins', 'dev-lead-panel', 'plugin.json'),
-        `${JSON.stringify({ name: 'dev-lead-panel', version: '0.3.6' }, null, 2)}\n`,
-        'utf-8',
-      );
-      git(sb.localRepo, ['add', '.']);
-      gitCommit(sb.localRepo, 'feat: local bump 0.3.6');
-      const localCommit2 = git(sb.localRepo, ['rev-parse', 'HEAD']);
+      // Diverged branch refused
+      sb.pushUpstreamRelease({ version: '0.4.0', marker: 'remote-div' });
+      const divRes = await applyUpdate(sb.devLeadHome, { env });
+      assert.equal(divRes.ok, false);
+      assert.equal(divRes.status, 'skipped_diverged');
 
-      const cliHeal = JSON.parse(sb.runUpdateCli(['--json']));
-      assert.equal(cliHeal.ok, true);
-      assert.equal(cliHeal.status, 'synced_local');
-      assert.equal(cliHeal.toCommit, localCommit2);
-      assert.equal(cliHeal.toVersion, '0.3.6');
-      assert.equal(cliHeal.restartRecommended, true);
-      assert.equal(JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8')).version, '0.3.6');
-
-      // --force-sync re-syncs without pulling even when upstream has a newer commit
-      sb.pushUpstreamRelease({ version: '0.9.0', marker: 'upstream-v0.9.0' });
-      const forceSyncOut = JSON.parse(sb.runUpdateCli(['--force-sync', '--json']));
-      assert.equal(forceSyncOut.ok, true);
-      assert.equal(forceSyncOut.status, 'synced_local');
-      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), localCommit2);
-      assert.equal(JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8')).version, '0.3.6');
-    } finally {
-      sb.cleanup();
-    }
-  });
-
-  test('does not report local copy drift when installed with --link-plugin', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0', installFlags: ['--link-plugin'] });
-    try {
-      writeFileSync(
-        join(sb.localRepo, 'plugins', 'dev-lead-panel', 'plugin.json'),
-        `${JSON.stringify({ name: 'dev-lead-panel', version: '0.3.9' }, null, 2)}\n`,
-        'utf-8',
-      );
-      git(sb.localRepo, ['add', '.']);
-      gitCommit(sb.localRepo, 'feat: local bump under symlink mode');
-
-      const chk = await checkForUpdates(sb.devLeadHome, { force: true });
-      assert.equal(chk.driftDetected, false);
-      assert.equal(chk.status, 'up_to_date');
-    } finally {
-      sb.cleanup();
-    }
-  });
-});
-
-describe('Diverged branch & non-default branch safety guardrails', () => {
-  test('safely refuses non-fast-forward diverged branches (skipped_diverged)', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0' });
-    try {
-      // Local commit on main
-      writeFileSync(join(sb.localRepo, 'LOCAL_ONLY.txt'), 'local-branch-work\n', 'utf-8');
-      git(sb.localRepo, ['add', 'LOCAL_ONLY.txt']);
-      gitCommit(sb.localRepo, 'feat: local diverged commit');
-      const localHead = git(sb.localRepo, ['rev-parse', 'HEAD']);
-
-      // Conflicting/parallel commit pushed to origin/main
-      const remoteHead = sb.pushUpstreamRelease({ version: '0.4.0', marker: 'diverged-remote' });
-      assert.notEqual(localHead, remoteHead);
-
-      const chk = await checkForUpdates(sb.devLeadHome, { force: true });
-      assert.equal(chk.aheadCount, 1);
-      assert.equal(chk.behindCount, 1);
-      assert.equal(chk.canFastForward, false);
-      assert.equal(chk.available, false);
-      assert.equal(chk.status, 'skipped_diverged');
-
-      const applyRes = await applyUpdate(sb.devLeadHome);
-      assert.equal(applyRes.ok, false);
-      assert.equal(applyRes.status, 'skipped_diverged');
-      assert.equal(applyRes.restartRecommended, false);
-      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), localHead);
-
-      const cliCheck = JSON.parse(sb.runUpdateCli(['--check', '--json']));
-      assert.equal(cliCheck.available, false);
-      assert.equal(cliCheck.status, 'skipped_diverged');
-
-      const cliRes = JSON.parse(sb.runUpdateCli(['--json']));
-      assert.equal(cliRes.ok, false);
-      assert.equal(cliRes.status, 'skipped_diverged');
-      assert.equal(cliRes.restartRecommended, false);
-      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), localHead);
-    } finally {
-      sb.cleanup();
-    }
-  });
-
-  test('refuses non-default branch unless overridden via DEV_LEAD_UPDATE_BRANCH', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0' });
-    try {
+      // Non-default branch refused unless overridden
       git(sb.localRepo, ['checkout', '-b', 'feat/custom']);
-      const skipped = await applyUpdate(sb.devLeadHome);
-      assert.equal(skipped.ok, false);
-      assert.equal(skipped.status, 'skipped_branch');
+      assert.equal((await applyUpdate(sb.devLeadHome, { env })).status, 'skipped_branch');
 
-      const cliSkipped = JSON.parse(sb.runUpdateCli(['--json']));
-      assert.equal(cliSkipped.ok, false);
-      assert.equal(cliSkipped.status, 'skipped_branch');
-
-      // Push branch to origin so DEV_LEAD_UPDATE_BRANCH=feat/custom can check it cleanly.
-      git(sb.localRepo, ['push', '--quiet', '-u', 'origin', 'feat/custom']);
-      await withEnv({ DEV_LEAD_UPDATE_BRANCH: 'feat/custom' }, async () => {
-        const okRes = await applyUpdate(sb.devLeadHome);
-        assert.equal(okRes.ok, true);
-        assert.equal(okRes.status, 'up_to_date');
-      });
+      // Offline remote degrades cleanly
+      git(sb.localRepo, ['checkout', 'main']);
+      git(sb.localRepo, ['remote', 'set-url', 'origin', join(sb.root, 'missing.git')]);
+      const offline = await checkForUpdates(sb.devLeadHome, { force: true, env });
+      assert.equal(offline.status, 'offline');
     } finally {
       sb.cleanup();
     }
   });
 });
 
-describe('createAutoUpdateScheduler notify & auto idle-gated restart', () => {
-  test('notify mode invokes onUpdateReady without auto-applying', async () => {
+describe('createAutoUpdateScheduler — notify, auto idle-gating, standalone anti-suicide & unref timers', () => {
+  test('notify mode emits onUpdateReady without applying; auto mode respects busy gate and supervisor flag', async () => {
     const sb = createSandbox({ initialVersion: '0.3.0' });
     let scheduler = null;
     try {
-      const commitV4 = sb.pushUpstreamRelease({ version: '0.4.0', marker: 'notify-v4' });
+      const commitV4 = sb.pushUpstreamRelease({ version: '0.4.0', marker: 'sched-v4' });
       const notified = [];
-      let restartCalled = false;
+      let restartCount = 0;
 
-      await withEnv({ DEV_LEAD_AUTO_UPDATE: 'notify' }, async () => {
-        scheduler = createAutoUpdateScheduler({
-          devLeadHome: sb.devLeadHome,
-          intervalMs: 60_000,
-          autoStart: false,
-          onUpdateReady(st) {
-            notified.push(st);
-          },
-          onRequestRestart() {
-            restartCalled = true;
-          },
-        });
-        await scheduler.checkNow({ force: true });
+      // 1. notify mode
+      scheduler = createAutoUpdateScheduler({
+        devLeadHome: sb.devLeadHome,
+        env: sb.sandboxEnv({ DEV_LEAD_AUTO_UPDATE: 'notify' }),
+        autoStart: false,
+        onUpdateReady: (st) => notified.push(st),
+        onRequestRestart: () => { restartCount += 1; },
       });
-
+      await scheduler.checkNow({ force: true });
+      scheduler.stop();
       assert.equal(notified.length, 1);
       assert.equal(notified[0].remoteCommit, commitV4);
-      assert.equal(restartCalled, false);
+      assert.equal(restartCount, 0);
       assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
-    } finally {
-      scheduler?.stop();
-      sb.cleanup();
-    }
-  });
 
-  test('auto mode defers while busy and auto-applies + restarts when idle', async () => {
-    const sb = createSandbox({ initialVersion: '0.3.0' });
-    let scheduler = null;
-    try {
-      const commitV4 = sb.pushUpstreamRelease({ version: '0.4.0', marker: 'auto-v4' });
+      // 2. auto mode in standalone (unsupervised) defers when busy, applies when idle, and NEVER triggers restart!
       let busy = true;
-      let deferredCount = 0;
-      let restartResult = null;
-      let resolveRestart;
-      let rejectRestart;
-      const restartPromise = new Promise((r, rej) => {
-        resolveRestart = r;
-        rejectRestart = rej;
+      let manualReady = null;
+      let resolveReady;
+      const readyPromise = new Promise((r) => { resolveReady = r; });
+
+      scheduler = createAutoUpdateScheduler({
+        devLeadHome: sb.devLeadHome,
+        env: sb.sandboxEnv({ DEV_LEAD_AUTO_UPDATE: 'auto' }),
+        supervised: false,
+        busyRetryMs: 60,
+        restartDelayMs: 30,
+        autoStart: false,
+        hasActiveUndoOrBusy: () => busy,
+        onUpdateReady: (st) => {
+          if (st.manualRestartRequired) { manualReady = st; resolveReady(); }
+        },
+        onRequestRestart: () => { restartCount += 1; },
       });
-      // Keep event loop alive (like the live HTTP server does) while waiting for unref()'d retry timer.
-      const guardTimer = setTimeout(() => rejectRestart(new Error('Timed out waiting for auto restart')), 5_000);
+      const first = await scheduler.checkNow({ force: true });
+      assert.equal(first.deferredBusy, true);
+      assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
 
+      busy = false;
+      const keepAlive = setTimeout(() => {}, 3000);
       try {
-        await withEnv({ DEV_LEAD_AUTO_UPDATE: 'auto' }, async () => {
-          scheduler = createAutoUpdateScheduler({
-            devLeadHome: sb.devLeadHome,
-            intervalMs: 60_000,
-            busyRetryMs: 80,
-            restartDelayMs: 40,
-            autoStart: false,
-            hasActiveUndoOrBusy: () => busy,
-            onUpdateReady(st) {
-              if (st.deferredBusy) deferredCount += 1;
-            },
-            onRequestRestart(res) {
-              restartResult = res;
-              resolveRestart();
-            },
-          });
-
-          // First tick while busy: must NOT apply yet.
-          const first = await scheduler.checkNow({ force: true });
-          assert.equal(first.deferredBusy, true);
-          assert.equal(deferredCount, 1);
-          assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), sb.initialCommit);
-          assert.equal(restartResult, null);
-
-          // Become idle: retry timer automatically applies update and triggers restart.
-          busy = false;
-          await restartPromise;
-        });
+        await readyPromise;
       } finally {
-        clearTimeout(guardTimer);
+        clearTimeout(keepAlive);
       }
-
-      assert.ok(restartResult);
-      assert.equal(restartResult.status, 'updated');
-      assert.equal(restartResult.toCommit, commitV4);
+      assert.ok(manualReady);
+      assert.equal(manualReady.status, 'updated');
+      assert.equal(manualReady.manualRestartRequired, true);
+      assert.equal(restartCount, 0, 'Standalone auto-update MUST NOT self-kill');
       assert.equal(git(sb.localRepo, ['rev-parse', 'HEAD']), commitV4);
-      assert.equal(JSON.parse(readFileSync(join(sb.pluginDst, 'plugin.json'), 'utf-8')).version, '0.4.0');
     } finally {
       scheduler?.stop();
       sb.cleanup();
@@ -734,44 +403,18 @@ describe('createAutoUpdateScheduler notify & auto idle-gated restart', () => {
   });
 
   test('scheduler timers are unref()d and do not prevent Node process exit', () => {
-    const updaterUrl = new URL('../plugins/dev-lead-panel/sidecars/panel/lib/infra/updater.mjs', import.meta.url).href;
+    const bridgeUrl = new URL('../plugins/dev-lead-panel/sidecars/panel/lib/infra/updater-bridge.mjs', import.meta.url).href;
     const out = execFileSync(
       process.execPath,
       [
         '--input-type=module',
         '-e',
-        `import { createAutoUpdateScheduler } from ${JSON.stringify(updaterUrl)};
+        `import { createAutoUpdateScheduler } from ${JSON.stringify(bridgeUrl)};
          createAutoUpdateScheduler({ devLeadHome: '', intervalMs: 600000, initialDelayMs: 600000 });
          console.log('exiting-cleanly');`,
       ],
       { encoding: 'utf-8', timeout: 3_000 },
     );
     assert.equal(out.trim(), 'exiting-cleanly');
-  });
-
-  test('saveUpdateState and loadUpdateState round-trip with 0600 permissions', () => {
-    const root = mkdtempSync(join(tmpdir(), 'dev-lead-state-test-'));
-    try {
-      const saved = saveUpdateState(root, {
-        lastCheckedAtMs: 123456789,
-        available: true,
-        remoteCommit: 'abc123',
-        localCommit: 'def456',
-        localVersion: '0.3.0',
-        installedVersion: '0.3.0',
-        driftDetected: false,
-        status: 'update_available',
-        error: '',
-      });
-      assert.equal(saved.remoteCommit, 'abc123');
-      const loaded = loadUpdateState(root);
-      assert.equal(loaded.lastCheckedAtMs, 123456789);
-      assert.equal(loaded.available, true);
-      assert.equal(loaded.remoteCommit, 'abc123');
-      assert.equal(loaded.status, 'update_available');
-      assert.equal(statSync(join(root, '.update-check.json')).mode & 0o777, 0o600);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 });

@@ -1,0 +1,135 @@
+/* ---------- In-flight Popover Row ---------- */
+.inflight-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 7px;
+}
+
+.inflight-row + .inflight-row {
+  border-top: 1px solid var(--hairline);
+  border-radius: 0;
+}
+
+.inflight-delivery-hint {
+  font-size: 11px;
+  color: var(--accent);
+  line-height: 1.35;
+}
+
+.inflight-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inflight-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.inline-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.inline-mini-btn:hover {
+  background: var(--hover);
+  border-color: var(--border);
+  color: var(--fg);
+}
+
+/* ---------- Non-overlapping Bottom Toast Stack ---------- */
+.toast-stack {
+  flex: 0 0 auto;
+  padding: 0 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+  z-index: 40;
+}
+
+.toast-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-pop);
+  font-size: 12.5px;
+  animation: fade-settle 150ms ease-out;
+}
+
+.error-bar {
+  border-color: var(--danger-border);
+  background: var(--surface-elevated);
+}
+
+.toast-text {
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.error-bar .toast-text {
+  color: var(--danger);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.undo-countdown {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.toast-action-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  border: none;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.toast-action-btn:hover {
+  background: var(--accent-soft-hover);
+  color: var(--accent-text-hover);
+}
+
+.info-bar .toast-text {
+  white-space: normal;
+  word-break: break-word;
+}
+

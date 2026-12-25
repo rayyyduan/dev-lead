@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getAppDataDirs } from '../infra/fs-store.mjs';
+import { getAppDataDirs } from '../infra/runtime-utils.mjs';
 
 const STANDALONE_PRELOAD_SHIM = `(function () {
   const injected = typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__

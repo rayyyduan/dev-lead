@@ -1,0 +1,257 @@
+/**
+ * Infrastructure Layer — Thin async RPC client for `core/cli.py` (SQLite WAL kernel).
+ *
+ * Single source of truth for all domain state reads and transactional writes.
+ * Pure read calls (`decisions-snapshot`, `overview-snapshot`) NEVER mutate disk.
+ * Zero external dependencies — Node.js standard library ESM only.
+ */
+
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getDevLeadHome, isValidInstanceName, normalizeHarness } from './runtime-utils.mjs';
+
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_KERNEL_TIMEOUT_MS = 10_000;
+const MAX_KERNEL_BUFFER_BYTES = 8 * 1024 * 1024;
+
+function safeRealpath(targetPath) {
+  try { return realpathSync(targetPath); } catch { return resolvePath(targetPath); }
+}
+
+function readMetaRepoDir(devLeadHome) {
+  const metaPath = devLeadHome ? join(devLeadHome, '.install-meta.json') : '';
+  if (!metaPath || !existsSync(metaPath)) return '';
+  try {
+    const parsed = JSON.parse(readFileSync(metaPath, 'utf-8'));
+    return typeof parsed?.repoDir === 'string' ? parsed.repoDir.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function resolveCoreCliPath({ coreCliPath = '', devLeadHome = '', env = process.env } = {}) {
+  const metaRepo = readMetaRepoDir(devLeadHome);
+  const candidates = [
+    String(coreCliPath || '').trim(),
+    String(env?.DEV_LEAD_CORE_CLI || '').trim(),
+    resolvePath(MODULE_DIR, '../../../../../..', 'core', 'cli.py'),
+    metaRepo ? join(metaRepo, 'core', 'cli.py') : '',
+    env?.DEV_LEAD_REPO_DIR ? join(String(env.DEV_LEAD_REPO_DIR).trim(), 'core', 'cli.py') : '',
+  ].filter(Boolean);
+
+  for (const cand of candidates) {
+    if (existsSync(cand)) return safeRealpath(cand);
+  }
+  return candidates[0];
+}
+
+export function hasLegacyStateFiles(devLeadHome) {
+  if (!devLeadHome || !existsSync(devLeadHome) || existsSync(join(devLeadHome, 'dev-lead.db'))) return false;
+  if (
+    existsSync(join(devLeadHome, '.snooze.json')) ||
+    existsSync(join(devLeadHome, '.pending-ack.json')) ||
+    existsSync(join(devLeadHome, '.sessions'))
+  ) {
+    return true;
+  }
+  try {
+    for (const entry of readdirSync(devLeadHome, { withFileTypes: true })) {
+      if (entry.isDirectory() && !entry.name.startsWith('.') && isValidInstanceName(entry.name)) {
+        if (existsSync(join(devLeadHome, entry.name, 'state.md'))) return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function inferStatusCode(message, timedOut) {
+  if (timedOut) return 504;
+  const lower = String(message || '').toLowerCase();
+  if (lower.includes('not found')) return 404;
+  if (lower.includes('invalid') || lower.includes('must not be empty') || lower.includes('missing') || lower.includes('foreign key')) {
+    return 400;
+  }
+  return 500;
+}
+
+function tryJson(raw) {
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function pushArg(args, flag, val) {
+  if (val !== undefined && val !== null && val !== '') args.push(`${flag}=${val}`);
+}
+
+export function createKernelClient({
+  devLeadHome: rawHome = '',
+  coreCliPath = '',
+  pythonBin = '',
+  timeoutMs = DEFAULT_KERNEL_TIMEOUT_MS,
+  env = process.env,
+} = {}) {
+  const devLeadHome = getDevLeadHome(rawHome);
+  const pyBin = (pythonBin || env?.DEV_LEAD_PYTHON || 'python3').trim() || 'python3';
+  let migrationPromise = null;
+
+  function execKernel(subArgs, { timeout = timeoutMs } = {}) {
+    return new Promise((resolve, reject) => {
+      const cliPath = resolveCoreCliPath({ coreCliPath, devLeadHome, env });
+      if (!existsSync(cliPath)) {
+        reject(Object.assign(new Error(`core/cli.py not found at ${cliPath}`), { code: 'KERNEL_CLI_NOT_FOUND', statusCode: 500 }));
+        return;
+      }
+      execFile(
+        pyBin,
+        [cliPath, `--home=${devLeadHome}`, ...subArgs],
+        { encoding: 'utf-8', env: { ...env, DEV_LEAD_HOME: devLeadHome }, timeout, maxBuffer: MAX_KERNEL_BUFFER_BYTES },
+        (err, stdout, stderr) => {
+          const outText = (stdout || '').trim();
+          const errText = (stderr || '').trim();
+          const parsedOut = tryJson(outText);
+          const parsedErr = tryJson(errText);
+          if (err) {
+            const timedOut = Boolean(err.killed && err.signal);
+            const msg = timedOut
+              ? `Kernel RPC timed out after ${timeout}ms`
+              : (parsedErr && parsedErr.error) || errText || err.message || 'Kernel RPC failed';
+            reject(
+              Object.assign(new Error(String(msg)), {
+                code: timedOut ? 'ETIMEDOUT' : typeof err.code === 'string' ? err.code : 'KERNEL_ERROR',
+                exitCode: typeof err.code === 'number' ? err.code : 1,
+                statusCode: inferStatusCode(msg, timedOut),
+                stdout: outText,
+                stderr: errText,
+              }),
+            );
+            return;
+          }
+          if (!parsedOut || typeof parsedOut !== 'object') {
+            reject(Object.assign(new Error('Kernel RPC returned malformed JSON'), { code: 'KERNEL_BAD_JSON', statusCode: 500, stdout: outText, stderr: errText }));
+            return;
+          }
+          resolve(parsedOut);
+        },
+      );
+    });
+  }
+
+  const migrate = ({ force = false } = {}) => execKernel(force ? ['migrate', '--force'] : ['migrate']);
+
+  function ensureMigratedIfLegacy() {
+    if (!hasLegacyStateFiles(devLeadHome)) return Promise.resolve({ ok: true, migrated: false, already_migrated: true });
+    if (!migrationPromise) {
+      migrationPromise = migrate({ force: false }).finally(() => { migrationPromise = null; });
+    }
+    return migrationPromise;
+  }
+
+  function getDecisionsSnapshot({ conversationId, scope, lead, includeSnoozed, includeInFlight, panelUrl, nowMs } = {}) {
+    const args = ['decisions-snapshot'];
+    pushArg(args, '--conversation-id', conversationId);
+    pushArg(args, '--scope', scope);
+    pushArg(args, '--lead', lead);
+    pushArg(args, '--panel-url', panelUrl);
+    if (includeSnoozed) args.push('--include-snoozed');
+    if (includeInFlight) args.push('--include-in-flight');
+    if (typeof nowMs === 'number' && Number.isFinite(nowMs)) pushArg(args, '--now-ms', Math.round(nowMs));
+    return execKernel(args);
+  }
+
+  function getOverviewSnapshot({ conversationId, scope, lead, nowMs } = {}) {
+    const args = ['overview-snapshot'];
+    pushArg(args, '--conversation-id', conversationId);
+    pushArg(args, '--scope', scope);
+    pushArg(args, '--lead', lead);
+    if (typeof nowMs === 'number' && Number.isFinite(nowMs)) pushArg(args, '--now-ms', Math.round(nowMs));
+    return execKernel(args);
+  }
+
+  async function getOwner(leadName) {
+    if (!isValidInstanceName(leadName)) return null;
+    const res = await execKernel(['instance', 'get-owner', `--name=${leadName}`]);
+    if (!res?.ok || !res.owner) return null;
+    return {
+      leadName: res.owner.lead_name || leadName,
+      conversationId: String(res.owner.owner_session || '').trim(),
+      harness: normalizeHarness(res.owner.owner_harness, 'antigravity'),
+      cwd: String(res.owner.owner_cwd || '').trim(),
+      updatedAtMs: Number(res.owner.owner_updated_at_ms || 0),
+    };
+  }
+
+  function submitDecision({ lead, decisionId, key, title, option, note, message, delivery, owner, harness, enqueueInbox, resolve } = {}) {
+    const args = ['decision-submit'];
+    pushArg(args, '--lead', lead);
+    pushArg(args, '--decision-id', decisionId);
+    pushArg(args, '--key', key);
+    pushArg(args, '--title', title);
+    pushArg(args, '--option', option);
+    pushArg(args, '--note', note);
+    pushArg(args, '--message', message);
+    pushArg(args, '--delivery', delivery);
+    pushArg(args, '--owner', owner);
+    pushArg(args, '--harness', harness);
+    if (enqueueInbox) args.push('--enqueue-inbox');
+    if (resolve) args.push('--resolve');
+    return execKernel(args);
+  }
+
+  const enqueueInbox = (opts = {}) => submitDecision({ delivery: 'inbox_queued', ...opts, enqueueInbox: true });
+
+  function snoozeDecision({ lead, decisionId, key, duration, untilMs, unsnooze, all } = {}) {
+    const args = ['decision-snooze'];
+    pushArg(args, '--lead', lead);
+    pushArg(args, '--decision-id', decisionId);
+    pushArg(args, '--key', key);
+    pushArg(args, '--duration', duration);
+    if (typeof untilMs === 'number' && Number.isFinite(untilMs)) pushArg(args, '--until-ms', Math.round(untilMs));
+    if (unsnooze) args.push('--unsnooze');
+    if (all) args.push('--all');
+    return execKernel(args);
+  }
+
+  function clearPendingAck({ lead, decisionId, key, all } = {}) {
+    const args = ['pending-ack-clear'];
+    pushArg(args, '--lead', lead);
+    pushArg(args, '--decision-id', decisionId);
+    pushArg(args, '--key', key);
+    if (all) args.push('--all');
+    return execKernel(args);
+  }
+
+  function appendEvent({ lead = '', type = '', payload = {}, tsMs = null } = {}) {
+    const args = ['events', 'append', `--lead=${lead}`, `--type=${type}`, `--payload-json=${JSON.stringify(payload || {})}`];
+    if (typeof tsMs === 'number' && Number.isFinite(tsMs)) pushArg(args, '--ts-ms', Math.round(tsMs));
+    return execKernel(args);
+  }
+
+  function listEvents({ lead = '', limit = 20 } = {}) {
+    const args = ['events', 'list', `--limit=${Math.max(1, Number(limit) || 20)}`];
+    pushArg(args, '--lead', lead);
+    return execKernel(args);
+  }
+
+  const drainInbox = (lead) => execKernel(['inbox-drain', `--lead=${lead}`]);
+
+  return {
+    devLeadHome,
+    execKernel,
+    migrate,
+    ensureMigratedIfLegacy,
+    getDecisionsSnapshot,
+    getOverviewSnapshot,
+    getOwner,
+    submitDecision,
+    enqueueInbox,
+    snoozeDecision,
+    clearPendingAck,
+    appendEvent,
+    listEvents,
+    drainInbox,
+  };
+}

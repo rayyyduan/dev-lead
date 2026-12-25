@@ -1,21 +1,15 @@
 /**
  * HTTP Security & File Serving Layer — Constant-time token validation
- * (Header / HttpOnly Cookie / Query), strict file whitelist, hardened legacy
- * media checks, and crash-safe HTTP Byte-Range (206) streaming.
+ * (Header / HttpOnly Cookie / Query), strict file whitelist (reports/ +
+ * SQLite-backed decision evidence paths), hardened media checks, SVG
+ * sandbox CSP, and crash-safe HTTP Byte-Range (206/416) streaming.
  */
 
 import { timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
-import {
-  IMAGE_EXTS,
-  VIDEO_EXTS,
-  isValidConvId,
-  isValidInstanceName,
-  parseStateMarkdown,
-} from '../domain/parser.mjs';
-import { getAppDataDirs } from '../infra/fs-store.mjs';
+import { getAppDataDirs, isValidConvId, isValidInstanceName } from '../infra/runtime-utils.mjs';
 
 export const AUTH_COOKIE_NAME = 'dev_lead_sidecar_token';
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -40,7 +34,7 @@ export const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
 };
 
-const LEGACY_MEDIA_EXTS = new Set([...VIDEO_EXTS, ...IMAGE_EXTS]);
+const LEGACY_MEDIA_EXTS = new Set(['.mp4', '.mov', '.webm', '.m4v', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
 
 export function safeTokenEqual(expected, provided) {
   if (typeof expected !== 'string' || typeof provided !== 'string') return false;
@@ -155,12 +149,38 @@ function hasHiddenRelativeSegment(targetPath, rootDir) {
   return rel.split(sep).some((seg) => seg.startsWith('.'));
 }
 
+async function loadEvidencePathSets(getEvidencePaths, leadName) {
+  const resolvedSet = new Set();
+  const realSet = new Set();
+  if (typeof getEvidencePaths !== 'function') {
+    return { resolvedSet, realSet };
+  }
+  try {
+    const rawPaths = await getEvidencePaths(leadName);
+    for (const p of Array.isArray(rawPaths) ? rawPaths : []) {
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const absEv = resolvePath(p.trim());
+      resolvedSet.add(absEv);
+      try {
+        if (existsSync(absEv)) {
+          realSet.add(realpathSync(absEv));
+        }
+      } catch {
+        // Ignore broken symlink or unreadable evidence path.
+      }
+    }
+  } catch {
+    // Fail closed if kernel evidence lookup fails.
+  }
+  return { resolvedSet, realSet };
+}
+
 /**
  * Strictly verify that a requested file for `/api/file?lead=<name>&path=<path>`
  * is either a non-hidden file inside `DEV_LEAD_HOME/<lead>/reports/` OR explicitly
- * cited as an evidence path in `DEV_LEAD_HOME/<lead>/state.md`'s current `## 待拍板`.
+ * cited as an evidence path on one of the lead's pending decisions in SQLite.
  */
-export function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath) {
+export async function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath, { getEvidencePaths } = {}) {
   if (!isValidInstanceName(leadName)) {
     return { status: 400, error: 'Invalid lead name' };
   }
@@ -170,7 +190,6 @@ export function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath) {
 
   const instDir = resolvePath(devLeadHome, leadName);
   const reportsDir = join(instDir, 'reports');
-  const stateFile = join(instDir, 'state.md');
 
   let cleanedRaw = rawPath.trim();
   if (cleanedRaw.startsWith('file://')) {
@@ -180,6 +199,7 @@ export function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath) {
       return { status: 400, error: 'Invalid file URI' };
     }
   }
+
   let candidate;
   if (cleanedRaw === '~') {
     candidate = homedir();
@@ -189,32 +209,6 @@ export function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath) {
     candidate = resolvePath(cleanedRaw);
   } else {
     candidate = resolvePath(instDir, cleanedRaw);
-  }
-
-  const evidenceResolvedPaths = new Set();
-  const evidenceRealPaths = new Set();
-  if (existsSync(stateFile)) {
-    try {
-      const rawState = readFileSync(stateFile, 'utf-8');
-      const parsed = parseStateMarkdown(rawState, { leadName, leadDir: instDir });
-      for (const dec of parsed.decisions) {
-        for (const ev of dec.evidences) {
-          if (ev.path) {
-            const absEv = resolvePath(ev.path);
-            evidenceResolvedPaths.add(absEv);
-            try {
-              if (existsSync(absEv)) {
-                evidenceRealPaths.add(realpathSync(absEv));
-              }
-            } catch {
-              // Ignore broken symlink or unreadable file.
-            }
-          }
-        }
-      }
-    } catch {
-      // Ignore unreadable state.md.
-    }
   }
 
   let reportsReal = null;
@@ -230,11 +224,14 @@ export function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath) {
   if (!existsSync(candidate)) {
     const lexicalReportsAllowed =
       isWithinDirectory(candidate, reportsDir) && !hasHiddenRelativeSegment(candidate, reportsDir);
-    const lexicalEvidenceAllowed = evidenceResolvedPaths.has(candidate);
-    if (!lexicalReportsAllowed && !lexicalEvidenceAllowed) {
-      return { status: 403, error: 'Access denied: path outside whitelist' };
+    if (lexicalReportsAllowed) {
+      return { status: 404, error: 'File not found' };
     }
-    return { status: 404, error: 'File not found' };
+    const { resolvedSet } = await loadEvidencePathSets(getEvidencePaths, leadName);
+    if (resolvedSet.has(candidate)) {
+      return { status: 404, error: 'File not found' };
+    }
+    return { status: 403, error: 'Access denied: path outside whitelist' };
   }
 
   let realTarget;
@@ -251,15 +248,18 @@ export function resolveWhitelistedLeadFile(devLeadHome, leadName, rawPath) {
       isWithinDirectory(realTarget, reportsReal) &&
       !hasHiddenRelativeSegment(realTarget, reportsReal),
   );
-  const allowedByEvidence = evidenceRealPaths.has(realTarget);
+  if (allowedByReports) {
+    if (!st.isFile()) return { status: 404, error: 'Not a regular file' };
+    return { status: 200, path: realTarget, size: st.size };
+  }
 
-  if (!allowedByReports && !allowedByEvidence) {
+  const { realSet } = await loadEvidencePathSets(getEvidencePaths, leadName);
+  if (!realSet.has(realTarget)) {
     return { status: 403, error: 'Access denied: file not in allowed whitelist' };
   }
   if (!st.isFile()) {
     return { status: 404, error: 'Not a regular file' };
   }
-
   return { status: 200, path: realTarget, size: st.size };
 }
 

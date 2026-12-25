@@ -1,139 +1,22 @@
 /**
- * Frontend State Layer — Pure store, isolated host vs standalone scope persistence,
- * queue selectors, 5s undo state machine, and server+local in-flight reconciliation.
- * Zero DOM dependencies; directly unit-testable in Node.
+ * Frontend State Layer — Pure store, queue selectors, 5s undo state machine,
+ * and server+local in-flight reconciliation. Re-exports theme & scope helpers
+ * from `./theme.js`. Zero DOM dependencies; directly unit-testable in Node.
  */
+
+export {
+  THEME_PREFERENCES,
+  createScopeStorage,
+  createThemeStorage,
+  cycleThemePreference,
+  formatThemePreferenceLabel,
+  normalizeThemePreference,
+  parseThemeQueryParam,
+  resolveEffectiveTheme,
+} from './theme.js';
 
 export const UNDO_WINDOW_MS = 5000;
 export const SLOW_CONFIRM_MS = 30_000;
-export const THEME_PREFERENCES = ['system', 'dark', 'light'];
-
-const THEME_STORAGE_KEY = 'devLeadPanel.themePreference.v1';
-
-export function normalizeThemePreference(value) {
-  const v = String(value ?? '').trim().toLowerCase();
-  if (v === 'dark' || v === 'light' || v === 'system') return v;
-  if (v === 'auto') return 'system';
-  return 'system';
-}
-
-export function parseThemeQueryParam(search) {
-  if (!search) return null;
-  try {
-    const raw = String(search);
-    const params = new URLSearchParams(raw.startsWith('?') ? raw : `?${raw}`);
-    if (!params.has('theme')) return null;
-    const v = String(params.get('theme') ?? '').trim().toLowerCase();
-    if (v === 'dark' || v === 'light') return v;
-    if (v === 'system' || v === 'auto') return 'system';
-  } catch {
-    // Ignore malformed search strings.
-  }
-  return null;
-}
-
-export function cycleThemePreference(current) {
-  const normalized = normalizeThemePreference(current);
-  const idx = THEME_PREFERENCES.indexOf(normalized);
-  return THEME_PREFERENCES[(idx + 1) % THEME_PREFERENCES.length];
-}
-
-export function formatThemePreferenceLabel(pref) {
-  switch (normalizeThemePreference(pref)) {
-    case 'dark': return '深色';
-    case 'light': return '浅色';
-    default: return '跟随系统';
-  }
-}
-
-export function createThemeStorage({ isInHost = false, localStorageRef = null } = {}) {
-  const storage = !isInHost ? localStorageRef : null;
-  return {
-    key: THEME_STORAGE_KEY,
-    load() {
-      if (!storage) return 'system';
-      try {
-        const raw = storage.getItem(THEME_STORAGE_KEY);
-        if (!raw) return 'system';
-        return normalizeThemePreference(raw);
-      } catch {
-        return 'system';
-      }
-    },
-    save(pref) {
-      if (!storage) return;
-      try {
-        storage.setItem(THEME_STORAGE_KEY, normalizeThemePreference(pref));
-      } catch {
-        // Ignore storage errors inside restricted contexts.
-      }
-    },
-  };
-}
-
-export function resolveEffectiveTheme({
-  isInHost = false,
-  hostBgLuminance = null,
-  queryTheme = null,
-  storedPreference = 'system',
-  systemPrefersLight = false,
-} = {}) {
-  const hasHostLum = typeof hostBgLuminance === 'number' && Number.isFinite(hostBgLuminance);
-  // Inside Antigravity host iframe: 100% follow host theme, ignoring standalone overrides.
-  if (isInHost) {
-    if (hasHostLum) return hostBgLuminance < 0.5 ? 'dark' : 'light';
-    return systemPrefersLight ? 'light' : 'dark';
-  }
-
-  // Standalone browser: ?theme= query param > stored localStorage preference > system.
-  if (queryTheme === 'dark' || queryTheme === 'light') return queryTheme;
-  if (queryTheme === 'system') return systemPrefersLight ? 'light' : 'dark';
-
-  const pref = normalizeThemePreference(storedPreference);
-  if (pref === 'dark' || pref === 'light') return pref;
-  if (hasHostLum) return hostBgLuminance < 0.5 ? 'dark' : 'light';
-  return systemPrefersLight ? 'light' : 'dark';
-}
-
-export function createScopeStorage({
-  isInHost = false,
-  conversationId = '',
-  localStorageRef = null,
-  sessionStorageRef = null,
-} = {}) {
-  // Isolate host sidebar per conversation in sessionStorage so standalone browser
-  // scope choices never override "sidebar defaults to current instance".
-  const storage = isInHost ? sessionStorageRef : localStorageRef;
-  const key = isInHost
-    ? `devLeadPanel.hostScope.v1:${conversationId || 'unbound'}`
-    : 'devLeadPanel.standaloneScope.v1';
-
-  return {
-    key,
-    load() {
-      if (!storage) return null;
-      try {
-        const raw = storage.getItem(key);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (parsed && (parsed.scope === 'current' || parsed.scope === 'all' || parsed.scope === 'lead')) {
-          return { scope: parsed.scope, selectedLead: String(parsed.selectedLead || '') };
-        }
-      } catch {
-        // Ignore storage errors inside restricted webviews.
-      }
-      return null;
-    },
-    save({ scope, selectedLead }) {
-      if (!storage) return;
-      try {
-        storage.setItem(key, JSON.stringify({ scope, selectedLead: selectedLead || '' }));
-      } catch {
-        // Ignore storage errors.
-      }
-    },
-  };
-}
 
 export function createPanelStore({ isInHost = false, scopeStorage = null } = {}) {
   const savedScope = scopeStorage ? scopeStorage.load() : null;
@@ -158,31 +41,29 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     totalAlerts: 0,
     totalAlertsAll: 0,
     overviewData: null,
-    expandedSummaries: new Set(), // `${leadName}::${file}`
-    expandedEvents: new Set(), // `${leadName}`
-    updateStatus: null, // latest /api/update/status or SSE update_available payload
+    expandedSummaries: new Set(),
+    expandedEvents: new Set(),
+    updateStatus: null,
     updateBusy: false,
-    updatePhase: 'idle', // 'idle' | 'checking' | 'applying' | 'restarting'
+    updatePhase: 'idle',
     activeKey: null,
-    drafts: new Map(), // key -> { selectedOption, note, expanded }
-    pendingUndos: [], // [{ key, item, selectedOption, note, expiresAt, timerId }]
-    localInFlight: new Map(), // key -> { key, item, selectedOption, note, sentAtMs, delivery }
-    serverInFlight: [], // [{ key, leadName, decisionId, title, owner, harness, delivery, sentAtMs, expiresAtMs, selectedOption, note }]
-    lastError: null, // { message, retryEntry }
-    preview: null, // { source, decisionKey, decisionTitle, evidenceIndex, evidence, fileUrl }
+    drafts: new Map(),
+    pendingUndos: [],
+    localInFlight: new Map(),
+    serverInFlight: [],
+    lastError: null,
+    preview: null,
     letterScrollTop: 0,
     overviewScrollTop: 0,
-    videoTimes: new Map(), // url -> seconds
-    reportScrolls: new Map(), // url -> scrollTop
-    reportCache: new Map(), // url -> markdown text
+    videoTimes: new Map(),
+    reportScrolls: new Map(),
+    reportCache: new Map(),
     isComposing: false,
     isTransitioning: false,
   };
 
   function persistScopeChoice() {
-    if (scopeStorage) {
-      scopeStorage.save({ scope: state.scope, selectedLead: state.selectedLead });
-    }
+    if (scopeStorage) scopeStorage.save({ scope: state.scope, selectedLead: state.selectedLead });
   }
 
   function setScope(scope, selectedLead = '') {
@@ -197,33 +78,23 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     return state.viewMode;
   }
 
-  function toggleSummaryExpanded(key) {
+  function toggleSetKey(setRef, key) {
     if (!key) return false;
-    if (state.expandedSummaries.has(key)) {
-      state.expandedSummaries.delete(key);
+    if (setRef.has(key)) {
+      setRef.delete(key);
       return false;
     }
-    state.expandedSummaries.add(key);
+    setRef.add(key);
     return true;
   }
 
-  function toggleEventsExpanded(leadName) {
-    if (!leadName) return false;
-    if (state.expandedEvents.has(leadName)) {
-      state.expandedEvents.delete(leadName);
-      return false;
-    }
-    state.expandedEvents.add(leadName);
-    return true;
-  }
+  const toggleSummaryExpanded = (key) => toggleSetKey(state.expandedSummaries, key);
+  const toggleEventsExpanded = (leadName) => toggleSetKey(state.expandedEvents, leadName);
 
   function applyUpdateStatus(payload) {
     if (!payload || typeof payload !== 'object') return state.updateStatus;
     const prev = state.updateStatus && typeof state.updateStatus === 'object' ? state.updateStatus : {};
-    state.updateStatus = {
-      ...prev,
-      ...payload,
-    };
+    state.updateStatus = { ...prev, ...payload };
     return state.updateStatus;
   }
 
@@ -278,9 +149,6 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     return state.drafts.get(key);
   }
 
-  /**
-   * Merge persisted server in-flight entries with optimistic local in-flight entries.
-   */
   function getCombinedInFlight() {
     const merged = new Map();
     for (const entry of state.serverInFlight) {
@@ -320,9 +188,7 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
 
   function setLocalInFlightDelivery(key, delivery) {
     const entry = state.localInFlight.get(key);
-    if (entry && typeof delivery === 'string') {
-      entry.delivery = delivery;
-    }
+    if (entry && typeof delivery === 'string') entry.delivery = delivery;
   }
 
   function applyServerDecisions(data) {
@@ -341,7 +207,6 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     state.totalAlerts = data.totalAlerts || 0;
     state.totalAlertsAll = data.totalAlertsAll || 0;
 
-    // Resolve auto / stale scope after server response
     if (state.scope === 'auto') {
       state.scope = state.isInHost && state.currentLead ? 'current' : 'all';
     } else if (state.scope === 'current' && !state.currentLead) {
@@ -351,14 +216,10 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
       state.selectedLead = '';
     }
 
-    // Reconcile optimistic localInFlight: once server acknowledges (either moved into serverInFlight
-    // or digested and removed from state.md), clear local shadow entry.
     const liveRawKeys = new Set(state.rawDecisions.map((d) => d.key));
     const serverInFlightKeys = new Set(state.serverInFlight.map((d) => d.key));
     for (const key of [...state.localInFlight.keys()]) {
-      if (serverInFlightKeys.has(key) || !liveRawKeys.has(key)) {
-        state.localInFlight.delete(key);
-      }
+      if (serverInFlightKeys.has(key) || !liveRawKeys.has(key)) state.localInFlight.delete(key);
     }
   }
 
@@ -368,21 +229,11 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
       return;
     }
     state.overviewData = data;
-    if (typeof data.totalInProgress === 'number') {
-      state.totalInProgress = data.totalInProgress;
-    }
-    if (typeof data.totalInProgressAll === 'number') {
-      state.totalInProgressAll = data.totalInProgressAll;
-    }
-    if (typeof data.totalAlerts === 'number') {
-      state.totalAlerts = data.totalAlerts;
-    }
-    if (typeof data.totalAlertsAll === 'number') {
-      state.totalAlertsAll = data.totalAlertsAll;
-    }
-    if (data.currentLead !== undefined) {
-      state.currentLead = data.currentLead || null;
-    }
+    if (typeof data.totalInProgress === 'number') state.totalInProgress = data.totalInProgress;
+    if (typeof data.totalInProgressAll === 'number') state.totalInProgressAll = data.totalInProgressAll;
+    if (typeof data.totalAlerts === 'number') state.totalAlerts = data.totalAlerts;
+    if (typeof data.totalAlertsAll === 'number') state.totalAlertsAll = data.totalAlertsAll;
+    if (data.currentLead !== undefined) state.currentLead = data.currentLead || null;
   }
 
   function enqueuePendingUndo(item, { selectedOption, note, nowMs = Date.now(), undoWindowMs = UNDO_WINDOW_MS } = {}) {
@@ -399,7 +250,6 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
       expiresAt: nowMs + undoWindowMs,
       timerId: null,
     };
-
     state.pendingUndos.push(entry);
     state.drafts.delete(item.key);
     return { entry, nextActiveKey: nextItem ? nextItem.key : null };
@@ -408,11 +258,7 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
   function popLatestPendingUndo() {
     if (state.pendingUndos.length === 0) return null;
     const entry = state.pendingUndos.pop();
-    state.drafts.set(entry.key, {
-      selectedOption: entry.selectedOption,
-      note: entry.note,
-      expanded: false,
-    });
+    state.drafts.set(entry.key, { selectedOption: entry.selectedOption, note: entry.note, expanded: false });
     state.activeKey = entry.key;
     return entry;
   }
@@ -432,11 +278,7 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
 
   function rollbackCommitFailure(entry, message) {
     state.localInFlight.delete(entry.key);
-    state.drafts.set(entry.key, {
-      selectedOption: entry.selectedOption,
-      note: entry.note,
-      expanded: false,
-    });
+    state.drafts.set(entry.key, { selectedOption: entry.selectedOption, note: entry.note, expanded: false });
     state.activeKey = entry.key;
     state.lastError = { message, retryEntry: entry };
   }

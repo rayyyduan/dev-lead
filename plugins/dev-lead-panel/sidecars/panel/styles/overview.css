@@ -1,0 +1,350 @@
+/* ---------- Upgraded Overview Task Health Radar ---------- */
+.overview-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.overview-view.has-narrow-preview .overview-header,
+.overview-view.has-narrow-preview .overview-scroll {
+  display: none;
+}
+
+.overview-view.has-narrow-preview .narrow-quicklook {
+  flex: 1 1 auto;
+  max-height: none;
+  border-bottom: none;
+}
+
+.overview-header {
+  flex-shrink: 0;
+  padding: 11px 18px 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.overview-header-inner {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.overview-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+
+.overview-heading {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: -0.01em;
+}
+
+.overview-meta {
+  font-size: 12px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.overview-health-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ov-health-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ov-health-pill.is-ready {
+  background: var(--ready-soft);
+  color: var(--ready);
+  border: 1px solid var(--ready-border);
+}
+
+.ov-health-pill.is-amber {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+}
+
+.ov-health-pill.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
+.overview-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 18px 28px;
+}
+
+.overview-container {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.ov-empty {
+  padding: 44px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.ov-instance {
+  padding: 16px 0 18px;
+}
+
+.ov-instance + .ov-instance {
+  border-top: 1px solid var(--hairline);
+}
+
+.ov-instance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.ov-instance-ident {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ov-instance-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: -0.01em;
+  word-break: break-word;
+}
+
+.ov-badge-current {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.ov-updated {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.ov-instance-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ov-pending-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  border: none;
+  border-radius: 6px;
+  padding: 0 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+  white-space: nowrap;
+}
+
+.ov-pending-link:hover {
+  background: var(--accent-soft-hover);
+  color: var(--accent-text-hover);
+}
+
+.ov-action-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  border: none;
+  border-radius: 6px;
+  padding: 0 7px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+  white-space: nowrap;
+}
+
+.ov-action-link:last-child {
+  margin-right: -7px;
+}
+
+.ov-action-link:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.ov-scope {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--fg-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.ov-env {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ov-workspace {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  min-width: 0;
+}
+
+.ov-env-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.ov-workspace-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ov-monitors {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ov-monitor-item {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.ov-monitor-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: transparent;
+  border: 1.5px solid var(--accent);
+  opacity: 0.82;
+  flex-shrink: 0;
+  transform: translateY(-1px);
+}
+
+.ov-section {
+  margin-top: 13px;
+}
+
+.ov-section-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+  margin-bottom: 6px;
+}
+
+.ov-task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-task-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  margin: 0 -10px;
+  border-radius: 7px;
+  border-left: 2px solid transparent;
+}
+
+.ov-task-item.is-attention-ready {
+  background: var(--ready-soft);
+  border-left-color: var(--ready);
+}
+
+.ov-task-item.is-attention-stalled {
+  background: var(--amber-soft);
+  border-left-color: var(--amber);
+}
+
+.ov-task-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ov-task-id {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  min-width: 3.2ch;
+  flex-shrink: 0;
+}
+
+.ov-task-title {
+  font-size: 13px;
+  color: var(--fg);
+  line-height: 1.45;
+  word-break: break-word;
+  min-width: 0;
+}
+

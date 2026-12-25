@@ -628,3 +628,65 @@ describe('v0.4.0 presentation helpers — Undo summary, Watchdog health badges, 
   });
 });
 
+describe('Modular frontend ESM/CSS integrity, zero broken links & strict <= 450 line budget', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { existsSync, readdirSync, readFileSync } = await import('node:fs');
+  const { dirname, join, resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+
+  const panelDir = resolve(dirname(fileURLToPath(import.meta.url)), '../plugins/dev-lead-panel/sidecars/panel');
+
+  function walkPanelFiles(dir, out = []) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walkPanelFiles(full, out);
+      else out.push(full);
+    }
+    return out;
+  }
+
+  test('every .mjs/.js/.css file under sidecars/panel is strictly <= 450 lines and passes syntax check', () => {
+    const allFiles = walkPanelFiles(panelDir);
+    const checkedCode = allFiles.filter((f) => /\.(?:mjs|js|css)$/.test(f));
+    assert.ok(checkedCode.length >= 25, `expected modular panel files, got ${checkedCode.length}`);
+
+    for (const file of checkedCode) {
+      const lineCount = readFileSync(file, 'utf-8').split(/\r?\n/).length - 1;
+      assert.ok(lineCount <= 450, `${file} has ${lineCount} lines (must be <= 450)`);
+      if (file.endsWith('.js') || file.endsWith('.mjs')) {
+        execFileSync(process.execPath, ['--check', file], { encoding: 'utf-8' });
+      }
+      if (file.endsWith('.css')) {
+        const css = readFileSync(file, 'utf-8');
+        const opens = (css.match(/\{/g) || []).length;
+        const closes = (css.match(/\}/g) || []).length;
+        assert.equal(opens, closes, `${file} has unbalanced CSS braces`);
+      }
+    }
+  });
+
+  test('index.html CSS/JS links and all relative ESM imports resolve to real files with zero broken links', () => {
+    const html = readFileSync(join(panelDir, 'index.html'), 'utf-8');
+    const cssLinks = [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(cssLinks.length >= 8, 'index.html should load modular /styles/*.css files');
+    const routerSrc = readFileSync(join(panelDir, 'lib', 'http', 'router.mjs'), 'utf-8');
+
+    for (const href of cssLinks) {
+      assert.ok(href.startsWith('/styles/'), `unexpected stylesheet href: ${href}`);
+      const rel = href.slice(1);
+      assert.equal(existsSync(join(panelDir, rel)), true, `missing stylesheet on disk: ${rel}`);
+      assert.ok(routerSrc.includes(`'${rel.replace('styles/', '')}'`), `router.mjs missing CSS asset: ${rel}`);
+    }
+
+    const jsFiles = walkPanelFiles(panelDir).filter((f) => f.endsWith('.js'));
+    for (const file of jsFiles) {
+      const src = readFileSync(file, 'utf-8');
+      for (const m of src.matchAll(/(?:import|export)\s+[^'"]*?from\s+['"](\.[^'"]+)['"]/g)) {
+        const target = resolve(dirname(file), m[1]);
+        assert.equal(existsSync(target), true, `broken ESM import ${m[1]} in ${file}`);
+      }
+    }
+  });
+});
+
+

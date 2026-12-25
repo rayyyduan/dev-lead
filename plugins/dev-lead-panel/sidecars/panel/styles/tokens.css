@@ -1,0 +1,165 @@
+:root {
+  color-scheme: dark;
+  --bg: var(--background, #111214);
+  --surface: #17181b;
+  --surface-elevated: #1c1d21;
+  --rail-bg: #141518;
+  --hover: rgba(255, 255, 255, 0.048);
+  --hairline: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.13);
+  --fg: var(--foreground, #ededef);
+  --fg-secondary: #a1a1aa;
+  --fg-muted: #8a8a94;
+  --accent: #c8b89d;
+  --accent-hover: #d6c8b0;
+  --accent-fg: #141310;
+  --accent-soft: rgba(200, 184, 157, 0.12);
+  --accent-soft-hover: rgba(200, 184, 157, 0.20);
+  --accent-text-hover: #dfd3bd;
+  --accent-border: rgba(200, 184, 157, 0.44);
+  --amber: #e0ac5b;
+  --amber-soft: rgba(224, 172, 91, 0.14);
+  --amber-border: rgba(224, 172, 91, 0.38);
+  --ready: #62c598;
+  --ready-soft: rgba(98, 197, 152, 0.14);
+  --ready-border: rgba(98, 197, 152, 0.36);
+  --danger: #e06c75;
+  --danger-soft: rgba(224, 108, 117, 0.12);
+  --danger-border: rgba(224, 108, 117, 0.42);
+  --harness-claude-fg: #e2a782;
+  --harness-claude-bg: rgba(226, 167, 130, 0.14);
+  --harness-codex-fg: #75caa5;
+  --harness-codex-bg: rgba(117, 202, 165, 0.14);
+  --harness-cursor-fg: #93b4f5;
+  --harness-cursor-bg: rgba(147, 180, 245, 0.14);
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.44);
+  --shadow-tab: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: var(--background, #faf9f7);
+  --surface: #ffffff;
+  --surface-elevated: #ffffff;
+  --rail-bg: #f4f2ee;
+  --hover: rgba(0, 0, 0, 0.045);
+  --hairline: rgba(0, 0, 0, 0.085);
+  --border: rgba(0, 0, 0, 0.14);
+  --fg: var(--foreground, #18181b);
+  --fg-secondary: #52525b;
+  --fg-muted: #666670;
+  --accent: #7e6336;
+  --accent-hover: #6c532c;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(126, 99, 54, 0.10);
+  --accent-soft-hover: rgba(126, 99, 54, 0.17);
+  --accent-text-hover: #634b26;
+  --accent-border: rgba(126, 99, 54, 0.42);
+  --amber: #9a5506;
+  --amber-soft: rgba(154, 85, 6, 0.10);
+  --amber-border: rgba(154, 85, 6, 0.30);
+  --ready: #15734b;
+  --ready-soft: rgba(21, 115, 75, 0.10);
+  --ready-border: rgba(21, 115, 75, 0.28);
+  --danger: #c63846;
+  --danger-soft: rgba(198, 56, 70, 0.10);
+  --danger-border: rgba(198, 56, 70, 0.36);
+  --harness-claude-fg: #9c4a1a;
+  --harness-claude-bg: rgba(156, 74, 26, 0.10);
+  --harness-codex-fg: #15734b;
+  --harness-codex-bg: rgba(21, 115, 75, 0.10);
+  --harness-cursor-fg: #2b54a8;
+  --harness-cursor-bg: rgba(43, 84, 168, 0.10);
+  --shadow-pop: 0 10px 26px rgba(0, 0, 0, 0.11);
+  --shadow-tab: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+@supports (color: color-mix(in srgb, white, black)) {
+  :root {
+    --surface: color-mix(in srgb, var(--bg), #ffffff 3%);
+    --surface-elevated: color-mix(in srgb, var(--bg), #ffffff 6%);
+    --rail-bg: color-mix(in srgb, var(--bg), #ffffff 1.5%);
+  }
+
+  :root[data-theme="light"] {
+    --surface: #ffffff;
+    --surface-elevated: #ffffff;
+    --rail-bg: color-mix(in srgb, var(--bg), #000000 2%);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button,
+textarea,
+input {
+  font-family: inherit;
+  color: inherit;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+:where(button, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.ico {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.ico-sm {
+  width: 12px;
+  height: 12px;
+}
+
+.ico-chev {
+  width: 11px;
+  height: 11px;
+  opacity: 0.72;
+}
+
+/* Shell */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100%;
+  background: var(--bg);
+}
+

@@ -230,7 +230,7 @@ export function createPanelApi({ isInHost }) {
       try {
         const nextEs = new EventSource(url, { withCredentials: true });
         es = nextEs;
-        nextEs.addEventListener('decisions_updated', (ev) => {
+        const handleStateEvent = (ev) => {
           let payload = {};
           try {
             payload = JSON.parse(ev.data || '{}');
@@ -238,7 +238,9 @@ export function createPanelApi({ isInHost }) {
             payload = {};
           }
           if (typeof onUpdated === 'function') onUpdated(payload);
-        });
+        };
+        nextEs.addEventListener('state_changed', handleStateEvent);
+        nextEs.addEventListener('decisions_updated', handleStateEvent);
         nextEs.addEventListener('update_available', (ev) => {
           let payload = {};
           try {
