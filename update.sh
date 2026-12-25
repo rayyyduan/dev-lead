@@ -10,6 +10,7 @@ installed Antigravity sidecar plugin using options saved in .install-meta.json.
 
 Options:
   --check          Check remote updates and local plugin drift without modifying files
+  --apply          Apply fast-forward update and sync installed plugin (default mode)
   --json           Output machine-readable JSON
   --force-sync     Re-run ./install.sh to sync installed plugin without fetching/merging remote
   --remote NAME    Git remote name to check/pull from (default: origin)
@@ -24,6 +25,7 @@ EOF
 
 main() {
   local CHECK_ONLY=0
+  local APPLY_EXPLICIT=0
   local JSON_OUT=0
   local FORCE_SYNC=0
   local REMOTE="${DEV_LEAD_UPDATE_REMOTE:-origin}"
@@ -32,6 +34,9 @@ main() {
     case "$1" in
       --check)
         CHECK_ONLY=1
+        ;;
+      --apply)
+        APPLY_EXPLICIT=1
         ;;
       --json)
         JSON_OUT=1
@@ -64,8 +69,18 @@ main() {
     shift
   done
 
+  if [ "${CHECK_ONLY}" = "1" ] && [ "${APPLY_EXPLICIT}" = "1" ]; then
+    echo "Error: --check and --apply cannot be used together." >&2
+    exit 2
+  fi
+
   if [ "${CHECK_ONLY}" = "1" ] && [ "${FORCE_SYNC}" = "1" ]; then
     echo "Error: --check and --force-sync cannot be used together." >&2
+    exit 2
+  fi
+
+  if [ "${APPLY_EXPLICIT}" = "1" ] && [ "${FORCE_SYNC}" = "1" ]; then
+    echo "Error: --apply and --force-sync cannot be used together." >&2
     exit 2
   fi
 

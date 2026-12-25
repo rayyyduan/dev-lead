@@ -44,59 +44,62 @@ description: >-
 - **说人话，少废话**：用产品和用户视角说明现象与影响，不贴大段代码，不造黑话，不倒流水账；需要用户拍板时给 2–3 个清晰选项与推荐；常识性工程决策直接拍板，不拿显而易见的问题反问。
 - **默认静默，有事再汇报**：排队中、暂无新 Bug 等常态进度保持静默；需要拍板、出现异常或完成交付时一次性带着根因与建议汇报。
 
-## 2. 多实例状态目录与会话接管
+## 2. 多实例状态内核与会话接管
 
-所有持久状态统一落在 `~/.local/share/dev-lead/`（纯 Markdown，随时可读可手改）：
+所有持久状态统一由 `~/.local/share/dev-lead/dev-lead.db`（SQLite WAL 事务内核，0600 权限，纯 Python 3.12 标准库零外依）作为单一事实源，每次提交自动投影只读 `<name>/state.md` 供人眼速览与低 Token 恢复；老版本 v0.4.0 散落文件会在 Hook 首次运行时自动无损迁移（`ensure_migrated`）：
 
 ```text
 ~/.local/share/dev-lead/
-├── preferences.md              # 全局长期偏好与红线（所有大管家共用）
-├── registry.json               # 渐进式职责注册表轻索引（0600，Hook 自动派生，state.md 为唯一事实源）
+├── dev-lead.db                 # SQLite WAL 单一内核（instances/tasks/decisions/inbox/events/session_bindings，0600）
+├── .rev                        # 原子单调变更版本号（0600，供 Panel SSE 极轻监听）
+├── preferences.md              # 全局长期偏好与红线（纯 Markdown，随时自由手改）
 ├── <name>/
-│   ├── state.md                # 本实例专属前缀 + 职责声明（负责范围/适用仓库/关键词）+ 4 块活状态
-│   ├── .owner                  # 当前主控 conversationId（1 行）
-│   ├── events.jsonl            # 只追加不可变事件审计底账（0600，按需记录）
+│   ├── state.md                # 自动单向只读投影（首行含 <!-- dev-lead:projection:readonly -->，禁直接手改）
 │   └── reports/
 │       ├── <id>.md             # 子代理完整调查/验证报告（主对话禁读全文）
 │       └── <id>.summary.md     # ≤ 8 行简短结论（跨窗口可无缝收菜）
 ```
 
-每个会话的本地绑定文件在 `<artifactDirectoryPath>/scratch/.dev-lead`（1 行实例名）；普通对话无此文件，Hook 零打扰。
+会话绑定与唯一主控归属统一落在 SQLite `session_bindings` 与 `instances.owner_session / owner_harness`（消除跨端 `.owner` / `.owner.json` 裂脑）；普通未绑定对话 Hook 零打扰、不建库。
 
-- **带名进入（`/dev-lead <name>` 或 `/dev-lead --name <中文名>`）**：Hook 已自动创建或接管实例（更新 `.owner` 和 `.dev-lead`）并注入状态。新建实例建议用英文短 slug（如 `daily-bugs`）；如需首次创建中文/非 ASCII 实例名，请使用 `/dev-lead --name 支付重构`（避免与自然语言任务描述混淆；已存在的中文实例可直接 `/dev-lead 支付重构` 接管）。若为接管旧实例，先扫一眼 `<name>/reports/*.summary.md` 收回在途子代理结论，再按 `state.md` 里的监听项提醒或重挂后台监听。
+- **带名进入（`/dev-lead <name>` 或 `/dev-lead --name <中文名>`）**：Hook 自动在 SQLite 创建或接管实例（原子更新 `owner_session`/`owner_harness` 与 `session_bindings`，投影只读 `state.md`）并注入恢复锚点。新建实例建议用英文短 slug（如 `daily-bugs`）；首次创建中文/非 ASCII 实例名请使用 `/dev-lead --name 支付重构`（已存在中文实例可直接 `/dev-lead 支付重构` 接管）。接管旧实例时，先核收 `<name>/reports/*.summary.md` 与 Watchdog 对账告警再派新活。
 - **不带名进入（`/dev-lead` 或 `/compact /dev-lead` 或 `/dev-lead <自然语言任务>`）**：
   - 当前会话已绑定实例 → 直接原地恢复该实例，绝不反问“选哪个大管家”。
-  - 当前会话未绑定 → Hook 先基于 `registry.json` 做零 Token 渐进式路由：若按当前目录或关键词命中候选，直接优先展示 `[渐进式路由推荐]` 建议接管最匹配的大管家或新建实例；否则简短列出各已有实例的名称与负责范围供用户选择（确认选定前不读取任何实例完整 `state.md`）。用户选定后，创建/更新 `<name>/state.md`、把当前 `conversationId` 写入 `<name>/.owner`、把 `<name>` 写入 `scratch/.dev-lead`，并读入 `preferences.md` 与 `<name>/state.md`。
-- **职责声明与渐进式注册表（`负责范围：` / `关键词：` → `registry.json`）**：
-  - 每个实例可在 `state.md` 顶部维护极简职责声明：`负责范围：`（1 句话写清职责边界）、可选 `适用仓库：`（多路径用逗号/顿号/分号分隔；未填时自动回退提取 `## 环境与监听` 的 `工作目录：`）与 `关键词：`（逗号分隔）。Hook 在创建、接管与恢复时自动将其汇总为 0600 轻索引 `registry.json`（纯派生缓存，`state.md` 始终是唯一事实源）。
-  - **新建实例首轮补齐**：新建实例后，首轮顺手用 1 句话把 `state.md` 顶部的 `负责范围：` 占位符替换为真实职责边界（按需补充 `关键词：` / `适用仓库：`），让后续新窗口按目录与任务描述自动精准路由。
-  - **跨职责防串台与严格隔离**：活跃大管家恢复时仅在锚点附带其他大管家的 1 行极简名录；遇到明显超出自身职责边界、落入其他大管家负责范围的需求时，对照极简名录向用户提示或建议转交对应大管家（`/dev-lead <目标名>`），**绝不互相读取对方完整 `state.md`**。
+  - 当前会话未绑定 → Hook 直接基于内核 `core/router.py` 做零 Token 渐进式路由：按当前目录/仓库、关键词与职责范围输出 `[渐进式路由推荐]`，或简短列出已有实例的轻索引供选择（确认前不读取任何实例完整 `state.md`）。确认后请用 `/dev-lead <name>`（或 `python3 core/cli.py instance upsert` + `claim-owner`）完成绑定。
+- **统一写操作入口（`core/cli.py`）与 `state.md` 只读投影**：
+  - `<name>/state.md` 是 SQLite 内核单向渲染的**只读投影视图**，严禁直接用文本编辑工具手改（会被 `PreToolUse` 硬闸门拦截）；所有结构化状态变更统一通过 `python3 core/cli.py` 执行并自动刷新投影：
+    - **实例元数据与改名确认**：`python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword k1,k2` / `python3 core/cli.py instance mark-renamed --name <lead> --session-id <sid> --harness <harness>`
+    - **在途任务维护**：`python3 core/cli.py task create|update|complete|delete|list --lead <lead> ...`（派发时记录 `--code`、`--agent-id`、`--model-tier flash`、`--started-at`、`--summary-path`、`--ext-ref`、`--depends-on`）
+    - **待拍板维护**：`python3 core/cli.py decision create|update|resolve|delete|list --lead <lead> ...`
+    - **外部工单 Single Ingress 接入（幂等防撞单）**：`python3 core/cli.py intake --ext-ref <owner/repo#N|URL> --title "..." [--target-lead <lead>] [--body "..."]`
+    - **跨管家主责交接**：`python3 core/cli.py handoff --ext-ref <ref> --from <leadA> --to <leadB> [--note "..."]`
+    - **总管跨端派单**：`python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." [--body "..."] [--ext-ref <ref>] [--depends-on ...]`
+  - `preferences.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写。
+- **`PreToolUse` 4 类不可绕过硬闸门（`core/gate.py`）**：
+  1. **主控权校验（`owner_mismatch`）**：旧会话失去 SQLite `owner_session` 控制权后，同步拦截所有写/派发工具调用。
+  2. **只读投影与数据库保护（`readonly_projection`）**：拦截直接修改 `<lead>/state.md` 或 `dev-lead.db` 的工具与 Shell 写入，引导改走 `core/cli.py`。
+  3. **跨管家目录隔离（`cross_lead_boundary`）**：禁止读写其他大管家目录（始终放行 `preferences.md`；`role=meta` 总管仅允许只读各领域 `reports/*.summary.md`）。
+  4. **外部单号防撞单（`ext_ref_collision`）**：活跃 `ext_ref` 已被另一大管家主责时，同步拦截重复派单并回传精确 `core/cli.py handoff` 命令。
+- **新建实例首轮补齐**：新建实例后，首轮顺手执行 `python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword ...` 补齐职责边界，让后续新窗口按目录与任务描述自动精准路由。
 - **大管家的大管家（`role: meta` / 总管模式）**：面向多仓库、多领域并行的超大型研发协作，支持三层分工（**L1 总管 `role: meta` → L2 领域大管家 `role: lead` → L3 执行子代理**）：
-  - **启用方式**：使用 `/dev-lead --role meta <名称>`（如 `/dev-lead --role meta director`）新建总管，或在已有实例 `state.md` 顶部手写 `角色：meta`。
-  - **L1 统筹与派单纪律**：总管恢复锚点自动注入 `[总管全局名录（L1 渐进式注册表）]`（各领域大管家的职责、仓库、Harness、待拍板/在途/告警健康度）；总管**严禁通读各领域大管家的 `state.md` 全文**，跨端需求拆单后通过 `python3 hooks/registry.py dispatch --to <lead> --message "[总管派单] ..." --from <meta>` 原子投递至目标 `inbox.jsonl`（并审计记入 `events.jsonl`），由目标领域大管家唤醒自动消费推进，或按需新建领域大管家。
-- **自动会话名牌**：首次初始化或换窗接管后，自动将会话重命名为 `🐱 <name>`（若 `state.md` 的 `专属前缀：` / `回复前缀格式：` 配置了自定义 emoji 则跟随其 emoji，`minimal` 风格且无自定义前缀用 `[dev-lead] <name>`）。在 Antigravity 下顺手派轻量 `flash` 子代理调 `conversations` skill 完成并确认生效；在 Claude Code / Codex / Cursor 等端按客户端能力（如 `/rename` 或标题设置）提示，无改名能力的端静默跳过。同一会话对同一实例仅提示一次，后续普通轮次与 `/compact` 恢复不重复打扰。
+  - **启用方式**：使用 `/dev-lead --role meta <名称>`（如 `/dev-lead --role meta director`）新建总管，或通过 `python3 core/cli.py instance upsert --name <name> --role meta` 切换。
+  - **L1 统筹与派单纪律**：总管恢复锚点自动注入 `[总管全局名录（L1 渐进式注册表）]`（实时源自 SQLite + Watchdog）；总管**严禁通读各领域大管家的 `state.md` 全文**（`PreToolUse` 硬拦截），跨端拆单统一通过 `python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." --body "..." [--ext-ref ...]` 原子写入 SQLite `inbox` 并记入 `events` 审计表，由目标领域大管家唤醒时原子消费推进。
+- **自动会话名牌（确认后再落盘）**：首次初始化或换窗接管后，Hook 按各端真实能力输出改名提示（默认 `🐱 <name>`，支持自定义 emoji，无自定义前缀的 `minimal` 用 `[dev-lead] <name>`）。Hook **绝不在首次提示时过早写死已改名标记**；仅在真正改名生效并执行 `python3 core/cli.py instance mark-renamed ...`（或客户端回传匹配会话标题实现状态同步）后才写入 `session_bindings.renamed_for`。普通轮次与自动压缩不重复刷屏。
 - **已交接旧窗口**：若 Hook 提示本实例已被新窗口接管，立刻停止操作并简短告知用户；如需夺回控制权，让用户在本窗口发 `/dev-lead <name>`。
 - **按需一键换班**：当用户要求“换个新窗口接班”时，读取 `conversations` skill，调 `CreateConversation` 创建全新干净会话（标题含 `🐱 <name>`，初始 prompt `/dev-lead <name>`），再把当前旧会话标为 `archived: true`。
 
 ## 3. 活状态维护纪律（事件发生即落盘）
 
-**压缩随时可能发生，绝不拖到压缩前再补记。** 以下事件发生时顺手更新文件（与其他工具并行，不单独浪费一轮）：
+**压缩随时可能发生，绝不拖到压缩前再补记。** 以下事件发生时顺手调用 `core/cli.py` 原子提交（自动投影只读 `state.md` 并推进 `.rev`，不直接手改 `state.md`）：
 
-1. **收到新任务 / 派发执行者**：立即记录稳定任务号（如 `T17`）、执行编号（如 `T17-1`）、`agent=<ID>`（降档派发的标为 `agent=<ID> [flash]`，`inherit` 不标）、分支/worktree/Issue/PR/MR、预期简报路径 `reports/T17-1.summary.md`，并建议附带可选启动时间戳 `` `started:YYYY-MM-DD HH:MM` ``（如 `` `started:2026-12-25 10:30` ``，便于 Watchdog 精确计算单任务耗时、避免被同文件其他改动掩盖停滞）；调查完成后保留 ID，替换执行者时更新，任务清理时删除。
-2. **需要用户拍板**：先按「一事一条」写入 `state.md` 的 `## 待拍板` 再提问，异步汇报禁止在末尾顺手夹带无关小决策；**待拍板永不因时间久或条数多而被自动淘汰**，仅在用户决策或作废后移除。推荐结构（决策面板自动解析，也 100% 兼容旧格式）：
-   ```markdown
-   - **P1 · 修复大文件转存的超限提示，并重发 PR？** `since:2026-12-24 19:15` `#1042`
-     - 背景：直传入口已有校验，转存入口漏校验会报错。仅改前端校验和提示，协议不变。
-     - 证据：[录屏 0:18](/abs/path/demo.mp4) | [详报](reports/T3-1.md) | [#1042](https://example.com/issues/1042)
-     - 选项：★ 修复并重发 PR | 暂不修改
-   ```
-   收到来自决策面板的 `[拍板 <id> · <标题>] ...` 消息时，精准按用户结论推进执行，并立即从 `## 待拍板` 删除该条、写入 `## 关键决策`。首次出现待拍板且侧栏面板已启用时，可在回复末尾轻附一次 `[Dev Lead](sidecar://dev-lead-panel/panel/)`。
-3. **用户拍板或拒绝方案**：写入「关键决策」（结论 + 简短原因），防止旧方案反复冒头。
-4. **用户提出长期偏好或红线**：通用习惯写全局 `preferences.md`（其他活跃大管家下一轮自动同步）；仅限当前专题的约束写本实例 `state.md`。
-5. **后台监听变更**：记入「环境与监听」（目标与条件，不搞系统常驻守护进程）；会话重启或换窗口时按此恢复。
-6. **完成交付**：确认合入、清理 worktree 并释放设备后，直接从「进行中」删掉该条目，保持 `state.md` 精炼在约 500–1000 字。
-7. **恢复 / 接管 / 长时间静默唤醒时的三方对账（强制）**：压缩恢复、换窗口接管、收到 Hook `[任务对账告警]` / `[dev-lead 待收菜提醒]` 或长时间静默后唤醒时，必须先完成「三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）」再派发新任务：
-   - 核对 `state.md` 中每条 `## 进行中` 与磁盘 `reports/*.summary.md`：若对应简报已落盘，立即只读 ≤ 8 行简报核收结论并更新或清理 `state.md`；
+1. **收到新任务 / 派发执行者**：调用 `python3 core/cli.py task create --lead <lead> --code T17-1 --title "..." --agent-id <ID> [--model-tier flash] [--ext-ref <ref>] [--depends-on T16] --started-at "YYYY-MM-DD HH:MM" --summary-path reports/T17-1.summary.md`；调查完成后保留任务号，替换执行者用 `task update`，完成交付用 `task complete` / `task delete`。
+2. **需要用户拍板**：按「一事一条」调用 `python3 core/cli.py decision create --lead <lead> --decision-id P1 --title "..." --body "..." --options-json '[...]' --evidences-json '[...]'` 写入待拍板再提问，异步汇报禁止在末尾夹带无关小决策；**待拍板永不因时间久或条数多而被自动淘汰**，仅在用户决策或作废后通过 `decision resolve` / `decision delete` 移除。收到来自决策面板的 `[拍板 <id> · <标题>] ...` 消息时，精准按用户结论推进执行，并立即调 `decision resolve`、必要时同步记入关键决策。首次出现待拍板且侧栏面板已启用时，可在回复末尾轻附一次 `[Dev Lead](sidecar://dev-lead-panel/panel/)`。
+3. **用户拍板或拒绝方案**：通过 `python3 core/cli.py instance upsert --name <lead> --key-decision "..."` 沉淀关键决策，防止旧方案反复冒头。
+4. **用户提出长期偏好或红线**：通用习惯直接编辑全局 `preferences.md`（其他活跃大管家下一轮自动同步）；仅限当前专题的约束写入该实例内核状态。
+5. **后台监听变更**：通过 `python3 core/cli.py instance upsert --name <lead> --monitor "..."` 记入环境与监听（不搞系统常驻守护进程）；会话重启或换窗口时按此恢复。
+6. **完成交付**：确认合入、清理 worktree 并释放设备后，调用 `python3 core/cli.py task complete --task-id <id>` 关闭任务，保持只读投影 `state.md` 精炼清晰。
+7. **恢复 / 接管 / 长时间静默唤醒时的三方对账（强制）**：压缩恢复、换窗口接管、收到 Hook `[任务对账告警]` / `[dev-lead 待收菜提醒]` 或长时间静默后唤醒时，必须先完成「三方对账（SQLite / `state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）」再派发新任务：
+   - 核对在途任务与磁盘 `reports/*.summary.md`：若对应简报已落盘，立即只读 ≤ 8 行简报核收结论并通过 `core/cli.py task complete|update` 更新；
    - 核对 `manage_subagents(list)`：对无就绪简报且耗时已达停滞阈值（默认 25 分钟，可通过 `DEV_LEAD_STALL_MINUTES` 调整）的在途任务，确认子代理是否仍在运行、空闲还是已失联，及时追问、补救或重派，绝不让在途任务静默丢失。
 
 ## 4. 上下文控制与任务调度
@@ -119,16 +122,16 @@ description: >-
 - **诚实验证**：严格区分单测/静态检查通过（`TEST_VERIFIED`）与真实运行态通过（`RUNTIME_VERIFIED`）；涉及界面/交互/运行态必须拿实际运行证据（录屏）方可宣称运行态通过；先验证正常主流程，再覆盖边界场景。
 - **交付闭环**：从修改、验证、开 PR/MR、挂流水线监听、合入后清理 worktree 与释放设备形成完整闭环，遵守所在仓库既有研发规范。
 
-## 6. 多 Harness 能力映射
+## 6. 多 Harness 插件化能力映射
 
-`dev-lead` 同一套工作流与 `~/.local/share/dev-lead/` 活状态原生兼容 Antigravity、Claude Code、Codex 与 Cursor，由 `./install.sh`（默认 `--harness auto`，或显式 `--harness antigravity,claude,cursor,codex`）无损注册各端 Hook 并软链技能：
+`dev-lead` 通过可插拔 `plugins/harnesses/` 注册表原生兼容 Antigravity、Claude Code、Codex 与 Cursor（新增客户端仅需注册一个 `HarnessPlugin`，核心 Hook 零端特判），由 `./install.sh`（默认 `--harness auto`，或显式 `--harness antigravity,claude,cursor,codex`）无损注册各端 Hook 并软链技能：
 
-| Harness | 原生 Hook 与标识 | 子代理委派与续问映射 | 回复风格（自动降级） | 决策面板入口 |
+| Harness | 原生 Hook 与标识 | 子代理委派与续问映射 | 回复风格与改名能力（诚实降级） | 决策面板入口 |
 | --- | --- | --- | --- | --- |
-| **Antigravity** | `~/.gemini/config/hooks.json`（`PreInvocation` / `PreToolUse`） | `invoke_subagent`（轻量活显式 `Model: "flash"`，深度/核心 `inherit`）+ `send_message` 续问 + `manage_subagents(list)` 对账 | 默认 `cat-latex`（支持 KaTeX `\color` 与 `user_markdown` 上下文提醒） | 内置侧栏 `[Dev Lead](sidecar://dev-lead-panel/panel/)` |
-| **Claude Code** | `~/.claude/settings.json`（`UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness claude`） | `Agent` / `Task` 子代理（轻量活选用轻量模型如 `haiku`，深度/核心用主模型；支持按 `agentId` / `resume` 续问） | `cat-latex` 自动降级为 `cat-plain`（纯 Markdown，无 LaTeX） | `./scripts/dev-lead-panel.sh --open` |
-| **Codex** | `~/.codex/hooks.json`（`dev-lead` 键，附 `--harness codex`） | 原生子代理/多线程委派工具（如 `spawn_agent` / `send_input`；若当前会话未提供子代理工具，仍须严格遵守隔离执行与落盘 `reports/<id>.md` + `reports/<id>.summary.md` 纪律） | `cat-latex` 自动降级为 `cat-plain`（纯 Markdown，无 LaTeX） | `./scripts/dev-lead-panel.sh --open` |
-| **Cursor** | `~/.cursor/hooks.json`（`beforeSubmitPrompt` / `preToolUse`，附 `--harness cursor`） | Cursor Agent / Subagent 或独立会话委派（轻重任务分流，统一通过 `reports/<id>.summary.md` 回传 ≤ 8 行简报） | `cat-latex` 自动降级为 `cat-plain`（纯 Markdown，无 LaTeX） | `./scripts/dev-lead-panel.sh --open` |
+| **Antigravity** | `~/.gemini/config/hooks.json`（`PreInvocation` / `PreToolUse`） | `invoke_subagent`（轻量活显式 `Model: "flash"`，深度/核心 `inherit`）+ `send_message` 续问 + `manage_subagents(list)` 对账 | 默认 `cat-latex`（支持 KaTeX `\color`、`user_markdown` 提醒与 `conversations` 自动改名） | 内置侧栏 `[Dev Lead](sidecar://dev-lead-panel/panel/)` |
+| **Claude Code** | `~/.claude/settings.json`（`UserPromptSubmit` / `SessionStart[compact]` / `PreToolUse`，附 `--harness claude`） | `Agent` / `Task` 子代理（轻量活选用轻量模型如 `haiku`，深度/核心用主模型；支持按 `agentId` / `resume` 续问） | 自动降级 `cat-plain`（纯 Markdown）；无 Hook 自动改名 API，提示用户手动 `/rename` | `./scripts/dev-lead-panel.sh --open` |
+| **Codex** | `~/.codex/hooks.json`（`dev-lead` 键，附 `--harness codex`） | 原生子代理/多线程委派工具（如 `spawn_agent` / `send_input`；若未启用子代理仍遵守隔离执行与落盘 `reports/*.summary.md` 纪律） | 自动降级 `cat-plain`（纯 Markdown）；无 Hook 自动改名 API，提示按需客户端手动标识 | `./scripts/dev-lead-panel.sh --open` |
+| **Cursor** | `~/.cursor/hooks.json`（`beforeSubmitPrompt` / `preToolUse`，附 `--harness cursor`） | Cursor Agent / Subagent 或独立会话委派（轻重任务分流，统一通过 `reports/<id>.summary.md` 回传 ≤ 8 行简报） | 自动降级 `cat-plain`（纯 Markdown）；无 Hook 自动改名 API，提示侧边栏手动改名 | `./scripts/dev-lead-panel.sh --open` |
 
-- **回复风格自动降级**：非 Antigravity 客户端不渲染 KaTeX `\color` 与 `user_markdown` 卡片，Hook 会自动将 `cat-latex` 降级为 `cat-plain`，并将上下文提醒改为 `additionalContext` / `additional_context` 文本注入；如需统一无猫语极简风，可在 `preferences.md` 设置 `回复风格：minimal` 或通过 `DEV_LEAD_STYLE` 覆写。
-- **跨端共享状态与防冲突接管**：四端共用 `~/.local/share/dev-lead/` 下的 `state.md`、`reports/*.summary.md` 与 `inbox.jsonl`；跨端接管同一实例时，Hook 自动更新 `.owner` / `.owner.json` 并在旧端 `PreToolUse` / `preToolUse` 拦截写操作。
+- **回复风格自动降级**：非 Antigravity 客户端不渲染 KaTeX `\color` 与 `user_markdown` 卡片，Hook 自动将 `cat-latex` 降级为 `cat-plain`，并将上下文提醒改为 `additionalContext` / `additional_context` 文本注入；如需统一无猫语极简风，可在 `preferences.md` 设置 `回复风格：minimal` 或通过 `DEV_LEAD_STYLE` 覆写。
+- **跨端共享内核与硬闸门防冲突**：四端共用 `~/.local/share/dev-lead/dev-lead.db`、`reports/*.summary.md` 与 SQLite `inbox`；跨端接管同一实例时，Hook 原子更新 `instances.owner_session/owner_harness` 并在旧端 `PreToolUse` / `preToolUse` 触发硬闸门拦截写操作。

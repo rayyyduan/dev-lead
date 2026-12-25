@@ -686,6 +686,29 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             meta_after_sync = json.loads(meta_path.read_text("utf-8"))
             self.assertEqual(meta_after_sync["harnesses"], ["claude", "cursor"])
 
+            # update.sh --apply --json outputs clean structured JSON (even on feature branch -> skipped_branch).
+            apply_proc = subprocess.run(
+                ["bash", str(UPDATE_SH), "--apply", "--json"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(apply_proc.returncode, 0, apply_proc.stderr)
+            apply_res = json.loads(apply_proc.stdout)
+            self.assertIn("status", apply_res)
+            self.assertIn("repoDir", apply_res)
+
+            # Conflicting flags --check + --apply fail cleanly with exit code 2.
+            conflict = subprocess.run(
+                ["bash", str(UPDATE_SH), "--check", "--apply", "--json"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(conflict.returncode, 2)
+
             # Invalid harness value fails cleanly with exit code 2.
             bad = subprocess.run(
                 ["bash", str(INSTALL_SH), "--harness", "not-a-harness"],
@@ -704,6 +727,14 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+        # Deleted legacy monoliths must stay gone and unreferenced by shell scripts.
+        self.assertFalse((REPO_ROOT / "hooks" / "harness_adapters.py").exists())
+        self.assertFalse((REPO_ROOT / "hooks" / "registry.py").exists())
+        self.assertTrue((REPO_ROOT / "plugins" / "harnesses" / "registry.py").is_file())
+        for script_path in (INSTALL_SH, UNINSTALL_SH, UPDATE_SH):
+            text = script_path.read_text(encoding="utf-8")
+            self.assertNotIn("harness_adapters.py", text)
+            self.assertNotIn("hooks/registry.py", text)
 
     def test_standalone_panel_launcher_foreground_and_background(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

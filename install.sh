@@ -223,7 +223,7 @@ if [ "${WANT_ANTIGRAVITY}" = "1" ]; then
   fi
 fi
 
-python3 - "${HOOK_SRC}" "${HOOKS_JSON}" "${HOME}" "${INSTALLED_HARNESSES_CSV}" <<'PY'
+python3 - "${HOOK_SRC}" "${HOOKS_JSON}" "${HOME}" "${INSTALLED_HARNESSES_CSV}" "${SCRIPT_DIR}" <<'PY'
 import json
 import os
 import shlex
@@ -236,8 +236,17 @@ hook_src = sys.argv[1]
 antigravity_hooks_json = Path(sys.argv[2])
 home_dir = Path(sys.argv[3])
 harnesses = [h.strip() for h in sys.argv[4].split(",") if h.strip()]
+repo_dir = Path(sys.argv[5]).resolve()
 
 DEV_LEAD_MARKER = "dev-lead-hook.py"
+
+_get_plugin = None
+if (repo_dir / "plugins" / "harnesses").is_dir():
+    sys.path.insert(0, str(repo_dir))
+    try:
+        from plugins.harnesses import get_plugin as _get_plugin
+    except Exception:
+        _get_plugin = None
 
 
 def is_dev_lead_cmd(value) -> bool:
@@ -246,6 +255,51 @@ def is_dev_lead_cmd(value) -> bool:
 
 def format_harness_cmd(harness: str) -> str:
     return f"{shlex.quote(hook_src)} --harness {harness}"
+
+
+def get_spec(harness: str) -> dict:
+    if _get_plugin is not None:
+        return _get_plugin(harness).hook_config_spec(hook_src)
+    # Fallback specs when install.sh runs inside a minimal stripped sandbox.
+    if harness == "antigravity":
+        return {
+            "format": "keyed_object",
+            "root_key": "dev-lead",
+            "events": {
+                "PreInvocation": [{"type": "command", "command": hook_src, "timeout": 5}],
+                "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_src, "timeout": 5}]}],
+            },
+        }
+    cmd = format_harness_cmd(harness)
+    if harness == "claude":
+        leaf = {"type": "command", "command": cmd, "timeout": 5}
+        return {
+            "format": "settings_hooks_array",
+            "events": {
+                "UserPromptSubmit": [{"hooks": [dict(leaf)]}],
+                "SessionStart": [{"matcher": "compact", "hooks": [dict(leaf)]}],
+                "PreToolUse": [{"matcher": "*", "hooks": [dict(leaf)]}],
+            },
+        }
+    if harness == "cursor":
+        return {
+            "format": "versioned_hooks_array",
+            "version": 1,
+            "events": {
+                "beforeSubmitPrompt": [{"command": cmd}],
+                "preToolUse": [{"command": cmd}],
+            },
+        }
+    leaf = {"type": "command", "command": cmd, "timeout": 5}
+    return {
+        "format": "keyed_object",
+        "root_key": "dev-lead",
+        "events": {
+            "UserPromptSubmit": [dict(leaf)],
+            "SessionStart": [{"matcher": "compact", "hooks": [dict(leaf)]}],
+            "PreToolUse": [{"matcher": "*", "hooks": [dict(leaf)]}],
+        },
+    }
 
 
 def load_json_dict(path: Path) -> dict:
@@ -282,33 +336,6 @@ def atomic_write_json(path: Path, data: dict) -> None:
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
-
-
-def install_antigravity(path: Path) -> None:
-    data = load_json_dict(path)
-    data["dev-lead"] = {
-        "PreInvocation": [
-            {
-                "type": "command",
-                "command": hook_src,
-                "timeout": 5,
-            }
-        ],
-        "PreToolUse": [
-            {
-                "matcher": "*",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": hook_src,
-                        "timeout": 5,
-                    }
-                ],
-            }
-        ],
-    }
-    atomic_write_json(path, data)
-    print(f"  [ok] Hook   -> antigravity ({path})")
 
 
 def _upsert_claude_event(hooks: dict, event_name: str, target_entry: dict, path: Path) -> None:
@@ -353,112 +380,71 @@ def _upsert_claude_event(hooks: dict, event_name: str, target_entry: dict, path:
     hooks[event_name] = new_entries
 
 
-def install_claude(path: Path) -> None:
+def install_harness(harness: str, path: Path) -> None:
+    spec = get_spec(harness)
+    fmt = spec.get("format")
+    events = spec.get("events") or {}
     data = load_json_dict(path)
-    hooks = data.get("hooks")
-    if hooks is None:
-        hooks = {}
-        data["hooks"] = hooks
-    elif not isinstance(hooks, dict):
-        raise SystemExit(f"Expected JSON object at 'hooks' in {path}")
 
-    cmd = format_harness_cmd("claude")
-    hook_leaf = {"type": "command", "command": cmd, "timeout": 5}
-    _upsert_claude_event(hooks, "UserPromptSubmit", {"hooks": [dict(hook_leaf)]}, path)
-    _upsert_claude_event(hooks, "SessionStart", {"matcher": "compact", "hooks": [dict(hook_leaf)]}, path)
-    _upsert_claude_event(hooks, "PreToolUse", {"matcher": "*", "hooks": [dict(hook_leaf)]}, path)
-    atomic_write_json(path, data)
-    print(f"  [ok] Hook   -> claude ({path})")
-
-
-def install_cursor(path: Path) -> None:
-    data = load_json_dict(path)
-    if "version" not in data:
-        data["version"] = 1
-    hooks = data.get("hooks")
-    if hooks is None:
-        hooks = {}
-        data["hooks"] = hooks
-    elif not isinstance(hooks, dict):
-        raise SystemExit(f"Expected JSON object at 'hooks' in {path}")
-
-    cmd = format_harness_cmd("cursor")
-    target_entry = {"command": cmd}
-    for event_name in ("beforeSubmitPrompt", "preToolUse"):
-        existing = hooks.get(event_name)
-        if existing is None:
-            entries = []
-        elif isinstance(existing, list):
-            entries = existing
-        else:
-            raise SystemExit(f"Expected JSON array at hooks.{event_name} in {path}")
-
-        new_entries = []
-        replaced = False
-        for item in entries:
-            if isinstance(item, dict) and is_dev_lead_cmd(item.get("command")):
-                if not replaced:
-                    new_entries.append(dict(target_entry))
-                    replaced = True
+    if fmt == "keyed_object":
+        root_key = str(spec.get("root_key") or "dev-lead")
+        data[root_key] = events
+    elif fmt == "settings_hooks_array":
+        hooks = data.get("hooks")
+        if hooks is None:
+            hooks = {}
+            data["hooks"] = hooks
+        elif not isinstance(hooks, dict):
+            raise SystemExit(f"Expected JSON object at 'hooks' in {path}")
+        for event_name, target_list in events.items():
+            for target_entry in target_list:
+                _upsert_claude_event(hooks, event_name, dict(target_entry), path)
+    elif fmt == "versioned_hooks_array":
+        if "version" not in data:
+            data["version"] = spec.get("version", 1)
+        hooks = data.get("hooks")
+        if hooks is None:
+            hooks = {}
+            data["hooks"] = hooks
+        elif not isinstance(hooks, dict):
+            raise SystemExit(f"Expected JSON object at 'hooks' in {path}")
+        for event_name, target_list in events.items():
+            existing = hooks.get(event_name)
+            if existing is None:
+                entries = []
+            elif isinstance(existing, list):
+                entries = existing
             else:
-                new_entries.append(item)
-        if not replaced:
-            new_entries.append(dict(target_entry))
-        hooks[event_name] = new_entries
+                raise SystemExit(f"Expected JSON array at hooks.{event_name} in {path}")
+            target_entry = dict(target_list[0])
+            new_entries = []
+            replaced = False
+            for item in entries:
+                if isinstance(item, dict) and is_dev_lead_cmd(item.get("command")):
+                    if not replaced:
+                        new_entries.append(dict(target_entry))
+                        replaced = True
+                else:
+                    new_entries.append(item)
+            if not replaced:
+                new_entries.append(dict(target_entry))
+            hooks[event_name] = new_entries
+    else:
+        raise SystemExit(f"Unsupported hook config format {fmt!r} for {harness}")
 
     atomic_write_json(path, data)
-    print(f"  [ok] Hook   -> cursor ({path})")
+    print(f"  [ok] Hook   -> {harness} ({path})")
 
 
-def install_codex(path: Path) -> None:
-    data = load_json_dict(path)
-    cmd = format_harness_cmd("codex")
-    data["dev-lead"] = {
-        "UserPromptSubmit": [
-            {
-                "type": "command",
-                "command": cmd,
-                "timeout": 5,
-            }
-        ],
-        "SessionStart": [
-            {
-                "matcher": "compact",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": cmd,
-                        "timeout": 5,
-                    }
-                ],
-            }
-        ],
-        "PreToolUse": [
-            {
-                "matcher": "*",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": cmd,
-                        "timeout": 5,
-                    }
-                ],
-            }
-        ],
-    }
-    atomic_write_json(path, data)
-    print(f"  [ok] Hook   -> codex ({path})")
-
-
+_PATHS = {
+    "antigravity": antigravity_hooks_json,
+    "claude": home_dir / ".claude" / "settings.json",
+    "cursor": home_dir / ".cursor" / "hooks.json",
+    "codex": home_dir / ".codex" / "hooks.json",
+}
 for h in harnesses:
-    if h == "antigravity":
-        install_antigravity(antigravity_hooks_json)
-    elif h == "claude":
-        install_claude(home_dir / ".claude" / "settings.json")
-    elif h == "cursor":
-        install_cursor(home_dir / ".cursor" / "hooks.json")
-    elif h == "codex":
-        install_codex(home_dir / ".codex" / "hooks.json")
+    if h in _PATHS:
+        install_harness(h, _PATHS[h])
 PY
 
 # 3. Install Antigravity Sidecar UI Plugin (only when Antigravity harness is selected)
