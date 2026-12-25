@@ -140,6 +140,7 @@ def render_state_markdown(
     workspace = str(instance.get("workspace") or "").strip() or "（待补充）"
     monitors = [str(m).strip() for m in (instance.get("monitors") or []) if str(m).strip()]
     key_decisions = [str(d).strip() for d in (instance.get("key_decisions") or []) if str(d).strip()]
+    rules_md = str(instance.get("rules_md") or "").strip()
 
     lines: list[str] = [PROJECTION_MARKER, f"# {name}", ""]
     if header:
@@ -182,6 +183,9 @@ def render_state_markdown(
     else:
         lines.append("- （无）")
 
+    if rules_md:
+        lines.extend(["", "## 专属角色与规则", rules_md])
+
     return "\n".join(lines) + "\n"
 
 
@@ -194,6 +198,7 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
     if row is None:
         raise FileNotFoundError(f"Instance not found in DB: {instance_name}")
 
+    row_keys = row.keys()
     inst_dict: dict[str, Any] = {
         "name": row["name"],
         "role": row["role"],
@@ -204,6 +209,7 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
         "workspace": row["workspace"],
         "monitors": _loads_list(row["monitors_json"]),
         "key_decisions": _loads_list(row["key_decisions_json"]),
+        "rules_md": str(row["rules_md"] or "") if "rules_md" in row_keys else "",
         "updated_at_text": row["updated_at_text"],
         "updated_at_ms": int(row["updated_at_ms"]),
     }

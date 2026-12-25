@@ -45,6 +45,7 @@ FORBIDDEN_STAGED_BASENAMES: frozenset[str] = frozenset(
         ".pending-ack.json",
         ".install-meta.json",
         ".update-check.json",
+        ".dev-lead.local.md",
         ".ds_store",
         "id_rsa",
         "id_ed25519",

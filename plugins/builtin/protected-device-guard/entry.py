@@ -1,7 +1,8 @@
 """In-process runtime hard gate protecting test phones, real devices, and SSH hosts.
 
-Reads protected device targets from `<home>/preferences.md`, plugin config, and plugin KV
-via the read-only `PluginReadView` facade (zero direct DB access, stdlib only).
+Reads protected device targets from `<home>/local.md` (preferred), `<home>/preferences.md`
+(compatible fallback), plugin config, and plugin KV via the read-only `PluginReadView` facade
+(zero direct DB access, stdlib only).
 """
 
 from __future__ import annotations
@@ -89,7 +90,9 @@ def check_gate(ctx: Any, event: dict[str, Any]) -> dict[str, Any]:
     if not command:
         return {"decision": "ALLOW"}
 
-    prefs_text = ctx.read_preferences()
+    local_text = ctx.read_local() if hasattr(ctx, "read_local") else ""
+    prefs_text = ctx.read_preferences() if hasattr(ctx, "read_preferences") else ""
+    local_targets, local_block_all = extract_protected_targets(local_text)
     pref_targets, pref_block_all = extract_protected_targets(prefs_text)
 
     cfg = ctx.config if isinstance(ctx.config, dict) else {}
@@ -99,7 +102,7 @@ def check_gate(ctx: Any, event: dict[str, Any]) -> dict[str, Any]:
 
     all_targets: list[str] = []
     seen: set[str] = set()
-    for raw in (*pref_targets, *cfg_targets, *kv_targets):
+    for raw in (*local_targets, *pref_targets, *cfg_targets, *kv_targets):
         cleaned = _clean_target_token(str(raw))
         if cleaned and cleaned.lower() not in seen:
             seen.add(cleaned.lower())
@@ -121,7 +124,7 @@ def check_gate(ctx: Any, event: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
 
-    if bool(cfg.get("block_all_devices", False)) or pref_block_all:
+    if bool(cfg.get("block_all_devices", False)) or local_block_all or pref_block_all:
         return {
             "decision": "DENY",
             "rule": "protected_device_guard_all",

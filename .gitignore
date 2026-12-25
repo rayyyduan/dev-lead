@@ -8,4 +8,5 @@ node_modules/
 .panel-url
 .snooze.json
 .pending-ack.json
+.dev-lead.local.md
 site/dist/

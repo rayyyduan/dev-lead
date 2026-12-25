@@ -374,6 +374,7 @@ def build_overview_snapshot(
                 "updatedAt": inst["updated_at_text"],
                 "scope": inst["scope"],
                 "role": inst["role"],
+                "hasRules": bool(str(inst.get("rules_md") or "").strip()),
                 "stateMtimeMs": inst["updated_at_ms"],
                 "isCurrent": bool(current_lead and name == current_lead),
                 "pendingCount": counts["pendingCount"],

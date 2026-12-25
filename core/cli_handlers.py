@@ -143,6 +143,19 @@ def _cmd_instance(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         if act == "mark-renamed":
             res = mark_session_renamed(conn, home, args.session_id, args.name, harness=args.harness)
             return {"ok": res is not None, "binding": res}
+        rules_arg = getattr(args, "rules", None)
+        rules_file = getattr(args, "rules_file", None)
+        if rules_arg is not None and rules_file is not None:
+            raise ValueError("--rules and --rules-file are mutually exclusive")
+        rules_md: str | None = None
+        if rules_arg is not None:
+            rules_md = rules_arg
+        elif rules_file is not None:
+            if rules_file == "-":
+                import sys
+                rules_md = sys.stdin.read()
+            else:
+                rules_md = Path(rules_file).expanduser().read_text(encoding="utf-8")
         inst = upsert_instance(
             conn, home, args.name, role=args.role, scope=args.scope,
             repos=_split_csv(args.repo) if args.repo is not None else None,
@@ -150,6 +163,7 @@ def _cmd_instance(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             header=args.header, workspace=args.workspace,
             monitors=args.monitor if args.monitor is not None else None,
             key_decisions=args.key_decision if args.key_decision is not None else None,
+            rules_md=rules_md,
         )
         return {"ok": True, "instance": inst}
     finally:

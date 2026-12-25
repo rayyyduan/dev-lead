@@ -171,7 +171,7 @@ describe('updater-bridge.mjs — policy resolution, supervisor detection & metad
     assert.equal(isSupervisedMode({ DEV_LEAD_SUPERVISED: '1' }), true);
   });
 
-  test('resolveAutoUpdateMode prioritizes DEV_LEAD_AUTO_UPDATE > preferences.md > notify', () => {
+  test('resolveAutoUpdateMode prioritizes DEV_LEAD_AUTO_UPDATE > local.md > preferences.md > notify', () => {
     const root = mkdtempSync(join(tmpdir(), 'dev-lead-policy-'));
     try {
       assert.equal(resolveAutoUpdateMode(root, {}), 'notify');
@@ -179,6 +179,17 @@ describe('updater-bridge.mjs — policy resolution, supervisor detection & metad
       assert.equal(resolveAutoUpdateMode(root, {}), 'auto');
       assert.equal(resolveAutoUpdateMode(root, { DEV_LEAD_AUTO_UPDATE: 'off' }), 'off');
       assert.equal(resolveAutoUpdateMode(root, { DEV_LEAD_AUTO_UPDATE: 'invalid' }), 'auto');
+
+      // local.md overrides preferences.md
+      writeFileSync(join(root, 'local.md'), '# Local\n- 自动更新：off\n', 'utf-8');
+      assert.equal(resolveAutoUpdateMode(root, {}), 'off');
+      // ENV still overrides local.md
+      assert.equal(resolveAutoUpdateMode(root, { DEV_LEAD_AUTO_UPDATE: 'notify' }), 'notify');
+      // Invalid value in local.md falls back to preferences.md
+      writeFileSync(join(root, 'local.md'), '# Local\n- 自动更新：bogus\n', 'utf-8');
+      assert.equal(resolveAutoUpdateMode(root, {}), 'auto');
+
+      rmSync(join(root, 'local.md'));
       writeFileSync(join(root, 'preferences.md'), '# Prefs\nauto_update: `off`\n', 'utf-8');
       assert.equal(resolveAutoUpdateMode(root, {}), 'off');
     } finally {

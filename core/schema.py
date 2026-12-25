@@ -26,7 +26,7 @@ from .utils import (
 
 __all__ = [
     "CORE_DDL_STATEMENTS", "DB_FILENAME", "DDL_STATEMENTS", "DEFAULT_HARNESS",
-    "KERNEL_VERSION", "MIN_READER_SCHEMA_VERSION", "PENDING_ACK_TTL_MS",
+    "KERNEL_VERSION", "INSTANCE_RULES_DDL_STATEMENTS", "MIN_READER_SCHEMA_VERSION", "PENDING_ACK_TTL_MS",
     "PLUGIN_DDL_STATEMENTS", "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD",
     "ROLE_META", "SCHEMA_MIGRATIONS", "SCHEMA_VERSION", "SchemaVersionError",
     "VALID_HARNESSES", "VALID_ROLES", "atomic_write_text", "bump_rev",
@@ -245,7 +245,16 @@ PLUGIN_DDL_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
-SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {1: CORE_DDL_STATEMENTS, 2: PLUGIN_DDL_STATEMENTS}
+# Schema v3: per-instance role/rules column (idempotent ALTER TABLE checked via PRAGMA table_info).
+INSTANCE_RULES_DDL_STATEMENTS: tuple[str, ...] = (
+    "ALTER TABLE instances ADD COLUMN rules_md TEXT NOT NULL DEFAULT ''",
+)
+
+SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: CORE_DDL_STATEMENTS,
+    2: PLUGIN_DDL_STATEMENTS,
+    3: INSTANCE_RULES_DDL_STATEMENTS,
+}
 DDL_STATEMENTS: tuple[str, ...] = CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS
 
 
@@ -330,6 +339,11 @@ def _check_forward_schema_compat(conn: sqlite3.Connection, db_path: Path, db_ver
     )
 
 
+def _table_has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(str(row[1]) == column for row in rows)
+
+
 def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
     with tx(conn):
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -344,6 +358,11 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
                     kernel_version=target_version,
                     min_reader_version=MIN_READER_SCHEMA_VERSION,
                 )
+            if step_ver == 3:
+                if not _table_has_column(conn, "instances", "rules_md"):
+                    for stmt in stmts:
+                        conn.execute(stmt)
+                continue
             for stmt in stmts:
                 conn.execute(stmt)
         conn.execute(f"PRAGMA user_version={target_version}")
@@ -366,7 +385,7 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
 
 
 def open_db(home: str | Path, *, busy_timeout_ms: int = 5000, kernel_schema_version: int | None = None) -> sqlite3.Connection:
-    """Open `<home>/dev-lead.db` (0600, WAL, FK=ON, sequential v2 migrations, bidirectional guard)."""
+    """Open `<home>/dev-lead.db` (0600, WAL, FK=ON, sequential v3 migrations, bidirectional guard)."""
     home_path = resolve_home(home)
     home_path.mkdir(parents=True, exist_ok=True)
     db_path = home_path / DB_FILENAME

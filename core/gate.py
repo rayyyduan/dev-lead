@@ -5,7 +5,7 @@ Enforces four non-bypassable invariants before tool execution:
   2. Read-only projection / DB protection: blocks direct writes to `<home>/<lead>/state.md`
      (when readonly-marked or DB-managed) and `<home>/dev-lead.db`.
   3. Cross-lead isolation: blocks reading/writing `<home>/<B>/` when bound to `<A>`
-     (always allowing `preferences.md`; meta-lead may read-only `reports/*.summary.md`).
+     (always allowing `preferences.md` and `local.md`; meta-lead may read-only `reports/*.summary.md`).
   4. Active `ext_ref` anti-collision: blocks dispatching/writing an external ref currently
      actively owned by another lead, returning the exact `handoff` CLI hint.
 """
@@ -276,10 +276,10 @@ def evaluate_pre_tool_use(
                         target=str(target),
                     )
 
-            # Gate 3: Cross-lead isolation (preferences.md always allowed; meta read-only reports/*.summary.md).
+            # Gate 3: Cross-lead isolation (`preferences.md`/`local.md` always allowed; meta read-only reports/*.summary.md).
             if bound_lead:
                 first = parts[0]
-                if first == "preferences.md" or first.startswith(".") or first in db_files:
+                if first in ("preferences.md", "local.md") or first.startswith(".") or first in db_files:
                     continue
                 if first != bound_lead:
                     is_known_other = (conn is not None and get_instance(conn, first) is not None) or (home_path / first).is_dir()

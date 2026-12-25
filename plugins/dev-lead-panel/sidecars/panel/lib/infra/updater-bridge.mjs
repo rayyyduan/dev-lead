@@ -60,22 +60,30 @@ export function createEmptyUpdateState() {
   };
 }
 
+function readAutoUpdateModeFromFile(filePath) {
+  if (!filePath || !existsSync(filePath)) return '';
+  try {
+    const text = readFileSync(filePath, 'utf-8');
+    AUTO_UPDATE_LINE_RE.lastIndex = 0;
+    let match;
+    while ((match = AUTO_UPDATE_LINE_RE.exec(text)) !== null) {
+      const cand = (match[1] || '').trim().toLowerCase();
+      if (VALID_MODES.has(cand)) return cand;
+    }
+  } catch {
+    // Ignore unreadable rule file.
+  }
+  return '';
+}
+
 export function resolveAutoUpdateMode(devLeadHome, env = process.env) {
   const envVal = (env?.DEV_LEAD_AUTO_UPDATE || '').trim().toLowerCase();
   if (VALID_MODES.has(envVal)) return envVal;
-  const prefsPath = devLeadHome ? join(devLeadHome, 'preferences.md') : '';
-  if (prefsPath && existsSync(prefsPath)) {
-    try {
-      const text = readFileSync(prefsPath, 'utf-8');
-      AUTO_UPDATE_LINE_RE.lastIndex = 0;
-      let match;
-      while ((match = AUTO_UPDATE_LINE_RE.exec(text)) !== null) {
-        const cand = (match[1] || '').trim().toLowerCase();
-        if (VALID_MODES.has(cand)) return cand;
-      }
-    } catch {
-      // Ignore unreadable preferences.md.
-    }
+  if (devLeadHome) {
+    const localMode = readAutoUpdateModeFromFile(join(devLeadHome, 'local.md'));
+    if (localMode) return localMode;
+    const prefsMode = readAutoUpdateModeFromFile(join(devLeadHome, 'preferences.md'));
+    if (prefsMode) return prefsMode;
   }
   return 'notify';
 }

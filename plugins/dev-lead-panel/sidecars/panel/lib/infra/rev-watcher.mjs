@@ -1,8 +1,8 @@
 /**
- * Infrastructure Layer — Single-file revision watcher (`.rev` + `preferences.md`).
+ * Infrastructure Layer — Single-file revision watcher (`.rev` + `preferences.md` + `local.md`).
  *
  * Replaces the legacy 20-item recursive blacklist directory watcher. Watches ONLY
- * `<devLeadHome>` root (non-recursive) for atomic `.rev` / `preferences.md` updates
+ * `<devLeadHome>` root (non-recursive) for atomic `.rev` / `preferences.md` / `local.md` updates
  * paired with a lightweight low-frequency `unref()`d fallback poll. Any unrelated
  * file write (SQLite WAL/SHM, `.panel-url`, `.lock`, etc.) produces zero echo.
  *
@@ -40,6 +40,7 @@ export function createRevWatcher(
 ) {
   const revPath = join(devLeadHome, '.rev');
   const prefsPath = join(devLeadHome, 'preferences.md');
+  const localPath = join(devLeadHome, 'local.md');
 
   let closed = false;
   let rootWatcher = null;
@@ -49,6 +50,7 @@ export function createRevWatcher(
 
   let lastRev = readRevValue(revPath);
   let lastPrefsMtimeMs = readMtimeMs(prefsPath);
+  let lastLocalMtimeMs = readMtimeMs(localPath);
 
   function scheduleEmit(reason) {
     if (closed) return;
@@ -69,6 +71,7 @@ export function createRevWatcher(
     if (closed) return false;
     const nextRev = readRevValue(revPath);
     const nextPrefs = readMtimeMs(prefsPath);
+    const nextLocal = readMtimeMs(localPath);
 
     let changedReason = null;
     if (nextRev !== lastRev) {
@@ -78,6 +81,10 @@ export function createRevWatcher(
     if (nextPrefs !== lastPrefsMtimeMs) {
       lastPrefsMtimeMs = nextPrefs;
       if (!changedReason) changedReason = 'preferences';
+    }
+    if (nextLocal !== lastLocalMtimeMs) {
+      lastLocalMtimeMs = nextLocal;
+      if (!changedReason) changedReason = 'local';
     }
 
     if (changedReason) {
@@ -94,8 +101,8 @@ export function createRevWatcher(
       rootWatcher = watch(devLeadHome, { persistent: false }, (_eventType, filename) => {
         if (closed) return;
         const name = typeof filename === 'string' ? filename : '';
-        // Atomic os.replace() emits rename events for `.rev` / `.rev.*.tmp` / `preferences.md` (or null).
-        if (!name || name === '.rev' || name === 'preferences.md' || name.startsWith('.rev.')) {
+        // Atomic os.replace() emits rename events for `.rev` / `.rev.*.tmp` / `preferences.md` / `local.md` (or null).
+        if (!name || name === '.rev' || name === 'preferences.md' || name === 'local.md' || name.startsWith('.rev.')) {
           checkNow();
         }
       });

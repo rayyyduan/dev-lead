@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from .gate import evaluate_pre_tool_use
+from .layers import (
+    collect_rule_layers,
+    load_local_rules,
+    load_repo_rules,
+    read_bounded_text,
+    resolve_git_roots,
+)
 from .projection import is_readonly_projection_file, render_state_markdown, render_state_md
 from .router import (
     dispatch_to_lead,
@@ -84,7 +91,8 @@ __all__ = [
     "SyncEnvelopeError", "SyncIntegrityError", "SyncVersionError",
     "__version__", "append_event", "apply_remote_snapshot", "backup_db_pre_sync",
     "bind_session", "build_decisions_snapshot",
-    "build_overview_snapshot", "bump_rev", "claim_owner", "clear_pending_ack", "complete_task",
+    "build_overview_snapshot", "bump_rev", "claim_owner", "clear_pending_ack",
+    "collect_rule_layers", "complete_task",
     "create_decision", "create_task", "delete_decision", "delete_instance", "delete_task",
     "dispatch_to_lead", "drain_inbox", "enqueue_inbox",
     "evaluate_instance_health", "evaluate_pre_tool_use", "export_snapshot",
@@ -93,9 +101,11 @@ __all__ = [
     "get_meta", "get_owner", "get_session_binding", "get_task", "handoff",
     "import_snapshot_from_file", "intake",
     "is_readonly_projection_file", "list_decisions", "list_events", "list_inbox",
-    "list_instances", "list_lead_directory", "list_tasks", "mark_session_renamed",
-    "match_leads", "normalize_ext_ref", "open_db", "read_recent_summaries",
-    "render_state_markdown", "render_state_md", "resolve_decision", "set_meta",
+    "list_instances", "list_lead_directory", "list_tasks", "load_local_rules",
+    "load_repo_rules", "mark_session_renamed",
+    "match_leads", "normalize_ext_ref", "open_db", "read_bounded_text",
+    "read_recent_summaries", "render_state_markdown", "render_state_md",
+    "resolve_decision", "resolve_git_roots", "set_meta",
     "set_pending_ack", "snooze_decision", "tx", "unsnooze_decision", "update_decision",
     "update_task", "upsert_instance", "validate_envelope",
 ]

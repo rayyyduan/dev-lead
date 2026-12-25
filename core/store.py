@@ -54,6 +54,7 @@ def append_event(
 
 def _row_to_instance(row: sqlite3.Row) -> dict[str, Any]:
     updated_ms = int(row["updated_at_ms"])
+    keys = row.keys()
     return {
         "name": row["name"],
         "role": row["role"],
@@ -64,6 +65,7 @@ def _row_to_instance(row: sqlite3.Row) -> dict[str, Any]:
         "workspace": row["workspace"],
         "monitors": jloads(row["monitors_json"], []),
         "key_decisions": jloads(row["key_decisions_json"], []),
+        "rules_md": str(row["rules_md"] or "") if "rules_md" in keys else "",
         "owner_session": row["owner_session"],
         "owner_harness": row["owner_harness"],
         "owner_cwd": row["owner_cwd"],
@@ -110,6 +112,7 @@ def upsert_instance(
     workspace: str | None = None,
     monitors: list[str] | None = None,
     key_decisions: list[str] | None = None,
+    rules_md: str | None = None,
     updated_at_text: str | None = None,
     updated_at_ms: int | None = None,
     project: bool = True,
@@ -125,8 +128,8 @@ def upsert_instance(
                 """
                 INSERT INTO instances (
                     name, role, scope, repos_json, keywords_json, header, workspace,
-                    monitors_json, key_decisions_json, updated_at_text, created_at_ms, updated_at_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    monitors_json, key_decisions_json, rules_md, updated_at_text, created_at_ms, updated_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean_name,
@@ -138,17 +141,19 @@ def upsert_instance(
                     (workspace or "").strip(),
                     jdumps(monitors or []),
                     jdumps(key_decisions or []),
+                    (rules_md or "").strip(),
                     (updated_at_text or ms_to_local_minute(ts)).strip(),
                     ts,
                     ts,
                 ),
             )
         else:
+            existing_rules = str(existing["rules_md"] or "") if "rules_md" in existing.keys() else ""
             conn.execute(
                 """
                 UPDATE instances SET
                     role = ?, scope = ?, repos_json = ?, keywords_json = ?, header = ?,
-                    workspace = ?, monitors_json = ?, key_decisions_json = ?,
+                    workspace = ?, monitors_json = ?, key_decisions_json = ?, rules_md = ?,
                     updated_at_text = ?, updated_at_ms = ?
                 WHERE name = ?
                 """,
@@ -161,6 +166,7 @@ def upsert_instance(
                     workspace.strip() if workspace is not None else existing["workspace"],
                     jdumps(monitors) if monitors is not None else existing["monitors_json"],
                     jdumps(key_decisions) if key_decisions is not None else existing["key_decisions_json"],
+                    rules_md.strip() if rules_md is not None else existing_rules,
                     updated_at_text.strip() if updated_at_text is not None else ms_to_local_minute(ts),
                     ts,
                     clean_name,

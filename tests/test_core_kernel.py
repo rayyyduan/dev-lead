@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from core import (  # noqa: E402
     PROJECTION_MARKER,
+    SCHEMA_VERSION,
     append_event,
     bind_session,
     build_decisions_snapshot,
@@ -143,7 +144,7 @@ class TestSchemaAndProjection(unittest.TestCase):
             self.assertEqual(str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower(), "wal")
             self.assertEqual(int(conn.execute("PRAGMA foreign_keys").fetchone()[0]), 1)
             self.assertEqual(int(conn.execute("PRAGMA busy_timeout").fetchone()[0]), 5000)
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 2)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
 
             if os.name != "nt":
                 db_mode = stat.S_IMODE((self.home / "dev-lead.db").stat().st_mode)

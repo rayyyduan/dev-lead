@@ -307,10 +307,10 @@ class TestCloudSyncKernel(unittest.TestCase):
         self.assertFalse(bad_res.ok)
         self.assertTrue(any("syncBackends" in e for e in bad_res.errors))
 
-    def test_export_strips_local_fields_and_preserves_schema_v2(self) -> None:
+    def test_export_strips_local_fields_and_preserves_schema_version(self) -> None:
         conn = core.open_db(self.home_a)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 2)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), core.SCHEMA_VERSION)
             core.upsert_instance(
                 conn, self.home_a, "alpha", scope="核心后端", repos=["org/api"], keywords=["auth"],
                 header="🐱", workspace="/Users/alice/secret-local-work", monitors=["local-monitor-pid-99"],
@@ -339,7 +339,7 @@ class TestCloudSyncKernel(unittest.TestCase):
             raw_json = json.dumps(env, ensure_ascii=False)
             self.assertEqual(env["envelopeVersion"], ENVELOPE_VERSION)
             self.assertEqual(env["minReaderEnvelopeVersion"], 1)
-            self.assertEqual(env["schemaVersion"], 2)
+            self.assertEqual(env["schemaVersion"], core.SCHEMA_VERSION)
             self.assertEqual(env["encryption"], {"alg": "none"})
             self.assertEqual(env["contentSha256"], compute_payload_sha256(env["payload"]))
             self.assertTrue(env["sourceHostId"].startswith("host-"))

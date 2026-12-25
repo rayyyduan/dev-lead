@@ -197,7 +197,7 @@ class TestSchemaV2AndBidirectionalGuard(unittest.TestCase):
             self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             schema_meta = conn.execute("SELECT value FROM meta_kv WHERE key = 'schema_version'").fetchone()["value"]
             min_reader = conn.execute("SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'").fetchone()["value"]
-            self.assertEqual(schema_meta, "2")
+            self.assertEqual(schema_meta, str(SCHEMA_VERSION))
             self.assertEqual(min_reader, str(MIN_READER_SCHEMA_VERSION))
 
             # All 4 isolated plugin tables created
@@ -237,30 +237,32 @@ class TestSchemaV2AndBidirectionalGuard(unittest.TestCase):
         finally:
             conn_v2.close()
 
-        # Simulated older v1 kernel opening v2 DB when min_reader_schema_version == 1 -> allowed safely
+        # Simulated older v1 kernel opening current DB when min_reader_schema_version == 1 -> allowed safely
         conn_old = open_db(self.home, kernel_schema_version=1)
         try:
-            self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), 2)
+            self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             create_task(conn_old, self.home, "alpha", "Written by v1 kernel")
             self.assertEqual(len(list_tasks(conn_old, "alpha")), 1)
         finally:
             conn_old.close()
 
-        # Simulated future v3 DB raising min_reader_schema_version = 3 -> v2 kernel Fail-Closed
-        conn_v3 = open_db(self.home)
+        # Simulated future DB raising min_reader_schema_version = SCHEMA_VERSION + 1 -> current kernel Fail-Closed
+        future_ver = SCHEMA_VERSION + 1
+        conn_future = open_db(self.home)
         try:
-            conn_v3.execute("PRAGMA user_version=3")
-            conn_v3.execute(
-                "UPDATE meta_kv SET value = '3' WHERE key = 'min_reader_schema_version'"
+            conn_future.execute(f"PRAGMA user_version={future_ver}")
+            conn_future.execute(
+                "UPDATE meta_kv SET value = ? WHERE key = 'min_reader_schema_version'",
+                (str(future_ver),),
             )
         finally:
-            conn_v3.close()
+            conn_future.close()
 
         with self.assertRaises(SchemaVersionError) as ctx:
             open_db(self.home)
-        self.assertEqual(ctx.exception.db_version, 3)
-        self.assertEqual(ctx.exception.min_reader_version, 3)
-        self.assertEqual(ctx.exception.kernel_version, 2)
+        self.assertEqual(ctx.exception.db_version, future_ver)
+        self.assertEqual(ctx.exception.min_reader_version, future_ver)
+        self.assertEqual(ctx.exception.kernel_version, SCHEMA_VERSION)
         self.assertIn("回滚", str(ctx.exception))
 
 
@@ -754,7 +756,7 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
 
         doc = _cli("plugin", "doctor", "--workspace", str(ws), "--builtin-dir", str(self.builtin_dir))
         self.assertTrue(doc["healthy"])
-        self.assertEqual(doc["versions"]["schemaVersion"], 2)
+        self.assertEqual(doc["versions"]["schemaVersion"], SCHEMA_VERSION)
 
         un = _cli("plugin", "uninstall", "local.cli-demo", "--purge-data")
         self.assertTrue(un["purgedData"])

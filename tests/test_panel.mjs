@@ -162,6 +162,11 @@ describe('rev-watcher.mjs — single-file .rev + preferences.md watcher without 
       writeFileSync(join(tmp, 'preferences.md'), '- 自动更新：notify\n', 'utf-8');
       await new Promise((r) => setTimeout(r, 180));
       assert.ok(events.some((e) => e.reason === 'preferences'), `expected preferences event, got ${JSON.stringify(events)}`);
+
+      // local.md edit triggers reason='local'
+      writeFileSync(join(tmp, 'local.md'), '- 自动更新：off\n', 'utf-8');
+      await new Promise((r) => setTimeout(r, 180));
+      assert.ok(events.some((e) => e.reason === 'local'), `expected local event, got ${JSON.stringify(events)}`);
     } finally {
       watcher.close();
       rmSync(tmp, { recursive: true, force: true });

@@ -14,6 +14,7 @@ from typing import Any
 
 import core
 from core import utils as cu
+from hooks import layer_sync as hls
 from plugins.harnesses import HarnessPlugin, NormalizedEvent
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -62,24 +63,38 @@ _EMOJI_RE = re.compile(
 
 DEFAULT_PREFERENCES_TEMPLATE = (
     "# Dev Lead 全局偏好与红线\n\n"
-    "> 所有大管家实例共享；随时可直接编辑，修改后各活跃大管家下一轮自动同步。\n\n"
+    "> 跨机器、跨项目共享（支持云同步）；随时可直接编辑，修改后各活跃大管家下一轮自动同步。\n"
+    "> 分层约定：本机受保护设备 UDID / 本地路径 / 本机覆写放 `local.md`（永不云同步）；"
+    "项目规范放仓库根目录 `.dev-lead.md`（共享）与 `.dev-lead.local.md`（个人，已 gitignore）；"
+    "单管家专属角色与规则通过 `python3 core/cli.py instance upsert --name <lead> --rules ...` 管理。\n\n"
     "## 沟通与工作风格\n"
     "- 回复风格：cat-latex（可选 `cat-plain` 纯 Markdown 无 LaTeX / `minimal` 无猫语极简风）\n"
     "- 用产品和用户视角的简明人话汇报，不贴大段代码，不造黑话。\n"
     "- 常识性工程决策直接拍板，仅在产品/架构分叉处给 2–3 个选项与推荐。\n"
     "- 常规进度静默，出现异常、需要拍板或完成交付时一次性汇报。\n\n"
-    "## 受保护设备与红线\n"
-    "- 严禁未经同意触碰受保护测试机与真机。\n"
+    "## 通用红线\n"
+    "- 严禁未经同意触碰受保护测试机与真机（具体本机设备名单建议写在 `local.md`）。\n"
     "- 严禁虚报运行态验证；涉及界面/交互改动必须有真实运行证据。\n"
 )
 
 
-def resolve_reply_style(prefs_text: str = "", *, supports_katex: bool = True) -> str:
+def resolve_reply_style(
+    prefs_text: str = "",
+    *,
+    local_text: str = "",
+    supports_katex: bool = True,
+) -> str:
     env_style = os.environ.get("DEV_LEAD_STYLE", "").strip().lower()
     if env_style in VALID_STYLES:
         return env_style
-    match = _STYLE_LINE_RE.search(prefs_text or "")
-    cand = match.group(1).strip().lower() if match else ""
+    cand = ""
+    for text in (local_text or "", prefs_text or ""):
+        match = _STYLE_LINE_RE.search(text)
+        if match:
+            token = match.group(1).strip().lower()
+            if token in VALID_STYLES:
+                cand = token
+                break
     style = cand if cand in VALID_STYLES else STYLE_CAT_LATEX
     if not supports_katex and style == STYLE_CAT_LATEX:
         return STYLE_CAT_PLAIN
@@ -278,13 +293,18 @@ def build_recovery_message(
     conn: sqlite3.Connection, home: Path, plugin: HarnessPlugin, ev: NormalizedEvent, lead: str, *,
     reason: str, created: bool, health: dict[str, Any], needs_rename: bool,
     prefs_path: Path, prefs_text: str, recovery_rules: list[str],
+    layers: dict[str, Any] | None = None,
 ) -> str:
     inst = core.get_instance(conn, lead) or {"name": lead, "role": cu.ROLE_LEAD, "header": ""}
     state_path = home / lead / "state.md"
     if not state_path.is_file() and core.get_instance(conn, lead) is not None:
         core.render_state_md(conn, home, lead)
     state_text = state_path.read_text(encoding="utf-8", errors="ignore").strip() if state_path.is_file() else ""
-    style = resolve_reply_style(prefs_text, supports_katex=ev.supports_katex)
+    eff_layers = layers if layers is not None else core.collect_rule_layers(
+        home, cwd=ev.cwd, instance=inst, prefs_path=prefs_path, prefs_text=prefs_text,
+    )
+    local_text = str((eff_layers.get("local") or {}).get("text") or "")
+    style = resolve_reply_style(prefs_text, local_text=local_text, supports_katex=ev.supports_katex)
     header = read_instance_header(inst.get("header", ""), style=style)
     role = str(inst.get("role") or cu.ROLE_LEAD).lower()
     leads_dir = core.list_lead_directory(conn, home)
@@ -323,6 +343,8 @@ def build_recovery_message(
             )
     if prefs_text:
         lines.append("\n--- 全局偏好与红线 (preferences.md) ---\n" + prefs_text)
+    include_inst_fallback = bool((eff_layers.get("instance") or {}).get("text")) and ("## 专属角色与规则" not in state_text)
+    lines.extend(hls.format_recovery_layers(eff_layers, include_instance_rules=include_inst_fallback))
     if state_text:
         cleaned_state = _strip_footnotesize(state_text)
         injected = _KATEX_COLOR_RE.sub(r"\1", cleaned_state) if style != STYLE_CAT_LATEX and r"\color{" in cleaned_state else cleaned_state

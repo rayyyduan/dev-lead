@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core import utils as cu  # noqa: E402
+from hooks import layer_sync as hls  # noqa: E402
 from hooks import messages as hm  # noqa: E402
 from plugins.harnesses import HarnessPlugin, NormalizedEvent, detect_plugin  # noqa: E402
 
@@ -122,12 +123,17 @@ def _run_compact(
 ) -> str:
     health, inst = core.evaluate_instance_health(conn, home, lead), (core.get_instance(conn, lead) or {})
     prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
-    title = format_session_title(lead, inst.get("header", ""), style=resolve_reply_style(prefs_text, supports_katex=ev.supports_katex))
+    layers = core.collect_rule_layers(
+        home, cwd=ev.cwd, instance=inst, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
+    )
+    style = resolve_reply_style(prefs_text, local_text=layers["local"]["text"], supports_katex=ev.supports_katex)
+    title = format_session_title(lead, inst.get("header", ""), style=style)
     confirmed = _is_rename_confirmed(conn, home, ev, lead, title, binding)
     needs_rename = manual_bind and (not confirmed) and (hs.get("rename_prompted_for") != lead)
     hs.update({
         "initialized_lead": lead, "handed_off_notified": False,
-        "last_checkpoint_step": scan["max_checkpoint_step"], "last_prefs_hash": prefs_hash,
+        "last_checkpoint_step": scan["max_checkpoint_step"],
+        **hls.snapshot_layer_hashes(layers),
         "notified_ready_summaries": _ready_sigs(health),
         "pending_compact_boundary_consume": bool(pending_boundary_consume),
     })
@@ -137,7 +143,8 @@ def _run_compact(
     core.append_event(conn, home, lead, "compact_recovered", {"sessionId": ev.session_id, "harness": ev.harness}, bump=False)
     return hm.build_recovery_message(
         conn, home, plugin, ev, lead, reason="compact", created=False, health=health,
-        needs_rename=needs_rename, prefs_path=prefs_path, prefs_text=prefs_text, recovery_rules=load_recovery_rules(),
+        needs_rename=needs_rename, prefs_path=prefs_path, prefs_text=prefs_text,
+        recovery_rules=load_recovery_rules(), layers=layers,
     )
 
 
@@ -216,7 +223,8 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             if not target:
                 return plugin.format_pre_invocation_output([hm.build_picker_message(conn, home, ev)], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
             prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
-            style = resolve_reply_style(prefs_text, supports_katex=ev.supports_katex)
+            local_doc = core.load_local_rules(home)
+            style = resolve_reply_style(prefs_text, local_text=local_doc["text"], supports_katex=ev.supports_katex)
             existing = core.get_instance(conn, target)
             created = existing is None
             if created:
@@ -233,14 +241,25 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             title_synced = (not already_confirmed) and bool(ev.session_title and ev.session_title == title)
             needs_rename = not (already_confirmed or title_synced)
             health = core.evaluate_instance_health(conn, home, target)
-            hs.update({"initialized_lead": target, "last_checkpoint_step": scan["max_checkpoint_step"], "last_prefs_hash": prefs_hash, "handed_off_notified": False, "notified_ready_summaries": _ready_sigs(health), "pending_compact_boundary_consume": False})
+            layers = core.collect_rule_layers(
+                home, cwd=ev.cwd, instance=existing, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
+            )
+            hs.update({
+                "initialized_lead": target, "last_checkpoint_step": scan["max_checkpoint_step"],
+                **hls.snapshot_layer_hashes(layers), "handed_off_notified": False,
+                "notified_ready_summaries": _ready_sigs(health), "pending_compact_boundary_consume": False,
+            })
             if needs_rename:
                 hs["rename_prompted_for"] = target
             core.bind_session(conn, home, ev.session_id, target, harness=ev.harness, hook_state=hs)
             if title_synced:
                 core.mark_session_renamed(conn, home, ev.session_id, target, harness=ev.harness)
             core.append_event(conn, home, target, f"instance_{reason}", {"sessionId": ev.session_id, "harness": ev.harness, "cwd": ev.cwd}, bump=False)
-            msgs.append(hm.build_recovery_message(conn, home, plugin, ev, target, reason=reason, created=created, health=health, needs_rename=needs_rename, prefs_path=prefs_path, prefs_text=prefs_text, recovery_rules=load_recovery_rules()))
+            msgs.append(hm.build_recovery_message(
+                conn, home, plugin, ev, target, reason=reason, created=created, health=health,
+                needs_rename=needs_rename, prefs_path=prefs_path, prefs_text=prefs_text,
+                recovery_rules=load_recovery_rules(), layers=layers,
+            ))
             if inb := _drain_inbox_msg(conn, home, target):
                 msgs.append(inb)
             return plugin.format_pre_invocation_output(msgs, raw_event_name=ev.raw_event_name, event_kind=ev.kind)
@@ -249,8 +268,12 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             return empty_out
         if (handoff_out := _check_handoff(conn, home, plugin, ev, bound, hs)) is not None:
             return handoff_out
-        _, prefs_text, prefs_hash = hm.ensure_prefs(home)
-        inst, style = (core.get_instance(conn, bound) or {}), resolve_reply_style(prefs_text, supports_katex=ev.supports_katex)
+        prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
+        inst = core.get_instance(conn, bound) or {}
+        layers = core.collect_rule_layers(
+            home, cwd=ev.cwd, instance=inst, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
+        )
+        style = resolve_reply_style(prefs_text, local_text=layers["local"]["text"], supports_katex=ev.supports_katex)
         title = format_session_title(bound, inst.get("header", ""), style=style)
         confirmed = _is_rename_confirmed(conn, home, ev, bound, title, binding)
         manual_bind, compacted = hs.get("initialized_lead") != bound, scan["max_checkpoint_step"] > int(hs.get("last_checkpoint_step", -1))
@@ -262,7 +285,11 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         health = core.evaluate_instance_health(conn, home, bound)
 
         if manual_bind and not compacted:
-            hs.update({"initialized_lead": bound, "handed_off_notified": False, "last_checkpoint_step": scan["max_checkpoint_step"], "last_prefs_hash": prefs_hash, "notified_ready_summaries": _ready_sigs(health)})
+            hs.update({
+                "initialized_lead": bound, "handed_off_notified": False,
+                "last_checkpoint_step": scan["max_checkpoint_step"],
+                **hls.snapshot_layer_hashes(layers), "notified_ready_summaries": _ready_sigs(health),
+            })
             if not confirmed and hs.get("rename_prompted_for") != bound:
                 hs["rename_prompted_for"] = bound
                 msgs.append(f"[dev-lead 会话名牌 | 实例={bound} | 会话={ev.session_id[:8]}]\n" + plugin.format_rename_hint(title, session_id=ev.session_id, confirm_cmd=hm.build_rename_confirm_cmd(home, bound, ev)))
@@ -274,9 +301,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         if compacted:
             msgs.append(_run_compact(conn, home, plugin, ev, bound, binding, hs, scan, manual_bind=manual_bind))
         else:
-            if prefs_hash and prefs_hash != str(hs.get("last_prefs_hash", "")):
-                hs["last_prefs_hash"] = prefs_hash
-                msgs.append(f"[dev-lead 全局偏好同步] `preferences.md` 已更新，请立即遵循以下最新全局规则：\n\n{prefs_text}")
+            msgs.extend(hls.diff_layer_updates(layers, hs))
             prev, cur_sigs = set(hs.get("notified_ready_summaries") or []), _ready_sigs(health)
             newly = [t for t in health["tasks"] if t["healthStatus"] == "ready_to_collect" and f"{t['readySummaryFile']}@{t.get('readySummaryMtimeMs') or 0}" not in prev]
             hs["notified_ready_summaries"] = cur_sigs

@@ -40,10 +40,12 @@ def _merge_instances(
 ) -> tuple[dict[str, dict[str, Any]], list[str], dict[str, int], set[str]]:
     local_full = {str(r["name"]): r for r in local_rows if is_valid_instance_name(str(r.get("name") or ""))}
     local_port = {k: portable_instance_view(v) for k, v in local_full.items()}
-    remote_port = {
-        v["name"]: v for item in remote_rows
-        if isinstance(item, dict) and (v := portable_instance_view(item)) is not None
-    }
+    remote_port: dict[str, dict[str, Any]] = {}
+    remote_has_rules: dict[str, bool] = {}
+    for item in remote_rows:
+        if isinstance(item, dict) and (v := portable_instance_view(item)) is not None:
+            remote_port[v["name"]] = v
+            remote_has_rules[v["name"]] = "rules_md" in item
 
     merged: dict[str, dict[str, Any]] = {}
     deleted: list[str] = []
@@ -83,8 +85,11 @@ def _merge_instances(
             winner = rem if canonical_json_bytes(rem) > canonical_json_bytes(loc) else loc
 
         created_ms = _min_pos(loc["created_at_ms"], rem["created_at_ms"], winner["created_at_ms"])
+        effective_winner = dict(winner)
+        if winner is rem and not remote_has_rules.get(name, False) and loc.get("rules_md"):
+            effective_winner["rules_md"] = loc["rules_md"]
         merged[name] = {
-            **winner, "created_at_ms": created_ms,
+            **effective_winner, "created_at_ms": created_ms,
             "workspace": str(loc_raw.get("workspace") or ""),
             "monitors": list(loc_raw.get("monitors") or []),
             "owner_session": str(loc_raw.get("owner_session") or ""),
@@ -92,7 +97,7 @@ def _merge_instances(
             "owner_cwd": str(loc_raw.get("owner_cwd") or ""),
             "owner_updated_at_ms": int(loc_raw.get("owner_updated_at_ms") or 0),
         }
-        if not _portable_equal(loc, winner) or created_ms != loc["created_at_ms"]:
+        if not _portable_equal(loc, effective_winner) or created_ms != loc["created_at_ms"]:
             affected.add(name)
             stats["updated"] += 1
         else:

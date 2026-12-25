@@ -178,13 +178,14 @@ def _apply_plan_in_tx(
             """
             INSERT INTO instances (
                 name, role, scope, repos_json, keywords_json, header, workspace,
-                monitors_json, key_decisions_json, owner_session, owner_harness,
+                monitors_json, key_decisions_json, rules_md, owner_session, owner_harness,
                 owner_cwd, owner_updated_at_ms, updated_at_text, created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(name) DO UPDATE SET
                 role=excluded.role, scope=excluded.scope, repos_json=excluded.repos_json,
                 keywords_json=excluded.keywords_json, header=excluded.header,
                 key_decisions_json=excluded.key_decisions_json,
+                rules_md=excluded.rules_md,
                 updated_at_text=excluded.updated_at_text,
                 created_at_ms=excluded.created_at_ms, updated_at_ms=excluded.updated_at_ms
             """,
@@ -192,6 +193,7 @@ def _apply_plan_in_tx(
                 inst["name"], inst["role"], inst["scope"], jdumps(inst.get("repos") or []),
                 jdumps(inst.get("keywords") or []), inst["header"], str(inst.get("workspace") or ""),
                 jdumps(inst.get("monitors") or []), jdumps(inst.get("key_decisions") or []),
+                str(inst.get("rules_md") or "").strip(),
                 str(inst.get("owner_session") or ""), str(inst.get("owner_harness") or DEFAULT_HARNESS),
                 str(inst.get("owner_cwd") or ""), int(inst.get("owner_updated_at_ms") or 0),
                 updated_text, int(inst["created_at_ms"]), int(inst["updated_at_ms"]),

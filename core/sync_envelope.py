@@ -204,6 +204,7 @@ def portable_instance_view(raw: dict[str, Any]) -> dict[str, Any] | None:
         "keywords": [str(x).strip() for x in as_list(raw.get("keywords"), raw.get("keywords_json")) if str(x).strip()],
         "header": str(raw.get("header") or "").strip(),
         "key_decisions": [str(x).strip() for x in as_list(raw.get("key_decisions"), raw.get("key_decisions_json")) if str(x).strip()],
+        "rules_md": str(raw.get("rules_md") or "").strip(),
         "updated_at_text": str(raw.get("updated_at_text") or "").strip() or (ms_to_local_minute(updated_ms) if updated_ms else ""),
         "created_at_ms": created_ms,
         "updated_at_ms": updated_ms,

@@ -113,6 +113,15 @@ class PluginReadView:
         except OSError:
             return ""
 
+    def read_local(self) -> str:
+        local_path = self.home / "local.md"
+        if not local_path.is_file():
+            return ""
+        try:
+            return local_path.read_text(encoding="utf-8", errors="ignore")[:65536]
+        except OSError:
+            return ""
+
     def get_kv(self, key: str, *, scope: str = "_global") -> Any:
         entry = self._get_kv(key, scope)
         return entry["value"] if entry else None
