@@ -24,13 +24,13 @@
 - **查状态可以直接看**：例如当前分支、`HEAD`、工作区是否干净、子代理是否在线，或回答已有明确结论的问题。
 - **查证据与工程操作一律外包**：翻源码、看 diff、查 commit、搜日志、看录屏、分析影响范围、写代码、跑构建和发 PR，无论命令多短，全部交给独立子代理隔离执行，绝不污染主对话上下文。
 
-### 2. SQLite WAL 微内核（Schema v2）+ 只读 `state.md` 投影抗压缩、抗换窗
+### 2. SQLite WAL 微内核（Schema v3）+ 四维规则分层 + 只读 `state.md` 投影抗压缩、抗换窗
 
 所有结构化任务现场都会在事件发生时通过事务落盘到 `~/.local/share/dev-lead/dev-lead.db`（Python 标准库 `sqlite3` WAL 模式，`0600` 权限），不靠模型记忆硬撑：
 
-- **核心 7 表 + 4 张隔离插件表**：7 张核心表集中管理实例、归属锁、任务与依赖、活跃单号防撞单、待拍板、收件箱、会话绑定与毫秒级审计事件；4 张隔离插件表（`plugins`、`plugin_kv`、`plugin_ui_state`、`plugin_cursors`）承载插件状态。云端状态同步沿用 Schema v2 零 DDL 变动，同步元数据与 90 天删除墓碑存入既有 `meta_kv`。
-- **单向只读投影 `<name>/state.md`**：每次内核提交事务后自动刷新可读的 `<name>/state.md`（附带 `<!-- dev-lead:projection:readonly -->` 标记）并推进单文件变更信号 `.rev`，方便人眼速览和低 Token 恢复。
-- **人类纯 Markdown 资产**：全局长期偏好 `preferences.md` 与子代理长报告 `reports/*.md` 继续保留为纯 Markdown 文件，你可以随时手改 `preferences.md` 或直接打开详报查阅。
+- **核心 7 表 + 4 张隔离插件表**：7 张核心表集中管理实例（Schema v3 含 `rules_md` 专属角色规则列）、归属锁、任务与依赖、活跃单号防撞单、待拍板、收件箱、会话绑定与毫秒级审计事件；4 张隔离插件表（`plugins`、`plugin_kv`、`plugin_ui_state`、`plugin_cursors`）承载插件状态，云同步元数据与 90 天删除墓碑存入既有 `meta_kv`。
+- **单向只读投影 `<name>/state.md`**：每次内核提交事务后自动刷新可读的 `<name>/state.md`（附带 `<!-- dev-lead:projection:readonly -->` 标记，包含 `## 专属角色与规则`）并推进单文件变更信号 `.rev`，方便人眼速览和低 Token 恢复。
+- **四维正交规则分层**：把全局长期偏好（`preferences.md`，可云同步）、本机私有规则与受保护设备（`local.md`，永不同步）、项目仓库规范（`.dev-lead.md` 共享 + `.dev-lead.local.md` 个人，git worktree 自动继承主仓）以及单大管家专属角色规则（`instances.rules_md`）彻底解耦，普通轮次按层增量同步，无变更零注入。
 
 无论触发 `/compact`、自动上下文压缩、重开新窗口，还是从 Antigravity 切到 Claude Code / Codex / Cursor，生命周期 Hook 都会第一时间从内核接回完整现场，并用 `PreToolUse` 硬闸门阻止旧窗口越权写入、跨管家撞单或危险命令误操作。
 

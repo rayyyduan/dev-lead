@@ -58,16 +58,17 @@
 
 ## 本地活状态结构（`~/.local/share/dev-lead/`）
 
-所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态与插件隔离表集中在单一 SQLite WAL Schema v2 数据库中，敏感文件默认 `0600` 权限：
+所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态与插件隔离表集中在单一 SQLite WAL Schema v3 数据库中，敏感文件默认 `0600` 权限：
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL Schema v2（7 张核心表 + 4 张隔离插件表，0600）
-├── dev-lead.db.bak-v1          # 从 Schema v1 升级时自动通过 conn.backup() 生成的热备（0600）
+├── dev-lead.db                 # SQLite WAL Schema v3（7 张核心表含 instances.rules_md + 4 张隔离插件表，0600）
+├── dev-lead.db.bak-v2          # 从 Schema v2 升级时自动通过 conn.backup() 生成的热备（0600）
 ├── dev-lead.db.bak-pre-sync    # 每次云同步拉取/离线导入落盘前自动生成的滚动热备（0600）
 ├── .rev                        # 单文件变更信号（内核事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
 ├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
-├── preferences.md              # 全局长期偏好、回复风格、自动更新策略与受保护设备红线（纯 Markdown，可手改）
+├── preferences.md              # L1 全局长期偏好、回复风格与自动更新策略（纯 Markdown，可手改、可云同步）
+├── local.md                    # L2 本机私有规则、受保护设备与本机覆写（纯 Markdown，可手改、永不云同步）
 ├── preferences.conflict-*.md   # 多机同步双端修改 preferences.md 时的自动冲突全文备份（0600，按需生成）
 ├── .install-meta.json          # 安装来源仓库、Harness 与安装选项（0600）
 ├── .update-check.json          # 更新检查节流缓存（默认 12 小时节流，0600）
@@ -106,7 +107,7 @@
 | `builtin.sync-s3` | 云同步 | `subprocess_stdio` / `fail_open` | 纯标准库 AWS SigV4，兼容 AWS S3 / R2 / MinIO / 阿里云 OSS / 腾讯云 COS / B2，`If-Match`/`If-None-Match` 条件写；后端 ID `s3`，面板按钮 `sync_now` |
 | `builtin.sync-webdav` | 云同步 | `subprocess_stdio` / `fail_open` | 兼容坚果云 / Nextcloud / 群晖等标准 WebDAV，Bearer / Basic 鉴权、逐级 `MKCOL` 建目录与 ETag 冲突检测；后端 ID `webdav`，面板按钮 `sync_now` |
 | `builtin.git-safety-gate` | 安全闸门 | `declarative` / `fail_open` | < 2ms 零代码拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`（放行 `.env.example/.sample/.template`） |
-| `builtin.protected-device-guard` | 安全闸门 | `inproc_python` / `fail_closed` | 读取 `preferences.md` 受保护设备与插件配置，硬拦截未经同意的 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 操作（放行只读列举） |
+| `builtin.protected-device-guard` | 安全闸门 | `inproc_python` / `fail_closed` | 优先读取 `local.md` 并叠加 `preferences.md` 与插件配置中的受保护设备，硬拦截未经同意的 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 操作（放行只读列举） |
 | `builtin.github-intake` | 工单 + 巡检 | `subprocess_stdio` / `fail_open` | 调本机 `gh` 拉取指派 Issue 经 `effects.intake` 防撞单入库、巡检滞留 PR 写总览卡；命令 `core/cli.py x github-sync`，面板按钮 `refresh_now` |
 | `builtin.webhook-notifier` | 异步通知 | `subprocess_stdio` / `fail_open` | 经游标异步事件泵订阅 `decision_created`/`decision_sent`/`task_stalled`/`patrol_alert`，纯 `urllib.request` 推飞书/Slack/通用 Webhook；面板按钮 `test_ping` |
 | `builtin.repo-health-patrol` | 仓库巡检 | `subprocess_stdio` / `fail_open` | 巡检 > 450 行源码预警、文档 AI 套话回潮、已合入孤儿分支与多余 worktree 并写总览卡；命令 `core/cli.py x health-patrol`，面板按钮 `run_now` |

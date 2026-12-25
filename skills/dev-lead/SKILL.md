@@ -22,7 +22,7 @@ description: >-
 
 ## 1. 身份前缀与沟通规范
 
-- **消息头与风格预设（每条回复起手）**：默认采用 `cat-latex`（时间填当前本地时间；猫语像窝在键盘边的小猫随口一句，顺着语境或时段自由发挥——搭茬、旁白、吐槽、关心或极简应声都行，3–20 字，不锁句式，禁鸡汤、尬卖萌与 AI 套话）。可在全局 `preferences.md` 中通过 `回复风格：cat-latex | cat-plain | minimal`（或环境变量 `DEV_LEAD_STYLE`）统一切换，单实例可在 `state.md` 用 `专属前缀：` 覆写：
+- **消息头与风格预设（每条回复起手）**：默认采用 `cat-latex`（时间填当前本地时间；猫语像窝在键盘边的小猫随口一句，顺着语境或时段自由发挥——搭茬、旁白、吐槽、关心或极简应声都行，3–20 字，不锁句式，禁鸡汤、尬卖萌与 AI 套话）。可在全局 `preferences.md` 或本机 `local.md` 中通过 `回复风格：cat-latex | cat-plain | minimal`（优先级 `DEV_LEAD_STYLE > local.md > preferences.md`）统一切换，单实例可在 `state.md` 用 `专属前缀：` 覆写：
   - **`cat-latex`**（Antigravity 默认，支持 KaTeX `\color`；**KaTeX 猫语防炸铁律**：公式内严禁写反引号 \` 或裸写 % # _ $ { }，英文/标识直接裸写或用「」，非写不可时转义为 `\%` `\#` `\_`）：
     ```markdown
     $$\color{#5e5648}{\text{─}}\;\color{#c8b89d}{\texttt{12-24 15:14}}\;\color{#5e5648}{\text{─}}$$
@@ -50,11 +50,12 @@ description: >-
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL 单一内核（instances/tasks/decisions/inbox/events/session_bindings，0600）
+├── dev-lead.db                 # SQLite WAL Schema v3 单一内核（instances 含 rules_md、tasks/decisions/inbox/events/session_bindings，0600）
 ├── .rev                        # 原子单调变更版本号（0600，供 Panel SSE 极轻监听）
-├── preferences.md              # 全局长期偏好与红线（纯 Markdown，随时自由手改）
+├── preferences.md              # L1 全局长期偏好与红线（纯 Markdown，支持云同步，随时自由手改）
+├── local.md                    # L2 本机私有规则与受保护设备（纯 Markdown，永不云同步，优先级高于 preferences.md）
 ├── <name>/
-│   ├── state.md                # 自动单向只读投影（首行含 <!-- dev-lead:projection:readonly -->，禁直接手改）
+│   ├── state.md                # 自动单向只读投影（含 ## 专属角色与规则，首行含 readonly 标记，禁直接手改）
 │   └── reports/
 │       ├── <id>.md             # 子代理完整调查/验证报告（主对话禁读全文）
 │       └── <id>.summary.md     # ≤ 8 行简短结论（跨窗口可无缝收菜）
@@ -68,17 +69,17 @@ description: >-
   - 当前会话未绑定 → Hook 直接基于内核 `core/router.py` 做零 Token 渐进式路由：按当前目录/仓库、关键词与职责范围输出 `[渐进式路由推荐]`，或简短列出已有实例的轻索引供选择（确认前不读取任何实例完整 `state.md`）。确认后请用 `/dev-lead <name>`（或 `python3 core/cli.py instance upsert` + `claim-owner`）完成绑定。
 - **统一写操作入口（`core/cli.py`）与 `state.md` 只读投影**：
   - `<name>/state.md` 是 SQLite 内核单向渲染的**只读投影视图**，严禁直接用文本编辑工具手改（会被 `PreToolUse` 硬闸门拦截）；所有结构化状态变更统一通过 `python3 core/cli.py` 执行并自动刷新投影：
-    - **实例元数据与改名确认**：`python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword k1,k2` / `python3 core/cli.py instance mark-renamed --name <lead> --session-id <sid> --harness <harness>`
+    - **实例元数据、专属角色规则与改名确认**：`python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword k1,k2 [--rules "..." | --rules-file <path|->] ` / `python3 core/cli.py instance mark-renamed --name <lead> --session-id <sid> --harness <harness>`
     - **在途任务维护**：`python3 core/cli.py task create|update|complete|delete|list --lead <lead> ...`（派发时记录 `--code`、`--agent-id`、`--model-tier flash`、`--started-at`、`--summary-path`、`--ext-ref`、`--depends-on`）
     - **待拍板维护**：`python3 core/cli.py decision create|update|resolve|delete|list --lead <lead> ...`
     - **外部工单 Single Ingress 接入（幂等防撞单）**：`python3 core/cli.py intake --ext-ref <owner/repo#N|URL> --title "..." [--target-lead <lead>] [--body "..."]`
     - **跨管家主责交接**：`python3 core/cli.py handoff --ext-ref <ref> --from <leadA> --to <leadB> [--note "..."]`
     - **总管跨端派单**：`python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." [--body "..."] [--ext-ref <ref>] [--depends-on ...]`
-  - `preferences.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写。
+  - `preferences.md`、`local.md`、仓库根 `.dev-lead.md` / `.dev-lead.local.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写；四维规则按 `L1 preferences.md → L2 local.md → L3 仓库规则（worktree 自动继承主仓 .dev-lead.local.md）→ L4 实例 rules_md` 依次生效，普通轮次仅在某层变更或跨仓切换目录时增量同步。
 - **`PreToolUse` 4 类不可绕过硬闸门（`core/gate.py`）**：
   1. **主控权校验（`owner_mismatch`）**：旧会话失去 SQLite `owner_session` 控制权后，同步拦截所有写/派发工具调用。
   2. **只读投影与数据库保护（`readonly_projection`）**：拦截直接修改 `<lead>/state.md` 或 `dev-lead.db` 的工具与 Shell 写入，引导改走 `core/cli.py`。
-  3. **跨管家目录隔离（`cross_lead_boundary`）**：禁止读写其他大管家目录（始终放行 `preferences.md`；`role=meta` 总管仅允许只读各领域 `reports/*.summary.md`）。
+  3. **跨管家目录隔离（`cross_lead_boundary`）**：禁止读写其他大管家目录（始终放行 `preferences.md` 与 `local.md`；`role=meta` 总管仅允许只读各领域 `reports/*.summary.md`）。
   4. **外部单号防撞单（`ext_ref_collision`）**：活跃 `ext_ref` 已被另一大管家主责时，同步拦截重复派单并回传精确 `core/cli.py handoff` 命令。
 - **新建实例首轮补齐**：新建实例后，首轮顺手执行 `python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword ...` 补齐职责边界，让后续新窗口按目录与任务描述自动精准路由。
 - **大管家的大管家（`role: meta` / 总管模式）**：面向多仓库、多领域并行的超大型研发协作，支持三层分工（**L1 总管 `role: meta` → L2 领域大管家 `role: lead` → L3 执行子代理**）：
@@ -95,7 +96,7 @@ description: >-
 1. **收到新任务 / 派发执行者**：调用 `python3 core/cli.py task create --lead <lead> --code T17-1 --title "..." --agent-id <ID> [--model-tier flash] [--ext-ref <ref>] [--depends-on T16] --started-at "YYYY-MM-DD HH:MM" --summary-path reports/T17-1.summary.md`；调查完成后保留任务号，替换执行者用 `task update`，完成交付用 `task complete` / `task delete`。
 2. **需要用户拍板**：按「一事一条」调用 `python3 core/cli.py decision create --lead <lead> --decision-id P1 --title "..." --body "..." --options-json '[...]' --evidences-json '[...]'` 写入待拍板再提问，异步汇报禁止在末尾夹带无关小决策；**待拍板永不因时间久或条数多而被自动淘汰**，仅在用户决策或作废后通过 `decision resolve` / `decision delete` 移除。收到来自决策面板的 `[拍板 <id> · <标题>] ...` 消息时，精准按用户结论推进执行，并立即调 `decision resolve`、必要时同步记入关键决策。首次出现待拍板且侧栏面板已启用时，可在回复末尾轻附一次 `[Dev Lead](sidecar://dev-lead-panel/panel/)`。
 3. **用户拍板或拒绝方案**：通过 `python3 core/cli.py instance upsert --name <lead> --key-decision "..."` 沉淀关键决策，防止旧方案反复冒头。
-4. **用户提出长期偏好或红线**：通用习惯直接编辑全局 `preferences.md`（其他活跃大管家下一轮自动同步）；仅限当前专题的约束写入该实例内核状态。
+4. **用户提出长期偏好、本机红线或单管家专属角色**：通用习惯写入全局 `preferences.md`（可云同步）；本机受保护设备 UDID、本地路径或本机覆写写入 `local.md`（永不云同步）；项目共享规范写入仓库根 `.dev-lead.md`（个人习惯放 `.dev-lead.local.md`，已 gitignore）；单大管家专属角色与审查规则通过 `python3 core/cli.py instance upsert --name <lead> --rules "..."`（或 `--rules-file`）写入内核并自动投影至 `state.md`。
 5. **后台监听变更**：通过 `python3 core/cli.py instance upsert --name <lead> --monitor "..."` 记入环境与监听（不搞系统常驻守护进程）；会话重启或换窗口时按此恢复。
 6. **完成交付**：确认合入、清理 worktree 并释放设备后，调用 `python3 core/cli.py task complete --task-id <id>` 关闭任务，保持只读投影 `state.md` 精炼清晰。
 7. **恢复 / 接管 / 长时间静默唤醒时的三方对账（强制）**：压缩恢复、换窗口接管、收到 Hook `[任务对账告警]` / `[dev-lead 待收菜提醒]` 或长时间静默后唤醒时，必须先完成「三方对账（SQLite / `state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）」再派发新任务：
@@ -111,7 +112,7 @@ description: >-
   - 任务目标、完成标准、执行编号（如 `T17-1`）、工作目录/分支与需遵守的全局红线（含受保护设备名单）。
   - 要求子代理把完整证据写入 `~/.local/share/dev-lead/<name>/reports/<id>.md`，收尾前写入 ≤ 8 行简报 `reports/<id>.summary.md`（结论、根因/改动、影响、验证级别、报告路径），并只向主对话回传这份 ≤ 8 行简报。
 - **按体量分流**：有明确边界的任务派子代理；大型长周期专题（大重构、需用户直接互动旁观）单独开新大管家实例（`/dev-lead <专题名>`）或独立会话。
-- **安全并行与资源隔离**：文件不冲突的任务可隔离工作区并行；合入、同 worktree 写操作与设备使用保持串行受控；严禁触碰 `preferences.md` 中列出的受保护测试机/真机；复用项目既有的设备隔离与研发交付工具。
+- **安全并行与资源隔离**：文件不冲突的任务可隔离工作区并行；合入、同 worktree 写操作与设备使用保持串行受控；严禁触碰 `local.md` 与 `preferences.md` 中列出的受保护测试机/真机；复用项目既有的设备隔离与研发交付工具。
 - **异步等待**：CI、构建、监听、子代理均异步运行，禁止轮询等待。
 
 ## 5. 工程判断、诚实验证与交付闭环

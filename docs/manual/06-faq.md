@@ -140,15 +140,15 @@ python3 core/cli.py sync probe
 4. **（可选）启用 Claude / Codex 非阻塞 CLI 唤醒**：启动面板前设置 `DEV_LEAD_CLAUDE_CLI_DISPATCH=1` 或 `DEV_LEAD_CODEX_CLI_DISPATCH=1`，面板写入 SQLite `inbox` 后会以 `detached + unref()` 非阻塞方式唤醒目标会话，绝不卡死面板接口，也绝不丢单。
 5. **某条拍板长时间卡在「等待大管家消化」**：点面板顶栏右上角脉冲徽章 → 点击对应条目的「**放回队列**」，即可立即释放并记入 SQLite 审计日志。
 
-## 6. 可以直接手动修改 `preferences.md` 或 `state.md` 吗？
+## 6. 可以直接手动修改 `preferences.md`、`local.md` 或 `state.md` 吗？
 
-**两者定位不同，记住一句话即可：`preferences.md` 随时可以手改，`state.md` 仅供只读速览、改状态请走对话、面板或 `core/cli.py`。**
+**记住分工即可：`preferences.md`、`local.md` 和仓库里的 `.dev-lead*.md` 随时可以手改，`state.md` 仅供只读速览、改状态和实例专属规则请走对话、面板或 `core/cli.py`。**
 
-- **`preferences.md`（纯 Markdown，可自由手改）**：打开 `~/.local/share/dev-lead/preferences.md` 修改沟通口径、回复风格、自动更新策略或受保护设备红线并保存，活跃大管家下一轮 Hook 会通过 SHA-256 哈希自动同步，面板也会立即感知。
-- **`<实例名>/state.md`（单向只读投影，禁止手改）**：文件首行带有 `<!-- dev-lead:projection:readonly -->` 标记，由 `~/.local/share/dev-lead/dev-lead.db` 每次事务提交后自动生成。手改会被 `PreToolUse` 拦截，且会被下次内核写入覆盖。如需在命令行直接修改实例、任务或待拍板，请使用统一写入口：
+- **`preferences.md` 与 `local.md`（纯 Markdown，可自由手改）**：通用习惯改 `~/.local/share/dev-lead/preferences.md`（可云同步），本机受保护设备与本地覆写改 `~/.local/share/dev-lead/local.md`（永不云同步，Gate 3 显式放行）。保存后活跃大管家下一轮 Hook 会按层自动增量同步，面板也会立即感知。
+- **`<实例名>/state.md`（单向只读投影，禁止手改）**：文件首行带有 `<!-- dev-lead:projection:readonly -->` 标记，由 `~/.local/share/dev-lead/dev-lead.db` 每次事务提交后自动生成。手改会被 `PreToolUse` 拦截，且会被下次内核写入覆盖。如需在命令行直接修改实例、专属角色规则、任务或待拍板，请使用统一写入口：
   ```bash
-  # 更新实例职责与关键词
-  python3 core/cli.py instance upsert --name frontend --scope "负责前端决策工作台" --keyword "ui,css,panel"
+  # 更新实例职责、关键词或专属角色规则（支持 --rules-file <path|->）
+  python3 core/cli.py instance upsert --name frontend --scope "负责前端决策工作台" --keyword "ui,css,panel" --rules "专注交互一致性与无障碍审查"
 
   # 新增或结单一条进行中任务
   python3 core/cli.py task create --lead frontend --code T19 --title "排查移动端滚动" --ext-ref "#2088"
@@ -188,7 +188,7 @@ python3 core/cli.py sync probe
 | `skipped_diverged` | 本地分支与远程分叉，无法 `merge --ff-only` | 手动运行 `git fetch origin`，按需 `git rebase` 或解决冲突后再同步 |
 | `offline` | 无法访问 Git 远程仓库 | 检查网络或远程权限；离线时仍可用 `./update.sh --force-sync` 同步本地插件副本 |
 
-## 9. 如何无损升级（含 Schema v2 回滚保障）或安全卸载 `dev-lead`？
+## 9. 如何无损升级（含 Schema v3 回滚保障）或安全卸载 `dev-lead`？
 
 ### 安全升级与热备保障
 
@@ -206,7 +206,7 @@ python3 core/cli.py plugin doctor
 python3 core/cli.py sync backends
 ```
 
-- **Schema 变更与自动热备**：本地数据库固定使用 SQLite WAL Schema v2（7 张核心表 + 4 张隔离插件表，且 `min_reader_schema_version = 1`）；首次触发 Schema 顺序迁移或云同步合并落盘前，内核都会先调用 SQLite `conn.backup()` 保存 `0600` 热备文件，保障本机已有账本随时可恢复。
+- **Schema 变更与自动热备**：本地数据库使用 SQLite WAL Schema v3（7 张核心表含 `instances.rules_md` + 4 张隔离插件表，且 `min_reader_schema_version = 1`）；首次触发 Schema 顺序迁移（如 v2 → v3 保存 `dev-lead.db.bak-v2`）或云同步合并落盘前，内核都会先调用 SQLite `conn.backup()` 保存 `0600` 热备文件，保障本机已有账本随时可恢复。
 - **未启用云同步零干扰**：未配置云同步时全程纯本地运行、零网络开销；已配置时可随时执行 `python3 core/cli.py sync configure --disable` 停用。
 
 ### 标准卸载（完整保留历史状态与私有插件）
@@ -221,7 +221,7 @@ cd /path/to/dev-lead
 - 各端配置文件中属于 `dev-lead` 的 Hook 条目（**完整保留**你原有的其他 Hook 与配置）；
 - `~/.gemini/config/plugins/dev-lead-panel/` Sidecar 插件。
 
-你的 `dev-lead.db`、私有插件目录 `plugins/`、`preferences.md`、只读 `state.md` 与所有历史简报（`~/.local/share/dev-lead/`）都会被**完整保留**。
+你的 `dev-lead.db`、私有插件目录 `plugins/`、`preferences.md`、`local.md`、只读 `state.md` 与所有历史简报（`~/.local/share/dev-lead/`）都会被**完整保留**。
 
 ### 彻底清理所有本地数据（不可恢复）
 

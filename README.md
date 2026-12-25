@@ -2,18 +2,22 @@
 
 Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and custom harness plugins) backed by a zero-dependency Python SQLite WAL microkernel, three-layer plugin architecture, multi-machine cloud state sync (`sync.v1`: GitHub / S3 / WebDAV + offline export/import), `PreToolUse` runtime hard gates, anti-loss Watchdog, and ultra-thin Controlled SDUI Decision Workbench panel.
 
-研发大管家（`v0.0.1`）：让你同时管多个并行任务时，主对话只负责接需求、拍板对齐、派发子代理和说人话汇报，所有重活全部外包执行。底层采用 **SQLite WAL 微内核 + 插件化架构**（Schema v2）：核心 7 表守住活状态、防撞单与硬闸门，所有客户端适配、业务安全规则、多机云端状态同步、外部工单同步、异步通知与巡检能力均以独立插件形态运行，用户私有扩展放进 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰，跨压缩、换窗口、跨客户端与多台开发机无缝接管。
+研发大管家（`v0.0.1`）：让你同时管多个并行任务时，主对话只负责接需求、拍板对齐、派发子代理和说人话汇报，所有重活全部外包执行。底层采用 **SQLite WAL 微内核 + 插件化架构**（Schema v3）：核心 7 表守住活状态、防撞单与硬闸门，支持 **四维规则分层**（全局 `preferences.md` / 本机 `local.md` / 仓库 `.dev-lead.md` 与 `.dev-lead.local.md` / 实例 `rules_md`），所有客户端适配、业务安全规则、多机云端状态同步、外部工单同步、异步通知与巡检能力均以独立插件形态运行，用户私有扩展放进 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰，跨压缩、换窗口、跨客户端与多台开发机无缝接管。
 
 > **在线官网（GitHub Pages）**：[https://rayyyduan.github.io/dev-lead/](https://rayyyduan.github.io/dev-lead/) · **完整产品需求与功能说明书**：[docs/manual/README.md](./docs/manual/README.md) · **本地构建预览**：`python3 scripts/build-site.py --out-dir site/dist`（零外部依赖生成 `index.html` 官网首页 + `docs.html` 6 章说明书阅读器）
 
 ## 核心能力全景
 
+- **四维规则分层与实例专属角色（Schema v3，零子进程 worktree 感知）**：
+  - **L1 全局（`preferences.md`）→ L2 本机（`local.md`）→ L3 仓库（`.dev-lead.md` + `.dev-lead.local.md`）→ L4 实例（`instances.rules_md`）**：按生效范围与同步边界清晰拆分，后层覆盖前层并按行安全截断；`local.md` 与 `.dev-lead.local.md` 永不云同步，`.dev-lead.local.md` 同时受 `.gitignore` 与暂存门禁保护；
+  - **git worktree 自动继承 + 4 键增量同步**：纯文件系统解析 `.git` 与 `commondir`，在子 worktree 自动继承主仓 `.dev-lead.local.md`（并支持子 worktree 局部覆写）；Hook 恢复锚点对 `state.md` 里的 `## 专属角色与规则` 自动去重，普通轮次改哪一层只推哪一层，无变化零注入；
+  - **统一覆写与真机护栏**：回复风格与自动更新策略均遵循 `ENV > local.md > preferences.md`；`protected-device-guard` 优先读取 `local.md` 并叠加 `preferences.md`；单实例角色规则通过 `core/cli.py instance upsert --rules / --rules-file` 管理并随 `sync.v1` 双向兼容同步。
 - **多机云端状态同步（`sync.v1` 插件体系 + 离线导入导出，默认纯本地零网络）**：
-  - **内核独占写权 + 便携快照信封 v1**：保持 SQLite Schema v2 零 DDL 变动，未配置云同步时零网络请求；导出仅携带 `preferences`、`instances`、`tasks`、`decisions`、`inbox` 与 90 天墓碑，彻底剥离本机路径（`workspace`/`owner_cwd`/绝对 `summary_path`）、会话归属（`owner_*`/`session_bindings`/`monitors_json`）、`agent_id`/`pending_ack` 与插件运行态；信封自带 `contentSha256` 校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫；
+  - **内核独占写权 + 便携快照信封 v1**：未配置云同步时零网络请求；导出携带 `preferences`、`instances`（含 `rules_md`，兼容旧版快照不误擦本机规则）、`tasks`、`decisions`、`inbox` 与 90 天墓碑，彻底剥离 `local.md` / `.dev-lead.local.md`、本机路径（`workspace`/`owner_cwd`/绝对 `summary_path`）、会话归属（`owner_*`/`session_bindings`/`monitors_json`）、`agent_id`/`pending_ack` 与插件运行态；信封自带 `contentSha256` 校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫；
   - **无损确定性合并 + 防复活 + CAS 并发重试**：删除操作同事务写 90 天墓碑防多机复活；并发新增相同 `ext_ref` 活跃任务自动按规则去重并记录冲突，避免触发 `UNIQUE(ext_ref)` 报错；`preferences.md` 三方比对分叉时保留较新版并将被覆盖全文备份为 `preferences.conflict-<ts>.md`；写库前自动经 `conn.backup()` 生成 `0600` 热备 `dev-lead.db.bak-pre-sync`；推送遇版本冲突自动 `fetch → 合并 → 重试 put`（最多 3 次）；
   - **内置 3 个零依赖云同步后端 + 凭据绝不落盘**：自带 **GitHub**（Contents API Token 或本机 `gh` CLI 自动回退，公开库显式警告）、**S3 兼容存储**（纯标准库 AWS SigV4，兼容 AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS / 腾讯云 COS / Backblaze B2）、**WebDAV**（兼容坚果云 / Nextcloud / 群晖，支持 Bearer / Basic 与自动 `MKCOL` 建目录）；`sync configure` 硬拦截敏感键拒写明文配置、默认强制 HTTPS、报错自动 `[已脱敏]`；支持 `sync export/import` 离线迁移与面板在途总览 `cloud-sync` 卡片一键「**立即同步**」。
 - **微内核插件架构（新增功能 = 新增插件）**：
-  - **Schema v2 四表隔离与双向兼容**：在 `dev-lead.db` 保持核心 7 表零改动，新增 `plugins`、`plugin_kv`（单值 64 KiB / 单插件 4 MiB 配额）、`plugin_ui_state` 与 `plugin_cursors` 四张隔离表；旧库升级前经 `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`，兼容时允许旧内核安全读写核心表，卸载 `--purge-data` 零残留且永不动核心账本；
+  - **Schema v3 四表隔离与双向兼容**：在 `dev-lead.db` 维护核心 7 表（`instances` 含 `rules_md` 专属角色规则列）与 `plugins`、`plugin_kv`（单值 64 KiB / 单插件 4 MiB 配额）、`plugin_ui_state`、`plugin_cursors` 四张隔离表；旧库升级前经 `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`，`MIN_READER_SCHEMA_VERSION = 1` 允许兼容旧内核安全读写核心表，卸载 `--purge-data` 零残留且永不动核心账本；
   - **三层发现与安全隔离**：按 `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `<workspace>/.dev-lead/plugins/` 发现，保护 `builtin.*` 禁外部覆写；工作区可执行插件默认 `untrusted`，须执行 `plugin trust` 锁 SHA-256 指纹且改动即失效；支持 `declarative`（< 2ms）、`inproc_python`（只读门面零裸连接）、`subprocess_stdio`（敏感环境变量剥离 + 1 MiB / `sync.v1` 4 MiB 输出上限）三态执行与单事务声明式 `effects` 原子落盘；
   - **内置 12 个插件开箱即用 + 私有插件示范模板**：4 个客户端 Harness 插件（`harness-antigravity` / `harness-claude` / `harness-codex` / `harness-cursor`，清零 6 处客户端硬编码）+ 3 个云端同步插件（`sync-github` / `sync-s3` / `sync-webdav`）+ `git-safety-gate`（拦截 `git push --force/-f`、`git reset --hard` 与写 `.env`）+ `protected-device-guard`（`fail_closed` 真机操作硬拦截）+ `github-intake`（经 `gh` 拉取 Issue 防撞单入库与滞留 PR 巡检）+ `webhook-notifier`（游标异步推飞书/Slack/通用 Webhook）+ `repo-health-patrol`（大文件/套话/孤儿分支巡检），另附 `plugins/examples/local-daily-brief/` 私有开发模板。
 - **SQLite WAL 单一内核 + 只读 `state.md` 投影**：
@@ -104,8 +108,9 @@ python3 core/cli.py sync status                                      # 本地纯
 python3 core/cli.py sync export --out ~/dev-lead-snapshot.json       # 导出 0600 便携快照（离线迁移/备份）
 python3 core/cli.py sync import --in ~/dev-lead-snapshot.json --dry-run  # 预览离线合并差异（去 --dry-run 真正落盘）
 
-# 核心任务、工单与总管派单 CLI
+# 核心任务、实例专属规则、工单与总管派单 CLI
 python3 core/cli.py instance list                                    # 查看全部实例与归属信息
+python3 core/cli.py instance upsert --name reviewer --rules "专注安全审计，只报高危项"  # 或 --rules-file role.md
 python3 core/cli.py intake --ext-ref "#1042" --title "修复登录 401" --cwd /path/to/repo
 python3 core/cli.py handoff --ext-ref "#1042" --from frontend --to backend --note "后端鉴权问题"
 python3 core/cli.py dispatch --from director --to auth-lead --title "修复 OAuth 回调超时" --task-id T12 --depends-on T11
@@ -136,11 +141,12 @@ python3 core/cli.py dispatch --from director --to auth-lead --title "修复 OAut
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL Schema v2 数据库（7 核心表 + 4 插件隔离表，0600）
+├── dev-lead.db                 # SQLite WAL Schema v3 数据库（7 核心表含 instances.rules_md + 4 插件隔离表，0600）
 ├── dev-lead.db.bak-pre-sync    # 每次云同步/离线导入落盘前自动滚动生成的热备（0600）
 ├── .rev                        # 单文件变更信号（内核写事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
 ├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
-├── preferences.md              # 全局长期偏好、回复风格、自动更新策略与受保护设备红线（纯 Markdown，可手改）
+├── preferences.md              # L1 全局长期偏好、回复风格与自动更新策略（纯 Markdown，可手改、可云同步）
+├── local.md                    # L2 本机私有规则、受保护设备与本机覆写（纯 Markdown，可手改、永不云同步）
 ├── preferences.conflict-*.md   # 多机同步 preferences.md 双端分叉时的自动全文冲突备份（0600，按需生成）
 ├── .install-meta.json          # 安装来源仓库、Harness 与安装选项（0600）
 ├── .update-check.json          # 更新检查节流缓存（12 小时默认节流，0600）
@@ -159,10 +165,11 @@ python3 core/cli.py dispatch --from director --to auth-lead --title "修复 OAut
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
 | `DEV_LEAD_HOME` | `~/.local/share/dev-lead` | 自定义状态数据与用户插件根目录 |
-| `DEV_LEAD_STYLE` | 读取 `preferences.md` | 覆写回复风格（`cat-latex` / `cat-plain` / `minimal`） |
+| `DEV_LEAD_STYLE` | `local.md` → `preferences.md` | 覆写回复风格（`cat-latex` / `cat-plain` / `minimal`） |
 | `DEV_LEAD_TOKEN_WARN` | `150000` | 上下文压缩提醒阈值（tokens） |
 | `DEV_LEAD_STALL_MINUTES` | `25` | Watchdog 与 Hook 判定在途任务疑似停滞的分钟阈值 |
-| `DEV_LEAD_AUTO_UPDATE` | 读取 `preferences.md`（默认 `notify`） | 自动更新策略（`notify` / `auto` / `off`） |
+| `DEV_LEAD_AUTO_UPDATE` | `local.md` → `preferences.md`（默认 `notify`） | 自动更新策略（`notify` / `auto` / `off`） |
+| `DEV_LEAD_MAX_LAYER_CHARS` | 4000 / 6000（按层） | 覆写单层规则注入的按行截断字符预算 |
 | `DEV_LEAD_UPDATE_BRANCH` | `main` / `master` | 覆写允许自动快进更新的分支名 |
 | `DEV_LEAD_HARNESS` | `auto` | `install.sh` 默认安装的 Harness 列表 |
 | `DEV_LEAD_PANEL_PORT` | `0`（随机空闲端口） | `scripts/dev-lead-panel.sh` 监听的 `127.0.0.1` 端口 |
@@ -188,7 +195,8 @@ dev-lead/
 ├── CONTRIBUTING.md                             # 贡献指南、Conventional Commits、分支与发版规范
 ├── .dev-lead.md                                # 项目级协作红线与一键验证清单
 ├── core/                                       # Layer 1 SQLite WAL 微内核、云同步引擎与插件控制面（Python 3.12 标准库）
-│   ├── schema.py                               # Schema v2（7 核心表 + 4 插件表）、升级热备与双向兼容检查
+│   ├── schema.py                               # Schema v3（7 核心表含 instances.rules_md + 4 插件表）、升级热备与双向兼容检查
+│   ├── layers.py                               # 四维规则分层加载、零子进程 git worktree 主仓回溯与按行安全截断
 │   ├── store.py / store_decisions.py / store_comms.py  # 核心账本原子读写、90 天同步墓碑与异步泵触发
 │   ├── projection.py                           # 单向只读 <name>/state.md 原子投影
 │   ├── gate.py                                 # PreToolUse 内核 4 红线 + 内存预筛插件安全闸门链
@@ -207,6 +215,7 @@ dev-lead/
 │       └── ui_slots.py                         # 纯只读 4 槽位 SDUI 装配与熔断提醒胶囊合成
 ├── hooks/                                      # Layer 2 极薄生命周期 Hook
 │   ├── dev-lead-hook.py                        # Hook 主入口（Fail-Open + core/gate 拦截 + PreTurn 只读插件告警）
+│   ├── layer_sync.py                           # 四维规则恢复去重与 4 键增量同步
 │   └── messages.py                             # 恢复锚点、多端降级与提示文案拼装
 ├── plugins/
 │   ├── builtin/                                # 12 个官方内置插件（每目录含 dev-lead-plugin.json）
@@ -241,7 +250,7 @@ dev-lead/
 │           ├── app.js                          # 前端主控制器
 │           └── client/                         # 17 份原生浏览器 ESM（含 render-plugin-slots.js）
 ├── docs/
-│   ├── adr/                                    # 极简架构决策记录（ADR-0001..0005）
+│   ├── adr/                                    # 极简架构决策记录（ADR-0001..0006）
 │   ├── architecture.md                         # 分层架构、微内核插件体系、云端同步、硬闸门与受控 SDUI 说明
 │   └── manual/                                 # 完整产品需求与功能说明书（README.md + 01–06 章节，官网唯一源）
 ├── site/src/                                   # 双页静态官网源码（landing.{html,css,js} / docs.{html,css,js} / shared.css）

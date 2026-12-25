@@ -76,7 +76,7 @@ cd dev-lead
 - 如果首次创建中文或非 ASCII 实例名，请使用 `/dev-lead --name 支付重构`（避免与自然语言任务描述混淆；实例创建完成后，后续可直接用 `/dev-lead 支付重构` 接管）。
 
 这一轮无需手动建文件，Hook 会自动完成四件事：
-1. 在 `~/.local/share/dev-lead/` 下初始化全局 `preferences.md`（若尚不存在）与 Schema v2 单一数据库 `dev-lead.db`（WAL 模式，`0600`）；
+1. 在 `~/.local/share/dev-lead/` 下初始化全局 `preferences.md`（若尚不存在）与 Schema v3 单一数据库 `dev-lead.db`（WAL 模式，`0600`）；
 2. 在内核登记 `daily-bugs` 实例、锁定当前会话归属、创建 `daily-bugs/reports/`，并自动投影只读 `daily-bugs/state.md`；
 3. 将当前会话绑定到 `daily-bugs` 实例；
 4. 把全局偏好、实例状态与核心规则一次性注入上下文。

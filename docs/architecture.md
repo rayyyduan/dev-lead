@@ -8,18 +8,18 @@
 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1 - Microkernel, SQLite WAL (Schema v2), Cloud Sync & Plugin Host (core/ + skills/)"]
+    subgraph L1["Layer 1 - Microkernel, SQLite WAL (Schema v3), 4-Layer Rules, Cloud Sync & Plugin Host (core/ + skills/)"]
         SKILL["skills/dev-lead/SKILL.md (SSOT Recovery Rules)"]
-        DB["~/.local/share/dev-lead/dev-lead.db (7 Core Tables + 4 Isolated Plugin Tables, 0600) + .rev"]
-        PROJ["Readonly <name>/state.md + preferences.md + reports/*.md"]
-        CORE["core/ (schema, store, projection, gate, watchdog, router, snapshots, sync*, cli.py)"]
+        DB["~/.local/share/dev-lead/dev-lead.db (7 Core Tables incl. rules_md + 4 Isolated Plugin Tables, 0600) + .rev"]
+        PROJ["Readonly <name>/state.md + preferences.md + local.md + repo .dev-lead*.md + reports/*.md"]
+        CORE["core/ (schema, store, layers, projection, gate, watchdog, router, snapshots, sync*, cli.py)"]
         PHOST["core/plugins/ (compat, manifest, store, registry, lifecycle, runner, effects, pump, ui_slots, sync_config, sync_runner, doctor)"]
     end
 
     subgraph L2["Layer 2 - Builtin/User/Workspace Plugins & Thin Hook"]
         PLUGINS["plugins/builtin/ (12 builtin plugins incl. sync-github/s3/webdav) + $DEV_LEAD_HOME/plugins/ + .dev-lead/plugins/"]
         HARNESS["plugins/harnesses/ (Compat Facade + loader, spec_reader, hook_config, installer)"]
-        HOOK["hooks/dev-lead-hook.py + hooks/messages.py (Recovery, Gate, Inbox Drain, Read-Only Plugin Alerts)"]
+        HOOK["hooks/dev-lead-hook.py + layer_sync.py + messages.py (Recovery, 4-Key Layer Sync, Gate, Inbox Drain, Plugin Alerts)"]
     end
 
     subgraph L3["Layer 3 - Ultra-Thin Panel Gateway (plugins/dev-lead-panel/sidecars/panel/)"]
@@ -51,7 +51,7 @@ flowchart TB
     ROOT --> INFRA
     HTTP --> INFRA
     INFRA -- "JSON RPC (core/cli.py)" --> CORE
-    INFRA -. "Watch .rev & preferences.md" .-> DB
+    INFRA -. "Watch .rev, preferences.md & local.md" .-> DB
     APP --> HTTP
     CSS --> APP
     STD -. "Verify versions, SSOT, <=500 lines, 13 manifests" .-> SKILL
@@ -62,15 +62,18 @@ flowchart TB
 
 #### Layer 1 · SQLite WAL 微内核、插件宿主与协议 SSOT（`core/` + `core/plugins/` + `skills/dev-lead/SKILL.md`）
 
-- **单一事务内核与 Schema v2 双向兼容（`~/.local/share/dev-lead/dev-lead.db`）**：
-  - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）持久化 **7 张零改动核心表**：`instances`、`tasks`（含活跃部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active'`）、`decisions`、`inbox`、`events`、`session_bindings`、`meta_kv`。
-  - Schema v2（`SCHEMA_VERSION = 2`、`MIN_READER_SCHEMA_VERSION = 1`）按顺序幂等迁移新增 **4 张完全隔离的插件表**：`plugins`（清单、配置、热路径过滤、`failure_policy`、熔断计数、SHA-256 信任指纹、已批准权限与状态）、`plugin_kv`（`(plugin_id, scope, key)` 主键，单值 ≤ 64 KiB / 单插件 ≤ 4 MiB 配额）、`plugin_ui_state`（`(plugin_id, slot_id, card_id)` 主键，含 `kind`/`title`/`fallback_text`/`payload_json`/`severity`/`expires_at_ms`）与 `plugin_cursors`（`(plugin_id, stream_name)` 游标）。
+- **单一事务内核与 Schema v3 双向兼容（`~/.local/share/dev-lead/dev-lead.db`）**：
+  - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）持久化 **7 张核心表**：`instances`（Schema v3 新增 `rules_md` 列承载单实例专属角色与规则）、`tasks`（含活跃部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active'`）、`decisions`、`inbox`、`events`、`session_bindings`、`meta_kv`。
+  - Schema v2 → v3（`SCHEMA_VERSION = 3`、`MIN_READER_SCHEMA_VERSION = 1`）按顺序幂等迁移：v2 新增 **4 张完全隔离的插件表**（`plugins`、`plugin_kv`、`plugin_ui_state`、`plugin_cursors`）；v3 通过 `PRAGMA table_info(instances)` 幂等添加 `instances.rules_md TEXT NOT NULL DEFAULT ''`。
   - 旧库升级前通过 SQLite `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`；`open_db()` 检查 `meta_kv['min_reader_schema_version']`，兼容时放行旧内核安全读写核心表且不篡改 `user_version`，不兼容时 Fail-Closed 抛出 `SchemaVersionError` 并给出升级与回滚指引。
+- **四维正交规则分层（`core/layers.py` + `hooks/layer_sync.py`）**：
+  - 按生效范围拆分 **L1 全局（`preferences.md`，可云同步）→ L2 本机（`local.md`，永不云同步）→ L3 仓库（`.dev-lead.md` 共享 + `.dev-lead.local.md` 个人，纯文件系统解析 `.git` / `commondir` 在 worktree 自动回溯主仓并支持子 worktree 局部覆写）→ L4 实例（`instances.rules_md`，自动投影到只读 `state.md` 的 `## 专属角色与规则` 并返回 `hasRules`）**；每层按行安全截断（默认 4000 / 6000 字符，可用 `DEV_LEAD_MAX_LAYER_CHARS` 调整）。
+  - Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复注入 `rules_md`；普通轮次按 4 个独立指纹键增量比对，无变化零输出、改单层只推该层、跨仓切目录自动刷新仓库层；`.gitignore` 与 `standards_repo.py` 拦截 `.dev-lead.local.md` 防止误提交。
 - **单一 Python 插件宿主与云端状态同步（`core/plugins/` 15 模块，每文件 ≤ 380 行；`core/sync*.py`）**：
   - **版本契约与宽容解析（`compat.py`、`manifest.py`）**：解耦 `kernelVersion`、`schemaVersion`、`pluginApiVersion`（禁止 `*`/`x` 通配与无上限区间）与 `manifestVersion`；清单解析宽容忽略未知顶层字段与未知 `contributes`，按 `requiredCapabilities` / `optionalCapabilities`（含 `sync.v1` 共 12 项能力）输出 `enabled` / `enabled_degraded` / `incompatible`，并提供 `versions.json` 兼容版本回退查找。
   - **云端状态同步内核与 `sync.v1` 边界（`core/sync.py`、`sync_envelope.py`、`sync_merge.py`、`sync_config.py`、`sync_runner.py`、`cli_sync_handlers.py`）**：
-    - 保持 Schema v2 零 DDL 变动，同步元数据（`sync.active_backend`、`sync.host_id`、`sync.last_state`）与 90 天保留期删除墓碑（`sync.tombstones`）存入既有 `meta_kv`；未配置同步时零网络请求、零额外子进程开销；
-    - 便携快照信封 `Envelope v1` 仅导出 `preferences`、`instances`、`tasks`、`decisions`、`inbox`、`tombstones`，彻底剥离本机路径（`workspace`、`owner_cwd`、绝对或含 `..` 的 `summary_path`）、本机监听与会话归属（`monitors_json`、`owner_*`、`session_bindings`）、本地运行态（`agent_id`、`pending_ack`）以及 `plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`/`events`；内置 `contentSha256` 常量时间校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫；
+    - 同步元数据（`sync.active_backend`、`sync.host_id`、`sync.last_state`）与 90 天保留期删除墓碑（`sync.tombstones`）存入既有 `meta_kv`；未配置同步时零网络请求、零额外子进程开销；
+    - 便携快照信封 `Envelope v1` 导出 `preferences`、`instances`（含 `rules_md`，合并缺少 `rules_md` 键的旧版远端快照时保留本机规则防误擦）、`tasks`、`decisions`、`inbox`、`tombstones`，绝不导出 `local.md` 与 `.dev-lead.local.md`，并彻底剥离本机路径（`workspace`、`owner_cwd`、绝对或含 `..` 的 `summary_path`）、本机监听与会话归属（`monitors_json`、`owner_*`、`session_bindings`）、本地运行态（`agent_id`、`pending_ack`）以及 `plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`/`events`；内置 `contentSha256` 常量时间校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫；
     - 合并落盘前自动经 `conn.backup()` 生成 `0600` 滚动热备 `dev-lead.db.bak-pre-sync`，在单个 `BEGIN IMMEDIATE` 事务内执行确定性无损合并（90 天墓碑防复活、活跃 `UNIQUE(ext_ref)` 并发去重并记录冲突、待拍板终态不回滚、`inbox` `consumed_at_ms` 单调保留、`preferences.md` 三方比较分叉时全文备份至 `preferences.conflict-<ts>.md`）、记录 `sync_pulled` 审计事件、推进 `.rev` 并刷新受影响实例只读 `state.md`；
     - `sync configure` 硬拦截敏感键拒绝明文凭据落盘；云同步插件经 `subprocess_stdio`（`MAX_SYNC_STDOUT_BYTES = 4 MiB`）执行 `sync.probe`/`sync.fetch`/`sync.put`，推送遇远端冲突自动 `fetch → 合并 → 重新导出 → 重试 put`（CAS 最多 3 次）；同步状态写入 `overview_card`（`cardId: "cloud-sync"`），切换或停用后端自动清理旧卡片。
   - **三层发现与工作区信任墙（`registry.py`）**：固定按 `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `<workspace>/.dev-lead/plugins/` 发现；内置 `builtin.*` ID 禁止外部覆写；工作区纯 `declarative` 插件可直接生效，工作区可执行插件默认 `untrusted`，须执行 `core/cli.py plugin trust <id>` 锁定目录树 SHA-256 指纹，文件一改立即退回 `untrusted`。
@@ -99,7 +102,7 @@ flowchart TB
 - **12 个内置插件（`plugins/builtin/`）**：
   - **4 个客户端 Harness 插件**：`harness-antigravity`、`harness-claude`、`harness-codex`、`harness-cursor`，统一用 `dev-lead-plugin.json` 声明别名、识别优先级、徽标、`transportSpec`、`installMeta` 与 `hookConfigSpec`，彻底清零 `core/utils.py`、`install.sh`、`uninstall.sh`、`core/snapshots.py`、`transport.mjs` 与 `client/format.js` 中的 6 处硬编码名单。
   - **3 个云端状态同步插件（`sync.v1` / `subprocess_stdio`）**：`sync-github`（GitHub Contents API Token / 本机 `gh` CLI 自动回退，SHA 409/422 冲突检测，公开仓库风险警告）、`sync-s3`（纯标准库 AWS SigV4 签名，兼容 AWS S3 / R2 / MinIO / OSS / COS / B2，`If-Match`/`If-None-Match` 条件写 412/409 检测）、`sync-webdav`（兼容坚果云 / Nextcloud / 群晖，Bearer/Basic 鉴权、逐级 `MKCOL` 建目录与 ETag `If-Match` 412/423 检测）；三者均默认强制 HTTPS、拒绝 URL 内嵌凭据、限制 4 MiB 响应上限并对报错凭据执行 `[已脱敏]`。
-  - **2 个安全闸门插件**：`git-safety-gate`（`declarative`，< 2ms 拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`）、`protected-device-guard`（`inproc_python` + `fail_closed`，读取 `preferences.md` 与配置对 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 真机操作硬拦截，放行只读列举）。
+  - **2 个安全闸门插件**：`git-safety-gate`（`declarative`，< 2ms 拦截 `git push --force/-f`、`git reset --hard` 与改写 `.env`）、`protected-device-guard`（`inproc_python` + `fail_closed`，优先经 `PluginReadView.read_local()` 读取 `local.md` 并叠加 `preferences.md` 与配置，对 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 真机操作硬拦截，放行只读列举）。
   - **3 个业务集成插件（`subprocess_stdio`）**：`github-intake`（经本机 `gh` 拉取指派 Issue 走 `effects.intake` 防撞单 + 巡检滞留 PR + `x github-sync`）、`webhook-notifier`（纯 `urllib.request` 按事件游标推飞书/Slack/通用 Webhook）、`repo-health-patrol`（巡检 > 450 行源码预警、AI 套话回潮、已合入孤儿分支与多余 worktree + `x health-patrol`）。
 - **私有插件模板与向后兼容门面**：
   - `plugins/examples/local-daily-brief/` 提供零依赖 `subprocess_stdio` 私有插件示范（`x daily-brief` + `overview_card`），用户把自研插件（含自定义第 4 种 `sync.v1` 后端）装入 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰。
@@ -119,9 +122,9 @@ flowchart TB
   - `security.mjs`、`sse.mjs`、`preload.mjs`：常量时间鉴权、顶级导航 `302` 清 `?token=`、`realpathSync` 防逃逸 + `nosniff` + SVG `sandbox` CSP + Range `206` 流式传输、SSE 心跳广播。
 - **Infra 层（`lib/infra/`，6 模块）**：
   - `kernel-client.mjs`：唯一跨语言边界，封装 `python3 core/cli.py` JSON RPC（含 `listPlugins` 与 `runPluginAction`）；
-  - `rev-watcher.mjs`：仅监听 `.rev` 与 `preferences.md`（80ms 防抖 + 2 秒 `unref()` 兜底轮询），零文件回声；
+  - `rev-watcher.mjs`：仅监听 `.rev`、`preferences.md` 与 `local.md`（80ms 防抖 + 2 秒 `unref()` 兜底轮询），零文件回声；
   - `transport.mjs` + `agentapi.mjs`：改为声明式读取 Harness 清单与快照 `harnesses` 规格构建 `agentapi` 与 `inbox_queued`（含模板化 `detached + unref()` CLI 唤醒）两类通用执行器；
-  - `updater-bridge.mjs`：桥接根目录 `update.sh --json`（升级后自动幂等 `plugin sync`），独立模式严禁自杀退出。
+  - `updater-bridge.mjs`：按 `DEV_LEAD_AUTO_UPDATE > local.md > preferences.md > notify` 解析更新策略，桥接根目录 `update.sh --json`（升级后自动幂等 `plugin sync`），独立模式严禁自杀退出。
 
 #### Layer 4 · 模块化面板前端与 4 槽位受控 SDUI（17 份 ESM + 11 份 CSS）
 
@@ -205,7 +208,8 @@ flowchart LR
 |---|---|---|
 | **单一 Python 插件宿主** | 插件控制面只建在 `core/plugins/`，Node 面板仅透传 JSON 与受控槽位 | 避免跨语言双宿主重演状态漂移，所有权限检查、配额与熔断在单一内核强制执行。 |
 | **云同步内核独占写权 + `sync.v1` 纯传输插件** | 快照导出、SHA-256 验签、确定性合并、墓碑与 `conn.backup()` 热备全在 `core/`，GitHub/S3/WebDAV 插件只负责 `sync.probe/fetch/put`；凭据硬拦截仅走环境变量；零 Schema 升级 | 避免直接拷贝 SQLite 损坏 WAL 或串机污染本机路径，也避免把存储后端写死进内核；未配置同步时零网络开销，后续新增 NAS 或私有对象存储只需写一份 `sync.v1` 插件。 |
-| **Schema v2 四表隔离与双向兼容** | 核心 7 表零改动，新增 `plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`；升级前 `conn.backup()` 热备；`min_reader_schema_version = 1` | 升级不破坏旧数据，兼容时旧内核可安全读写核心表，卸载 `--purge-data` 保证零残留且永不动核心业务账本。 |
+| **Schema v3 隔离与双向兼容** | 核心 7 表（`instances` 幂等增 `rules_md`）+ 4 张插件表；升级前 `conn.backup()` 热备；`min_reader_schema_version = 1` | 升级不破坏旧数据，兼容时旧内核可安全读写核心表，卸载 `--purge-data` 保证零残留且永不动核心业务账本。 |
+| **四维规则正交分层** | `preferences.md`（全局共享）/ `local.md`（本机永不同步）/ `.dev-lead*.md`（仓库共享与个人，worktree 零子进程继承主仓）/ `instances.rules_md`（实例专属，随 `sync.v1` 兼容同步） | 解决本机设备跨机串味、项目规范无法随目录切换与多管家共用单一规则文件的痛点，同时保持 Hook 普通轮次 4 键增量零冗余。 |
 | **三层发现与工作区信任墙** | `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `.dev-lead/plugins/`；工作区可执行插件默认 `untrusted` 并锁 SHA-256 | 用户私有定制与 `./update.sh` 洁净工作区检查互不打架，同时防止克隆陌生仓库时静默执行恶意代码。 |
 | **热路径零开销与分级熔断** | 内核 4 红线永远先判；`pre_tool_filter` 内存预筛；`fail_open` 3 次熔断、`fail_closed` 永不自动熔断放行 | 普通命令不触发插件加载，高敏安全闸门（如真机护栏）遇异常宁拦勿放，且给出清晰逃生命令。 |
 | **4 槽位受控 SDUI 与向前降级** | 6 种受控 v1 原语、全量转义、`http`/`https` 白名单、未知 `kind` 降级渲染 `title + fallbackText` | 彻底封死第三方任意 JS/CSS 注入带来的 XSS 与样式割裂，同时保证老面板遇到新版插件不白屏不报错。 |

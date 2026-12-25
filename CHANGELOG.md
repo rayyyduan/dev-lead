@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **四维正交规则分层与实例专属角色规则（Schema v3，`core/layers.py`、`hooks/layer_sync.py`）**：
+  - 支持 **L1 全局共享（`preferences.md`）→ L2 本机私有（`local.md`，永不云同步）→ L3 仓库规则（`.dev-lead.md` 共享 + `.dev-lead.local.md` 个人）→ L4 实例专属规则（`instances.rules_md`）** 四层规则加载与按行安全截断（可通过 `DEV_LEAD_MAX_LAYER_CHARS` 调整上限）。
+  - 纯文件系统解析 `.git` 与 `commondir`（零 `git` 子进程），在 git worktree 下自动回溯继承主仓 `.dev-lead.local.md` 并允许子 worktree 局部覆写；`.gitignore` 与 `scripts/check-standards.py --staged` 拦截 `.dev-lead.local.md` 防止误提交。
+  - SQLite 幂等升级至 Schema v3（`SCHEMA_VERSION = 3`、`MIN_READER_SCHEMA_VERSION = 1`），升级前经 `conn.backup()` 生成 `0600` 热备 `dev-lead.db.bak-v2` 并为 `instances` 增加 `rules_md` 列；新增 `core/cli.py instance upsert --rules / --rules-file`（支持 `-` 读 stdin），自动投影至只读 `state.md` 的 `## 专属角色与规则` 区块并在总览快照返回 `hasRules`。
+  - Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复贴出 `rules_md`，普通轮次按 4 个独立指纹键增量同步（无变更零注入，改单层只推该层，跨仓切换 `cwd` 自动刷新仓库层）。
+  - `PreToolUse` Gate 3 放行 `local.md`；`builtin.protected-device-guard` 优先读取 `local.md` 并叠加 `preferences.md`；回复风格与面板自动更新策略遵循 `ENV > local.md > preferences.md`，面板 `rev-watcher.mjs` 同步监听 `local.md`。
+  - `sync.v1` 双向兼容同步 `instances.rules_md`：收到缺少 `rules_md` 键的旧版远端快照时保留本机规则防误擦，`local.md` 与 `.dev-lead.local.md` 绝不进入云同步快照。
+  - 新增架构决策记录 [ADR-0006](./docs/adr/0006-four-layer-rules-and-instance-roles.md)。
+
 ## [0.0.1] - 2026-12-25
 
 > 正式发版前的敏捷开发阶段基线版本，全仓版本号统一固定为 `0.0.1`。

@@ -1,12 +1,21 @@
-# 配置偏好、云同步变量、私有插件与工程规范
+# 四维规则分层、环境变量、私有插件与工程规范
 
-> 掌握全局偏好配置、完整环境变量与云端状态同步凭据/配置键对照表、多端回复风格自动降级、安全快进自动更新护栏、从示范模板开发私有插件（`plugins/examples/local-daily-brief/`），以及 `dev-lead` 仓库自身的零外部依赖、112 文件零豁免工程纪律。
+> 掌握四维正交规则分层（全局 `preferences.md` / 本机 `local.md` / 仓库 `.dev-lead*.md` / 实例 `rules_md`）、完整环境变量与云端状态同步凭据/配置键对照表、多端回复风格自动降级、安全快进自动更新护栏、从示范模板开发私有插件（`plugins/examples/local-daily-brief/`），以及 `dev-lead` 仓库自身的零外部依赖、零豁免工程纪律。
 
-## 全局偏好（`preferences.md`）与环境变量
+## 四维正交规则分层与环境变量
 
-### `preferences.md` 可配项
+`dev-lead` 把规则按生效范围与同步边界拆为四层，**后层覆盖前层**，每层按行安全截断（可通过 `DEV_LEAD_MAX_LAYER_CHARS` 调整预算）。Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复贴出实例规则；普通轮次按 4 个独立指纹键增量同步，无变化零输出、改单层只推该层、跨仓切换目录自动刷新仓库层：
 
-首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板，所有大管家实例共享这份纯 Markdown 配置。你可以随时用任意编辑器修改它——保存后，其他活跃大管家在下一轮 Hook 触发时会自动通过 SHA-256 哈希比对发现变更，并注入 `[dev-lead 全局偏好同步]` 即时生效，同时面板 `.rev` 监听器也会感知 `preferences.md` 更新。若已配置云端状态同步，`preferences.md` 也会按上次同步基线 SHA-256 做三方合并；两台机器同时改动时保留较新版并把被覆盖内容全文备份至 `preferences.conflict-<timestamp_ms>.md`。
+| 层级 | 位置 | 同步与安全边界 | 典型用途 |
+|---|---|---|---|
+| **L1 全局共享** | `~/.local/share/dev-lead/preferences.md` | 参与 `sync.v1` 云同步 | 跨机器、跨项目的沟通口径、默认回复风格、通用红线 |
+| **L2 本机私有** | `~/.local/share/dev-lead/local.md` | **永不云同步**；Gate 3 显式放行；面板 `rev-watcher` 实时监听 | 本机受保护设备 UDID / SSH 主机、本地路径、本机回复风格与自动更新覆写 |
+| **L3 仓库规则** | `<repo>/.dev-lead.md`（共享）+ `.dev-lead.local.md`（个人） | `.dev-lead.local.md` **永不云同步**，已加 `.gitignore` 且受 `check-standards.py --staged` 拦截 | 项目构建/验收约定与个人仓库习惯；git worktree 零子进程自动继承主仓 `.dev-lead.local.md` 并支持子 worktree 局部覆写 |
+| **L4 实例专属** | SQLite `instances.rules_md`（投影至 `<lead>/state.md` `## 专属角色与规则`） | 随实例参与 `sync.v1` 双向兼容同步（旧版快照缺键不误擦本机规则） | 单大管家专属人设、审查视角或专项流程，通过 `core/cli.py instance upsert --name <lead> --rules "..."` 或 `--rules-file <path\|->` 维护 |
+
+### `preferences.md` 与 `local.md` 可配项
+
+首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板。你可以随时用任意编辑器修改 `preferences.md` 或新建本机私有的 `local.md`——保存后，活跃大管家在下一轮 Hook 触发时会自动发现变更并推送对应层增量同步，同时面板也会即时感知。若已配置云端状态同步，`preferences.md` 会按上次同步基线 SHA-256 做三方合并（冲突时全文备份至 `preferences.conflict-<timestamp_ms>.md`），而 `local.md` 始终只留在本机。
 
 可配置的核心项包括：
 
@@ -25,22 +34,23 @@
 - 严禁虚报运行态验证；涉及界面/交互改动必须有真实运行证据。
 ```
 
-- `回复风格：`（也识别 `reply_style:`）：可选 `cat-latex`、`cat-plain`、`minimal`。
-- `自动更新：`（也识别 `auto_update:` / `auto-update:`）：可选 `notify`、`auto`、`off`。
-- `## 受保护设备与红线` 下列出的设备标识与主机地址，会在启用 `builtin.protected-device-guard` 插件后直接成为 `PreToolUse` 运行时 `fail_closed` 硬拦截名单。
-- **单实例局部覆写**：如果希望某个特定大管家拥有专属人设或图标，可通过 `python3 core/cli.py instance upsert --name <实例> --header "..."` 配置专属前缀；自动会话名牌也会优先提取其中的首个 emoji。
+- `回复风格：`（也识别 `reply_style:`）：可选 `cat-latex`、`cat-plain`、`minimal`（优先级 `DEV_LEAD_STYLE > local.md > preferences.md`）。
+- `自动更新：`（也识别 `auto_update:` / `auto-update:`）：可选 `notify`、`auto`、`off`（优先级 `DEV_LEAD_AUTO_UPDATE > local.md > preferences.md > notify`）。
+- `## 受保护设备与红线` 下列出的设备标识与主机地址，会在启用 `builtin.protected-device-guard` 插件后直接成为 `PreToolUse` 运行时 `fail_closed` 硬拦截名单（建议把本机设备 UDID 写在 `local.md`，插件会优先读取 `local.md` 并叠加 `preferences.md`）。
+- **单实例专属前缀与专属角色规则**：可通过 `python3 core/cli.py instance upsert --name <实例> --header "..."` 配置专属前缀，或通过 `--rules "..."` / `--rules-file <path|->` 写入该实例的专属角色与审查规则（自动投影到只读 `state.md` 的 `## 专属角色与规则`）。
 
 ### 环境变量覆写清单
 
-环境变量均属于可选覆写，优先级高于 `preferences.md` 中的同名设置：
+环境变量均属于可选覆写，优先级高于 `local.md` 与 `preferences.md` 中的同名设置：
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
 | `DEV_LEAD_HOME` | `~/.local/share/dev-lead` | 自定义状态数据与用户私有插件根目录 |
-| `DEV_LEAD_STYLE` | 读取 `preferences.md` | 强制覆写回复风格（`cat-latex` / `cat-plain` / `minimal`） |
+| `DEV_LEAD_STYLE` | `local.md` → `preferences.md` | 强制覆写回复风格（`cat-latex` / `cat-plain` / `minimal`） |
 | `DEV_LEAD_TOKEN_WARN` | `150000` | 单周期上下文 Token 提醒阈值，达到时零模型开销提醒 `/compact`（设为 `0` 可关闭） |
 | `DEV_LEAD_STALL_MINUTES` | `25` | Watchdog 与 Hook 判定在途任务「疑似停滞」的分钟阈值 |
-| `DEV_LEAD_AUTO_UPDATE` | 读取 `preferences.md`（默认 `notify`） | 覆写自动更新模式（`notify` / `auto` / `off`） |
+| `DEV_LEAD_AUTO_UPDATE` | `local.md` → `preferences.md`（默认 `notify`） | 覆写自动更新模式（`notify` / `auto` / `off`） |
+| `DEV_LEAD_MAX_LAYER_CHARS` | 4000 / 6000（按层） | 覆写单层规则注入的按行安全截断字符上限 |
 | `DEV_LEAD_UPDATE_BRANCH` | `main` / `master` | 覆写允许执行自动快进更新的受控分支名 |
 | `DEV_LEAD_UPDATE_REMOTE` | `origin` | `./update.sh` 检查和拉取的 Git Remote 名称 |
 | `DEV_LEAD_SUPERVISED` | 自动检测宿主环境 | 显式控制面板更新后是否允许托管优雅重启（独立模式默认 `0` 禁自退出） |
@@ -101,7 +111,7 @@ Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 A
 
 ### 三种更新模式
 
-优先级为 `DEV_LEAD_AUTO_UPDATE` > `preferences.md` 中的 `自动更新：` > 默认 `notify`：
+优先级为 `DEV_LEAD_AUTO_UPDATE` > `local.md` > `preferences.md` 中的 `自动更新：` > 默认 `notify`：
 
 - **`notify`（默认）**：后台按 **12 小时节流**（缓存于 `.update-check.json`）静默巡检远程分支与本地插件副本漂移；发现更新时，在决策面板左上角菜单点亮红点并置顶「**发现新版本 · 一键更新**」（或「**本地代码已更新 · 同步插件**」），由你决定何时更新。
 - **`auto`**：在全部安全护栏均满足且面板当前空闲（无活跃非 SSE HTTP 请求）时，自动执行快进拉取、按原安装选项重跑 `./install.sh` 同步插件；在 Sidecar 托管模式下自动优雅热重启，在独立浏览器模式下绝不自杀停服。
