@@ -59,6 +59,20 @@ function readJsonFileSafe(filePath) {
   }
 }
 
+function parseExtraWakeupArgs(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+    } catch {
+      // Fall through to whitespace tokenization.
+    }
+  }
+  return trimmed.split(/\s+/).filter(Boolean);
+}
+
 function normalizeTransportSpec(rawSpec) {
   const src = rawSpec && typeof rawSpec === 'object' ? rawSpec : {};
   const mode = String(src.mode || 'inbox_queued').trim().toLowerCase() || 'inbox_queued';
@@ -74,6 +88,7 @@ function normalizeTransportSpec(rawSpec) {
     fallbackDisableEnv: src.fallbackDisableEnv ? String(src.fallbackDisableEnv).trim() : '',
     envFlag: src.envFlag ? String(src.envFlag).trim() : '',
     binEnv: src.binEnv ? String(src.binEnv).trim() : '',
+    extraArgsEnv: src.extraArgsEnv ? String(src.extraArgsEnv).trim() : '',
     defaultCmd: src.defaultCmd ? String(src.defaultCmd).trim() : '',
     wakeupArgs: Array.isArray(src.wakeupArgs) ? src.wakeupArgs.map((a) => String(a)) : [],
     wakeupPrompt: src.wakeupPrompt ? String(src.wakeupPrompt) : '',
@@ -248,16 +263,26 @@ async function dispatchAgentApiMode(ctx, harness, spec) {
 }
 
 async function dispatchInboxQueuedMode(ctx, harness, spec) {
-  const { conversationId = '', cwd = '', env = process.env, spawnWakeupFn = spawnDetachedWakeup } = ctx;
+  const { devLeadHome = '', conversationId = '', cwd = '', env = process.env, spawnWakeupFn = spawnDetachedWakeup } = ctx;
   const queued = await enqueueIntoSqliteInbox(ctx, { harness });
 
   if (spec.envFlag && isTruthyEnv(env?.[spec.envFlag]) && isSafeSessionId(conversationId)) {
     const bin = ((spec.binEnv && env?.[spec.binEnv]) || spec.defaultCmd || harness).trim() || harness;
     const nudge = spec.wakeupPrompt || DEFAULT_WAKEUP_PROMPT;
-    const wakeArgs = (spec.wakeupArgs || []).map((tok) =>
-      tok.replaceAll('{sessionId}', conversationId).replaceAll('{nudge}', nudge),
-    );
-    const wakeup = spawnWakeupFn(bin, wakeArgs, { env, cwd });
+    const extraArgs = spec.extraArgsEnv ? parseExtraWakeupArgs(env?.[spec.extraArgsEnv]) : [];
+    const wakeArgs = [];
+    let splicedExtra = false;
+    for (const tok of spec.wakeupArgs || []) {
+      if (tok === '{extraArgs}') {
+        wakeArgs.push(...extraArgs);
+        splicedExtra = true;
+      } else {
+        wakeArgs.push(tok.replaceAll('{sessionId}', conversationId).replaceAll('{nudge}', nudge));
+      }
+    }
+    if (!splicedExtra && extraArgs.length > 0) wakeArgs.push(...extraArgs);
+    const wakeEnv = devLeadHome ? { ...env, DEV_LEAD_HOME: devLeadHome } : env;
+    const wakeup = spawnWakeupFn(bin, wakeArgs, { env: wakeEnv, cwd });
     queued.result.wakeupSpawned = Boolean(wakeup?.spawned);
     queued.result.wakeupCommand = bin;
   }

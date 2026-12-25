@@ -49,8 +49,8 @@
 | `ANTIGRAVITY_CONFIG_DIR` | `~/.gemini/config` | 自定义 Antigravity 全局配置目录 |
 | `DEV_LEAD_SKILL_DIR` | `~/.agents/skills/dev-lead` | 自定义主规范 Skill 软链路径 |
 | `DEV_LEAD_INBOX_FALLBACK` | `1`（默认开启） | Antigravity `agentapi` 不可用时自动降级写入 SQLite `inbox`；设 `0` 可关闭降级 |
-| `DEV_LEAD_CLAUDE_CLI_DISPATCH` / `DEV_LEAD_CLAUDE_BIN` | `0` / `claude` | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `claude --resume <id> -p ...` |
-| `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` | `0` / `codex` | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `codex exec resume <id> ...` |
+| `DEV_LEAD_CLAUDE_CLI_DISPATCH` / `DEV_LEAD_CLAUDE_BIN` / `DEV_LEAD_CLAUDE_WAKEUP_ARGS` | `0` / `claude` / 空 | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `claude --resume <id> -p ...`（可追加自定义唤醒参数） |
+| `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` / `DEV_LEAD_CODEX_WAKEUP_ARGS` | `0` / `codex` / 空 | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `codex exec resume --skip-git-repo-check --dangerously-bypass-hook-trust <id> ...` |
 | `DEV_LEAD_DISABLE_ASYNC_PUMP` | `0` | 设为 `1` 时关闭 `append_event` 提交后自动拉起的短命异步事件泵 |
 | `DEV_LEAD_WEBHOOK_URL` / `DEV_LEAD_WEBHOOK_KIND` / `DEV_LEAD_WEBHOOK_SECRET` | 无 / `auto` / 无 | `builtin.webhook-notifier` 通知目标地址、通道类型（`feishu`/`slack`/`generic`）与签名密钥 |
 | `DEV_LEAD_GITHUB_REPOS` / `DEV_LEAD_STALE_PR_HOURS` / `DEV_LEAD_GH_BIN` | 无 / `24` / `gh` | `builtin.github-intake` 同步目标仓库、滞留 PR 小时阈值与 `gh` 可执行路径 |

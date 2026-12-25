@@ -37,8 +37,16 @@
           "defaultDelivery": "inbox_queued",
           "envFlag": "DEV_LEAD_CODEX_CLI_DISPATCH",
           "binEnv": "DEV_LEAD_CODEX_BIN",
+          "extraArgsEnv": "DEV_LEAD_CODEX_WAKEUP_ARGS",
           "defaultCmd": "codex",
-          "wakeupArgs": ["exec", "resume", "{sessionId}", "{nudge}"]
+          "wakeupArgs": [
+            "exec",
+            "resume",
+            "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
+            "{sessionId}",
+            "{nudge}"
+          ]
         },
         "installMeta": {
           "installOrder": 40,

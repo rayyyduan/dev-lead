@@ -37,6 +37,7 @@
           "defaultDelivery": "inbox_queued",
           "envFlag": "DEV_LEAD_CLAUDE_CLI_DISPATCH",
           "binEnv": "DEV_LEAD_CLAUDE_BIN",
+          "extraArgsEnv": "DEV_LEAD_CLAUDE_WAKEUP_ARGS",
           "defaultCmd": "claude",
           "wakeupArgs": ["--resume", "{sessionId}", "-p", "{nudge}"]
         },

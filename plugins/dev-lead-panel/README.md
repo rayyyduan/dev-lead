@@ -92,6 +92,6 @@ Self-contained "Decision Workbench + Watchdog Health Radar + Controlled 4-Slot P
 | `DEV_LEAD_UPDATE_BRANCH` | `main` / `master` | 允许执行快进自动更新的受控分支名 |
 | `DEV_LEAD_SUPERVISED` | 自动检测宿主环境 | 显式声明是否处于托管重启环境（`0` 禁止自退出，`1` 允许托管重启） |
 | `DEV_LEAD_INBOX_FALLBACK` | `1`（默认开启） | Antigravity `agentapi` 失败时自动降级写入 SQLite `inbox`；设为 `0` 可关闭降级 |
-| `DEV_LEAD_CLAUDE_CLI_DISPATCH` / `DEV_LEAD_CLAUDE_BIN` | `0` / `claude` | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `claude --resume` |
-| `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` | `0` / `codex` | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `codex exec resume` |
+| `DEV_LEAD_CLAUDE_CLI_DISPATCH` / `DEV_LEAD_CLAUDE_BIN` / `DEV_LEAD_CLAUDE_WAKEUP_ARGS` | `0` / `claude` / 空 | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `claude --resume`（支持追加自定义参数） |
+| `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` / `DEV_LEAD_CODEX_WAKEUP_ARGS` | `0` / `codex` / 空 | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `codex exec resume --skip-git-repo-check --dangerously-bypass-hook-trust` |
 | `DEV_LEAD_DISABLE_ASYNC_PUMP` | `0` | 设为 `1` 时关闭内核事件写入后的短命异步事件泵 |

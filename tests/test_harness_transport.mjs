@@ -265,6 +265,37 @@ setTimeout(() => {}, 1500);
       assert.equal(drainedClaude.length, 1);
       assert.equal(drainedClaude[0].message, '[拍板 P1] 执行方案 A');
       assert.equal(drainViaPythonStore(home, 'claude-lead').length, 0);
+
+      // Codex wakeup passes non-interactive hook-trust & repo-check flags, propagates DEV_LEAD_HOME, and supports extraArgsEnv
+      const codexWakeCalls = [];
+      const codexWakeRes = await dispatchDecision({
+        devLeadHome: home,
+        leadName: 'codex-lead',
+        conversationId: 'codex-thread-88',
+        harness: 'codex',
+        message: '[拍板 P2] 唤醒 Codex',
+        decisionId: 'P2',
+        env: {
+          ...process.env,
+          DEV_LEAD_CODEX_CLI_DISPATCH: '1',
+          DEV_LEAD_CODEX_BIN: '/opt/bin/codex',
+          DEV_LEAD_CODEX_WAKEUP_ARGS: '["--json"]',
+        },
+        spawnWakeupFn: (bin, args, opts) => {
+          codexWakeCalls.push({ bin, args, opts });
+          return { spawned: true, pid: 7777, command: bin, args };
+        },
+      });
+      assert.equal(codexWakeRes.result.wakeupSpawned, true);
+      assert.equal(codexWakeCalls.length, 1);
+      assert.equal(codexWakeCalls[0].bin, '/opt/bin/codex');
+      assert.equal(codexWakeCalls[0].args[0], 'exec');
+      assert.equal(codexWakeCalls[0].args[1], 'resume');
+      assert.ok(codexWakeCalls[0].args.includes('--skip-git-repo-check'));
+      assert.ok(codexWakeCalls[0].args.includes('--dangerously-bypass-hook-trust'));
+      assert.ok(codexWakeCalls[0].args.includes('codex-thread-88'));
+      assert.ok(codexWakeCalls[0].args.includes('--json'));
+      assert.equal(codexWakeCalls[0].opts.env.DEV_LEAD_HOME, home);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
