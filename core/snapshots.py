@@ -1,0 +1,349 @@
+"""Pure read-only JSON snapshot builders 100% compatible with v0.4.0 panel frontend.
+
+Builds `/api/decisions` (`build_decisions_snapshot`) and `/api/overview`
+(`build_overview_snapshot`) directly from `dev-lead.db` + disk `reports/*.summary.md`.
+NEVER writes to DB or disk during reads.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .schema import open_db
+from .store import get_session_binding, list_decisions, list_events, list_instances, list_tasks
+from .utils import DEFAULT_HARNESS, db_path_for, is_valid_instance_name, ms_to_iso, now_ms, resolve_home
+from .watchdog import evaluate_instance_health, read_recent_summaries
+
+
+def _resolve_current_lead(
+    conn: sqlite3.Connection | None,
+    instances: list[dict[str, Any]],
+    conversation_id: str,
+) -> tuple[str | None, str | None]:
+    conv = str(conversation_id or "").strip()
+    if not conv:
+        return None, None
+    for inst in instances:
+        if inst["owner_session"] == conv:
+            return inst["name"], "owner"
+    if conn is not None:
+        binding = get_session_binding(conn, conv)
+        if binding and any(inst["name"] == binding["lead_name"] for inst in instances):
+            return binding["lead_name"], "session"
+    return None, None
+
+
+def _resolve_scope(current_lead: str | None, scope_param: str, lead_param: str) -> tuple[str, str | None]:
+    sp = str(scope_param or "").strip()
+    lp = str(lead_param or "").strip()
+    if sp in ("current", "all"):
+        scope = sp
+    elif lp and is_valid_instance_name(lp):
+        scope = "lead"
+    elif current_lead:
+        scope = "current"
+    else:
+        scope = "all"
+
+    if lp and is_valid_instance_name(lp):
+        return scope, lp
+    if scope == "current":
+        return scope, current_lead
+    return scope, None
+
+
+def _matches_lead(lead_name: str, scope: str, active_filter: str | None, lead_param: str) -> bool:
+    if lead_param and is_valid_instance_name(lead_param):
+        return lead_name == lead_param
+    if scope == "current":
+        return bool(active_filter and lead_name == active_filter)
+    return True
+
+
+def _format_decision_item(dec: dict[str, Any], inst: dict[str, Any], ref_ms: int) -> dict[str, Any]:
+    snooze_until = dec.get("snoozed_until_ms")
+    is_snoozed = isinstance(snooze_until, int) and snooze_until > ref_ms
+    raw_ack = dec.get("pending_ack")
+    is_in_flight = isinstance(raw_ack, dict) and isinstance(raw_ack.get("expiresAtMs"), (int, float)) and raw_ack["expiresAtMs"] > ref_ms
+    issue = {"id": dec["issue_id"], "url": dec["issue_url"] or None} if dec.get("issue_id") else None
+    return {
+        "id": dec["id"],
+        "key": dec["key"],
+        "leadName": dec["lead_name"],
+        "owner": inst["owner_session"] or "",
+        "harness": inst["owner_harness"] or DEFAULT_HARNESS,
+        "decisionId": dec["decision_id"],
+        "title": dec["title"],
+        "body": dec["body"],
+        "bodyLines": dec["body_lines"],
+        "issue": issue,
+        "sinceMs": dec["since_ms"],
+        "sinceIso": ms_to_iso(dec["since_ms"]),
+        "sinceSource": dec["since_source"],
+        "options": dec["options"],
+        "evidences": dec["evidences"],
+        "rawMarkdown": dec["raw_markdown"],
+        "snoozedUntilMs": snooze_until if is_snoozed else None,
+        "pendingAck": {
+            "sentAtMs": int(raw_ack["sentAtMs"]),
+            "expiresAtMs": int(raw_ack["expiresAtMs"]),
+            "delivery": str(raw_ack.get("delivery") or ""),
+            "selectedOption": str(raw_ack.get("selectedOption") or ""),
+            "note": str(raw_ack.get("note") or ""),
+        } if is_in_flight else None,
+    }
+
+
+def _count_buckets(inst: dict[str, Any], decisions: list[dict[str, Any]], ref_ms: int) -> dict[str, Any]:
+    pending_count = snoozed_count = in_flight_count = 0
+    oldest_since: int | None = None
+    enriched: list[dict[str, Any]] = []
+    for dec in decisions:
+        item = _format_decision_item(dec, inst, ref_ms)
+        enriched.append(item)
+        if item["pendingAck"]:
+            in_flight_count += 1
+        elif item["snoozedUntilMs"] and item["snoozedUntilMs"] > ref_ms:
+            snoozed_count += 1
+        else:
+            pending_count += 1
+            if oldest_since is None or item["sinceMs"] < oldest_since:
+                oldest_since = item["sinceMs"]
+    return {
+        "pendingCount": pending_count,
+        "snoozedCount": snoozed_count,
+        "inFlightCount": in_flight_count,
+        "oldestSinceMs": oldest_since,
+        "enriched": enriched,
+    }
+
+
+def _sort_oldest_first(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(items, key=lambda d: (d["sinceMs"], d["leadName"], d["decisionId"]))
+
+
+def build_decisions_snapshot(
+    home: str | Path,
+    *,
+    conversation_id: str = "",
+    scope_param: str = "",
+    lead_param: str = "",
+    include_snoozed: bool = False,
+    include_in_flight: bool = False,
+    panel_url: str = "",
+    now_ms_val: int | None = None,
+) -> dict[str, Any]:
+    """Pure read builder matching v0.4.0 `GET /api/decisions` JSON contract 100%."""
+    home_path = resolve_home(home)
+    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
+    conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
+    try:
+        instances = list_instances(conn) if conn is not None else []
+        current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
+        scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
+
+        all_decisions: list[dict[str, Any]] = []
+        instances_meta: list[dict[str, Any]] = []
+
+        for inst in instances:
+            name = inst["name"]
+            pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
+            active_tasks = list_tasks(conn, name, status="active") if conn is not None else []
+            counts = _count_buckets(inst, pending_rows, ref_ms)
+            all_decisions.extend(counts["enriched"])
+
+            health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if (conn is not None and active_tasks) else None
+            alert_count = int(health["alertCount"]) if health else 0
+
+            instances_meta.append({
+                "name": name,
+                "owner": inst["owner_session"],
+                "harness": inst["owner_harness"] or DEFAULT_HARNESS,
+                "header": inst["header"],
+                "updatedAt": inst["updated_at_text"],
+                "scope": inst["scope"],
+                "role": inst["role"],
+                "isCurrent": bool(current_lead and name == current_lead),
+                "pendingCount": counts["pendingCount"],
+                "snoozedCount": counts["snoozedCount"],
+                "inFlightCount": counts["inFlightCount"],
+                "oldestSinceMs": counts["oldestSinceMs"],
+                "inProgressCount": len(active_tasks),
+                "monitorCount": len(inst["monitors"]),
+                "alertCount": alert_count,
+            })
+
+        scoped_decisions = [d for d in all_decisions if _matches_lead(d["leadName"], scope, active_filter, lead_param)]
+        total_in_prog_all = sum(i["inProgressCount"] for i in instances_meta)
+        total_in_prog = sum(i["inProgressCount"] for i in instances_meta if _matches_lead(i["name"], scope, active_filter, lead_param))
+        total_alerts_all = sum(i["alertCount"] for i in instances_meta)
+        total_alerts = sum(i["alertCount"] for i in instances_meta if _matches_lead(i["name"], scope, active_filter, lead_param))
+
+        active_scope: list[dict[str, Any]] = []
+        snoozed_scope: list[dict[str, Any]] = []
+        in_flight_scope: list[dict[str, Any]] = []
+        for dec in scoped_decisions:
+            if dec["pendingAck"]:
+                in_flight_scope.append(dec)
+            elif dec["snoozedUntilMs"] and dec["snoozedUntilMs"] > ref_ms:
+                snoozed_scope.append(dec)
+            else:
+                active_scope.append(dec)
+
+        active_scope = _sort_oldest_first(active_scope)
+        snoozed_scope.sort(key=lambda d: d["snoozedUntilMs"] or 0)
+        in_flight_scope.sort(key=lambda d: (d["pendingAck"] or {}).get("sentAtMs", 0))
+
+        visible = list(active_scope)
+        if include_snoozed:
+            visible.extend(snoozed_scope)
+        if include_in_flight:
+            visible.extend(in_flight_scope)
+        if include_snoozed or include_in_flight:
+            visible = _sort_oldest_first(visible)
+
+        def _is_actionable(d: dict[str, Any]) -> bool:
+            return not d["pendingAck"] and not (d["snoozedUntilMs"] and d["snoozedUntilMs"] > ref_ms)
+
+        total_pending_all = sum(1 for d in all_decisions if _is_actionable(d))
+        other_pending = (
+            sum(1 for d in all_decisions if d["leadName"] != active_filter and _is_actionable(d))
+            if (scope in ("current", "lead") and active_filter)
+            else 0
+        )
+
+        return {
+            "ok": True,
+            "nowMs": ref_ms,
+            "conversationId": conversation_id or None,
+            "currentLead": current_lead,
+            "matchSource": match_source,
+            "scope": scope,
+            "activeLeadFilter": active_filter,
+            "panelUrl": panel_url or None,
+            "instances": instances_meta,
+            "decisions": visible,
+            "snoozedCount": len(snoozed_scope),
+            "snoozedItems": [
+                {
+                    "key": d["key"], "leadName": d["leadName"], "decisionId": d["decisionId"],
+                    "title": d["title"], "harness": d["harness"], "sinceMs": d["sinceMs"], "untilMs": d["snoozedUntilMs"],
+                }
+                for d in snoozed_scope
+            ],
+            "nextSnoozeUntilMs": snoozed_scope[0]["snoozedUntilMs"] if snoozed_scope else None,
+            "inFlightCount": len(in_flight_scope),
+            "inFlightItems": [
+                {
+                    "key": d["key"], "leadName": d["leadName"], "decisionId": d["decisionId"],
+                    "title": d["title"], "owner": d["owner"], "harness": d["harness"],
+                    "delivery": d["pendingAck"]["delivery"], "sentAtMs": d["pendingAck"]["sentAtMs"],
+                    "expiresAtMs": d["pendingAck"]["expiresAtMs"],
+                    "selectedOption": d["pendingAck"]["selectedOption"], "note": d["pendingAck"]["note"],
+                }
+                for d in in_flight_scope
+            ],
+            "totalPendingAll": total_pending_all,
+            "otherInstancesPendingCount": other_pending,
+            "totalInProgress": total_in_prog,
+            "totalInProgressAll": total_in_prog_all,
+            "totalAlerts": total_alerts,
+            "totalAlertsAll": total_alerts_all,
+        }
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def build_overview_snapshot(
+    home: str | Path,
+    *,
+    conversation_id: str = "",
+    scope_param: str = "",
+    lead_param: str = "",
+    now_ms_val: int | None = None,
+) -> dict[str, Any]:
+    """Pure read builder matching v0.4.0 `GET /api/overview` JSON contract 100%."""
+    home_path = resolve_home(home)
+    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
+    conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
+    try:
+        instances = list_instances(conn) if conn is not None else []
+        current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
+        scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
+
+        tot_ip = tot_ip_all = tot_mon = tot_mon_all = tot_al = tot_al_all = 0
+        scoped_instances: list[dict[str, Any]] = []
+
+        for inst in instances:
+            name = inst["name"]
+            health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if conn is not None else {
+                "tasks": [], "readyToCollectCount": 0, "stalledCount": 0, "blockedCount": 0,
+                "nextReadyCount": 0, "activeCount": 0, "needsAttention": False, "alerts": [], "alertCount": 0,
+            }
+            ip_count = len(health["tasks"])
+            mon_count = len(inst["monitors"])
+            al_count = int(health["alertCount"])
+            tot_ip_all += ip_count
+            tot_mon_all += mon_count
+            tot_al_all += al_count
+
+            if not _matches_lead(name, scope, active_filter, lead_param):
+                continue
+            tot_ip += ip_count
+            tot_mon += mon_count
+            tot_al += al_count
+
+            pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
+            counts = _count_buckets(inst, pending_rows, ref_ms)
+            scoped_instances.append({
+                "name": name,
+                "owner": inst["owner_session"],
+                "harness": inst["owner_harness"] or DEFAULT_HARNESS,
+                "header": inst["header"],
+                "updatedAt": inst["updated_at_text"],
+                "scope": inst["scope"],
+                "role": inst["role"],
+                "stateMtimeMs": inst["updated_at_ms"],
+                "isCurrent": bool(current_lead and name == current_lead),
+                "pendingCount": counts["pendingCount"],
+                "inFlightCount": counts["inFlightCount"],
+                "snoozedCount": counts["snoozedCount"],
+                "workspace": inst["workspace"],
+                "monitors": inst["monitors"],
+                "inProgress": health["tasks"],
+                "recentSummaries": read_recent_summaries(home_path, name, limit=4),
+                "health": {
+                    "readyToCollectCount": health["readyToCollectCount"],
+                    "stalledCount": health["stalledCount"],
+                    "blockedCount": health["blockedCount"],
+                    "nextReadyCount": health["nextReadyCount"],
+                    "activeCount": health["activeCount"],
+                    "needsAttention": health["needsAttention"],
+                    "alerts": health["alerts"],
+                },
+                "recentEvents": list_events(conn, name, limit=6) if conn is not None else [],
+            })
+
+        scoped_instances.sort(key=lambda item: (0 if item["isCurrent"] else 1, item["name"]))
+        return {
+            "ok": True,
+            "nowMs": ref_ms,
+            "conversationId": conversation_id or None,
+            "currentLead": current_lead,
+            "matchSource": match_source,
+            "scope": scope,
+            "activeLeadFilter": active_filter,
+            "instances": scoped_instances,
+            "totalInProgress": tot_ip,
+            "totalInProgressAll": tot_ip_all,
+            "totalMonitors": tot_mon,
+            "totalMonitorsAll": tot_mon_all,
+            "totalAlerts": tot_al,
+            "totalAlertsAll": tot_al_all,
+        }
+    finally:
+        if conn is not None:
+            conn.close()

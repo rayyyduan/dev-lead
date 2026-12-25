@@ -1,0 +1,303 @@
+"""CLI subcommand execution handlers for the Layer 1 SQLite WAL kernel."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from .gate import evaluate_pre_tool_use
+from .migration import ensure_migrated
+from .router import dispatch_to_lead, handoff, intake
+from .schema import open_db
+from .snapshots import build_decisions_snapshot, build_overview_snapshot
+from .store import (
+    append_event, bind_session, claim_owner, clear_pending_ack, complete_task,
+    create_decision, create_task, delete_decision, delete_instance, delete_task,
+    drain_inbox, enqueue_inbox, get_decision, get_instance, get_owner, get_task,
+    list_decisions, list_events, list_instances, list_tasks, mark_session_renamed,
+    resolve_decision, set_pending_ack, snooze_decision, unsnooze_decision,
+    update_decision, update_task, upsert_instance,
+)
+from .utils import DEFAULT_HARNESS, format_decision_message, parse_timestamp_ms
+
+
+def _jparse(raw: str | None, default: Any) -> Any:
+    if raw is None or not str(raw).strip():
+        return default
+    return json.loads(raw)
+
+
+def _split_csv(items: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for raw in items or []:
+        for part in str(raw).replace("，", ",").split(","):
+            if part.strip():
+                out.append(part.strip())
+    return out
+
+
+def _cmd_decision_submit(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        ref = args.key or args.decision_id or ""
+        lead = (args.lead or "").strip()
+        if not lead and "::" in ref:
+            lead = ref.split("::", 1)[0].strip()
+        dec = get_decision(conn, ref, lead_name=lead or None)
+        dec_id = dec["decision_id"] if dec else (args.decision_id or (ref.split("::", 1)[1] if "::" in ref else ""))
+        lead_name = dec["lead_name"] if dec else lead
+        title = args.title or (dec["title"] if dec else "")
+        msg = (args.message or "").strip() or format_decision_message(dec_id, title, args.option or "", args.note or "")
+        if not msg:
+            raise ValueError("Decision message, option, or note must not be empty")
+        owner_info = get_owner(conn, lead_name) if lead_name else None
+        owner_sid = args.owner or (owner_info["owner_session"] if owner_info else "")
+        harness = args.harness or (owner_info["owner_harness"] if owner_info else DEFAULT_HARNESS)
+        delivery = args.delivery or ("inbox_queued" if args.enqueue_inbox else "direct")
+
+        inbox_id = None
+        if args.resolve and dec:
+            resolve_decision(conn, home, dec["id"], selected_option=args.option or "", note=args.note or "")
+        elif dec:
+            set_pending_ack(
+                conn, home, dec["id"], delivery=delivery, selected_option=args.option or "",
+                note=args.note or "", owner=owner_sid, harness=harness,
+            )
+        if (args.enqueue_inbox or delivery == "inbox_queued") and lead_name:
+            item = enqueue_inbox(
+                conn, home, lead_name, msg, source="panel", title=title, decision_id=dec_id,
+                meta={"selectedOption": args.option or "", "note": args.note or "", "delivery": delivery},
+            )
+            inbox_id = item["id"]
+        if lead_name:
+            append_event(
+                conn, home, lead_name, "decision_sent",
+                {
+                    "decisionId": dec_id or None, "title": title, "selectedOption": args.option or "",
+                    "note": args.note or "", "conversationId": owner_sid, "harness": harness, "delivery": delivery,
+                },
+            )
+        return {
+            "ok": True, "leadName": lead_name or None, "decisionId": dec_id or None,
+            "key": f"{lead_name}::{dec_id}" if (lead_name and dec_id) else (ref or None),
+            "message": msg, "delivery": delivery, "inboxId": inbox_id,
+        }
+    finally:
+        conn.close()
+
+
+def _cmd_decision_snooze(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        ref = args.key or args.decision_id or ""
+        if args.unsnooze:
+            restored = unsnooze_decision(conn, home, ref or None, lead_name=args.lead or None, all_items=args.all)
+            return {"ok": True, "restoredCount": restored}
+        updated = snooze_decision(conn, home, ref, lead_name=args.lead or None, duration=args.duration, until_ms=args.until_ms)
+        if updated is None:
+            raise FileNotFoundError(f"Decision not found: {ref}")
+        append_event(
+            conn, home, updated["lead_name"], "decision_snoozed",
+            {"key": updated["key"], "decisionId": updated["decision_id"], "duration": args.duration or "custom", "untilMs": updated["snoozed_until_ms"]},
+        )
+        return {"ok": True, "key": updated["key"], "untilMs": updated["snoozed_until_ms"]}
+    finally:
+        conn.close()
+
+
+def _cmd_pending_ack_clear(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        ref = args.key or args.decision_id or ""
+        cleared = clear_pending_ack(conn, home, ref or None, lead_name=args.lead or None, all_items=args.all)
+        target_lead = (args.lead or (ref.split("::", 1)[0] if "::" in ref else "")).strip()
+        if cleared > 0 and target_lead:
+            append_event(
+                conn, home, target_lead, "ack_cleared",
+                {"key": ref or None, "all": bool(args.all), "clearedCount": cleared},
+            )
+        return {"ok": True, "clearedCount": cleared}
+    finally:
+        conn.close()
+
+
+def _cmd_instance(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        act = args.action
+        if act == "list":
+            return {"ok": True, "instances": list_instances(conn)}
+        if act == "get":
+            inst = get_instance(conn, args.name)
+            return {"ok": inst is not None, "instance": inst}
+        if act == "delete":
+            return {"ok": True, "deleted": delete_instance(conn, home, args.name)}
+        if act == "claim-owner":
+            return {"ok": True, "owner": claim_owner(conn, home, args.name, args.session_id, harness=args.harness, cwd=args.cwd or "")}
+        if act == "get-owner":
+            owner = get_owner(conn, args.name)
+            return {"ok": owner is not None, "owner": owner}
+        if act == "bind-session":
+            return {"ok": True, "binding": bind_session(conn, home, args.session_id, args.name, harness=args.harness)}
+        if act == "mark-renamed":
+            res = mark_session_renamed(conn, home, args.session_id, args.name, harness=args.harness)
+            return {"ok": res is not None, "binding": res}
+        inst = upsert_instance(
+            conn, home, args.name, role=args.role, scope=args.scope,
+            repos=_split_csv(args.repo) if args.repo is not None else None,
+            keywords=_split_csv(args.keyword) if args.keyword is not None else None,
+            header=args.header, workspace=args.workspace,
+            monitors=args.monitor if args.monitor is not None else None,
+            key_decisions=args.key_decision if args.key_decision is not None else None,
+        )
+        return {"ok": True, "instance": inst}
+    finally:
+        conn.close()
+
+
+def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        act = args.action
+        if act == "list":
+            return {"ok": True, "tasks": list_tasks(conn, args.lead or None, status=args.status or None)}
+        if act == "get":
+            task = get_task(conn, args.task_id)
+            return {"ok": task is not None, "task": task}
+        if act == "delete":
+            return {"ok": True, "deleted": delete_task(conn, home, args.task_id)}
+        if act == "complete":
+            task = complete_task(conn, home, args.task_id, status=args.status or "done")
+            return {"ok": task is not None, "task": task}
+        started_ms = parse_timestamp_ms(args.started_at) if args.started_at else None
+        if act == "create":
+            task = create_task(
+                conn, home, args.lead, args.title, task_id=args.task_id or None, code=args.code or "",
+                ext_ref=args.ext_ref or None, agent_id=args.agent_id or "", model_tier=args.model_tier or "",
+                summary_path=args.summary_path or "", depends_on=_split_csv(args.depends_on),
+                sublines=args.subline or [], queued=bool(args.queued), started_at_ms=started_ms,
+            )
+            return {"ok": True, "task": task}
+        fields: dict[str, Any] = {}
+        for k in ("code", "title", "status", "agent_id", "model_tier", "summary_path", "ext_ref"):
+            v = getattr(args, k, None)
+            if v is not None:
+                fields[k] = v
+        if args.depends_on is not None:
+            fields["depends_on"] = _split_csv(args.depends_on)
+        if args.subline is not None:
+            fields["sublines"] = args.subline
+        if args.queued is not None:
+            fields["queued"] = bool(args.queued)
+        if started_ms is not None:
+            fields["started_at_ms"] = started_ms
+        task = update_task(conn, home, args.task_id, **fields)
+        return {"ok": task is not None, "task": task}
+    finally:
+        conn.close()
+
+
+def _cmd_decision(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        act = args.action
+        if act == "list":
+            return {"ok": True, "decisions": list_decisions(conn, args.lead or None, status=args.status or None)}
+        if act == "delete":
+            return {"ok": True, "deleted": delete_decision(conn, home, args.decision_id, lead_name=args.lead or None)}
+        if act == "resolve":
+            dec = resolve_decision(conn, home, args.decision_id, lead_name=args.lead or None, selected_option=args.option or "", note=args.note or "")
+            return {"ok": dec is not None, "decision": dec}
+        if act == "create":
+            dec = create_decision(
+                conn, home, args.lead, args.title, decision_id=args.decision_id or None,
+                body=args.body or "", issue_id=args.issue_id or "", issue_url=args.issue_url or "",
+                options=_jparse(args.options_json, []), evidences=_jparse(args.evidences_json, []),
+                since_ms=args.since_ms,
+            )
+            return {"ok": True, "decision": dec}
+        fields: dict[str, Any] = {}
+        for k in ("title", "body", "issue_id", "issue_url", "status"):
+            v = getattr(args, k, None)
+            if v is not None:
+                fields[k] = v
+        if args.options_json is not None:
+            fields["options"] = _jparse(args.options_json, [])
+        if args.evidences_json is not None:
+            fields["evidences"] = _jparse(args.evidences_json, [])
+        dec = update_decision(conn, home, args.decision_id, lead_name=args.lead or None, **fields)
+        return {"ok": dec is not None, "decision": dec}
+    finally:
+        conn.close()
+
+
+def _cmd_events(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        if args.action == "append":
+            ev = append_event(conn, home, args.lead, args.event_type, _jparse(args.payload_json, {}), ts_ms=args.ts_ms)
+            return {"ok": True, "event": ev}
+        return {"ok": True, "events": list_events(conn, args.lead or None, limit=args.limit)}
+    finally:
+        conn.close()
+
+
+def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    cmd = args.subcmd
+    if cmd == "migrate":
+        return ensure_migrated(home, force=args.force)
+    if cmd == "decisions-snapshot":
+        return build_decisions_snapshot(
+            home, conversation_id=args.conversation_id, scope_param=args.scope, lead_param=args.lead,
+            include_snoozed=args.include_snoozed, include_in_flight=args.include_in_flight,
+            panel_url=args.panel_url, now_ms_val=args.now_ms,
+        )
+    if cmd == "overview-snapshot":
+        return build_overview_snapshot(
+            home, conversation_id=args.conversation_id, scope_param=args.scope,
+            lead_param=args.lead, now_ms_val=args.now_ms,
+        )
+    if cmd == "decision-submit":
+        return _cmd_decision_submit(home, args)
+    if cmd == "decision-snooze":
+        return _cmd_decision_snooze(home, args)
+    if cmd == "pending-ack-clear":
+        return _cmd_pending_ack_clear(home, args)
+    if cmd == "instance":
+        return _cmd_instance(home, args)
+    if cmd == "task":
+        return _cmd_task(home, args)
+    if cmd == "decision":
+        return _cmd_decision(home, args)
+    if cmd == "intake":
+        return intake(
+            home, args.ext_ref, args.title, target_lead=args.target_lead, body=args.body,
+            source=args.source, meta=_jparse(args.meta_json, None), cwd=args.cwd, code=args.code,
+        )
+    if cmd == "handoff":
+        return handoff(home, args.ext_ref, args.from_lead, args.to_lead, note=args.note)
+    if cmd == "dispatch":
+        return dispatch_to_lead(
+            home, args.from_lead, args.to_lead, args.title, body=args.body,
+            ext_ref=args.ext_ref, task_id=args.task_id, depends_on=_split_csv(args.depends_on),
+        )
+    if cmd == "inbox-drain":
+        conn = open_db(home)
+        try:
+            items = drain_inbox(conn, home, args.lead)
+        finally:
+            conn.close()
+        return {"ok": True, "lead": args.lead, "count": len(items), "items": items}
+    if cmd == "events":
+        return _cmd_events(home, args)
+    if cmd == "gate":
+        if args.tool_input_json is not None:
+            tool_input = _jparse(args.tool_input_json, {})
+        else:
+            import sys
+            raw_stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+            tool_input = _jparse(raw_stdin, {}) if raw_stdin.strip() else {}
+        return evaluate_pre_tool_use(home, args.session_id, args.harness, args.tool_name, tool_input)
+    raise ValueError(f"Unknown subcommand: {cmd}")

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Unified JSON RPC / CLI entrypoint for the Layer 1 SQLite WAL kernel.
+
+Usage: `python3 core/cli.py --home <dir> <subcmd> [args...]`
+Zero external dependencies — Python 3.12 standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "core"
+
+from .cli_handlers import dispatch_cli_command
+from .utils import DEFAULT_HARNESS, resolve_home
+
+
+def build_parser() -> argparse.ArgumentParser:
+    home_parent = argparse.ArgumentParser(add_help=False)
+    home_parent.add_argument("--home", default=argparse.SUPPRESS, help="Override DEV_LEAD_HOME directory.")
+
+    parser = argparse.ArgumentParser(prog="core/cli.py", description="dev-lead SQLite WAL Kernel JSON RPC CLI")
+    parser.add_argument("--home", default=None, help="Override DEV_LEAD_HOME directory.")
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    p = sub.add_parser("migrate", parents=[home_parent])
+    p.add_argument("--force", action="store_true")
+
+    p = sub.add_parser("decisions-snapshot", parents=[home_parent])
+    p.add_argument("--conversation-id", default="")
+    p.add_argument("--scope", default="")
+    p.add_argument("--lead", default="")
+    p.add_argument("--include-snoozed", action="store_true")
+    p.add_argument("--include-in-flight", action="store_true")
+    p.add_argument("--panel-url", default="")
+    p.add_argument("--now-ms", type=int, default=None)
+
+    p = sub.add_parser("overview-snapshot", parents=[home_parent])
+    p.add_argument("--conversation-id", default="")
+    p.add_argument("--scope", default="")
+    p.add_argument("--lead", default="")
+    p.add_argument("--now-ms", type=int, default=None)
+
+    p = sub.add_parser("decision-submit", parents=[home_parent])
+    p.add_argument("--lead", default="")
+    p.add_argument("--decision-id", default="")
+    p.add_argument("--key", default="")
+    p.add_argument("--title", default="")
+    p.add_argument("--option", default="")
+    p.add_argument("--note", default="")
+    p.add_argument("--message", default="")
+    p.add_argument("--delivery", default="")
+    p.add_argument("--owner", default="")
+    p.add_argument("--harness", default="")
+    p.add_argument("--enqueue-inbox", action="store_true")
+    p.add_argument("--resolve", action="store_true")
+
+    p = sub.add_parser("decision-snooze", parents=[home_parent])
+    p.add_argument("--lead", default="")
+    p.add_argument("--decision-id", default="")
+    p.add_argument("--key", default="")
+    p.add_argument("--duration", default=None)
+    p.add_argument("--until-ms", type=int, default=None)
+    p.add_argument("--unsnooze", action="store_true")
+    p.add_argument("--all", action="store_true")
+
+    p = sub.add_parser("pending-ack-clear", parents=[home_parent])
+    p.add_argument("--lead", default="")
+    p.add_argument("--decision-id", default="")
+    p.add_argument("--key", default="")
+    p.add_argument("--all", action="store_true")
+
+    p = sub.add_parser("instance", parents=[home_parent])
+    p.add_argument("action", choices=("upsert", "get", "list", "delete", "claim-owner", "get-owner", "bind-session", "mark-renamed"))
+    p.add_argument("--name", default="")
+    p.add_argument("--role", default=None)
+    p.add_argument("--scope", default=None)
+    p.add_argument("--repo", action="append", default=None)
+    p.add_argument("--keyword", action="append", default=None)
+    p.add_argument("--header", default=None)
+    p.add_argument("--workspace", default=None)
+    p.add_argument("--monitor", action="append", default=None)
+    p.add_argument("--key-decision", action="append", default=None)
+    p.add_argument("--session-id", default="")
+    p.add_argument("--harness", default=DEFAULT_HARNESS)
+    p.add_argument("--cwd", default="")
+
+    p = sub.add_parser("task", parents=[home_parent])
+    p.add_argument("action", choices=("create", "update", "complete", "delete", "get", "list"))
+    p.add_argument("--task-id", default="")
+    p.add_argument("--lead", default="")
+    p.add_argument("--code", default=None)
+    p.add_argument("--title", default=None)
+    p.add_argument("--status", default=None)
+    p.add_argument("--ext-ref", default=None)
+    p.add_argument("--agent-id", default=None)
+    p.add_argument("--model-tier", default=None)
+    p.add_argument("--summary-path", default=None)
+    p.add_argument("--depends-on", action="append", default=None)
+    p.add_argument("--subline", action="append", default=None)
+    p.add_argument("--started-at", default=None)
+    p.add_argument("--queued", action=argparse.BooleanOptionalAction, default=None)
+
+    p = sub.add_parser("decision", parents=[home_parent])
+    p.add_argument("action", choices=("create", "update", "resolve", "delete", "list"))
+    p.add_argument("--lead", default="")
+    p.add_argument("--decision-id", default="")
+    p.add_argument("--title", default=None)
+    p.add_argument("--body", default=None)
+    p.add_argument("--issue-id", default=None)
+    p.add_argument("--issue-url", default=None)
+    p.add_argument("--options-json", default=None)
+    p.add_argument("--evidences-json", default=None)
+    p.add_argument("--since-ms", type=int, default=None)
+    p.add_argument("--status", default=None)
+    p.add_argument("--option", default="")
+    p.add_argument("--note", default="")
+
+    p = sub.add_parser("intake", parents=[home_parent])
+    p.add_argument("--ext-ref", required=True)
+    p.add_argument("--title", required=True)
+    p.add_argument("--target-lead", default=None)
+    p.add_argument("--body", default="")
+    p.add_argument("--source", default="")
+    p.add_argument("--cwd", default="")
+    p.add_argument("--code", default="")
+    p.add_argument("--meta-json", default=None)
+
+    p = sub.add_parser("handoff", parents=[home_parent])
+    p.add_argument("--ext-ref", required=True)
+    p.add_argument("--from", dest="from_lead", required=True)
+    p.add_argument("--to", dest="to_lead", required=True)
+    p.add_argument("--note", default="")
+
+    p = sub.add_parser("dispatch", parents=[home_parent])
+    p.add_argument("--from", dest="from_lead", default="meta")
+    p.add_argument("--to", dest="to_lead", required=True)
+    p.add_argument("--title", required=True)
+    p.add_argument("--body", default="")
+    p.add_argument("--ext-ref", default=None)
+    p.add_argument("--task-id", default="")
+    p.add_argument("--depends-on", action="append", default=None)
+
+    p = sub.add_parser("inbox-drain", parents=[home_parent])
+    p.add_argument("--lead", required=True)
+
+    p = sub.add_parser("events", parents=[home_parent])
+    p.add_argument("action", choices=("list", "append"))
+    p.add_argument("--lead", default="")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--type", dest="event_type", default="")
+    p.add_argument("--payload-json", default=None)
+    p.add_argument("--ts-ms", type=int, default=None)
+
+    p = sub.add_parser("gate", parents=[home_parent])
+    p.add_argument("--session-id", default="")
+    p.add_argument("--harness", default=DEFAULT_HARNESS)
+    p.add_argument("--tool-name", required=True)
+    p.add_argument("--tool-input-json", default=None)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    home = resolve_home(getattr(args, "home", None))
+    try:
+        result = dispatch_cli_command(home, args)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

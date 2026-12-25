@@ -1,0 +1,372 @@
+"""Unified transactional domain store facade (`instances`, `tasks`, `decisions`, `inbox`, `events`, `sessions`).
+
+Pure read APIs NEVER write to disk; write APIs run inside `BEGIN IMMEDIATE`,
+call `bump_rev`, and trigger one-way `projection.render_state_md` as needed.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .projection import render_state_md
+from .schema import bump_rev, tx
+from .store_comms import (
+    append_event, bind_session, drain_inbox, enqueue_inbox, get_meta,
+    get_session_binding, list_events, list_inbox, mark_session_renamed, set_meta,
+)
+from .store_decisions import (
+    clear_pending_ack, create_decision, delete_decision, get_decision, list_decisions,
+    resolve_decision, set_pending_ack, snooze_decision, unsnooze_decision, update_decision,
+)
+from .utils import (
+    DEFAULT_HARNESS, ROLE_LEAD, is_valid_instance_name, jdumps, jloads,
+    ms_to_local_minute, normalize_ext_ref, normalize_harness, normalize_role, now_ms,
+)
+
+__all__ = [
+    "append_event", "bind_session", "claim_owner", "clear_pending_ack", "complete_task",
+    "create_decision", "create_task", "delete_decision", "delete_instance", "delete_task",
+    "drain_inbox", "enqueue_inbox", "get_active_task_by_ext_ref", "get_decision",
+    "get_instance", "get_meta", "get_owner", "get_session_binding", "get_task",
+    "list_decisions", "list_events", "list_inbox", "list_instances", "list_tasks",
+    "mark_session_renamed", "resolve_decision", "set_meta", "set_pending_ack",
+    "snooze_decision", "unsnooze_decision", "update_decision", "update_task", "upsert_instance",
+]
+
+
+def _row_to_instance(row: sqlite3.Row) -> dict[str, Any]:
+    updated_ms = int(row["updated_at_ms"])
+    return {
+        "name": row["name"],
+        "role": row["role"],
+        "scope": row["scope"],
+        "repos": jloads(row["repos_json"], []),
+        "keywords": jloads(row["keywords_json"], []),
+        "header": row["header"],
+        "workspace": row["workspace"],
+        "monitors": jloads(row["monitors_json"], []),
+        "key_decisions": jloads(row["key_decisions_json"], []),
+        "owner_session": row["owner_session"],
+        "owner_harness": row["owner_harness"],
+        "owner_cwd": row["owner_cwd"],
+        "owner_updated_at_ms": int(row["owner_updated_at_ms"] or 0),
+        "updated_at_text": row["updated_at_text"] or (ms_to_local_minute(updated_ms) if updated_ms else ""),
+        "created_at_ms": int(row["created_at_ms"]),
+        "updated_at_ms": updated_ms,
+    }
+
+
+def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "lead_name": row["lead_name"],
+        "code": row["code"],
+        "title": row["title"],
+        "status": row["status"],
+        "ext_ref": row["ext_ref"] or "",
+        "agent_id": row["agent_id"],
+        "model_tier": row["model_tier"],
+        "summary_path": row["summary_path"],
+        "depends_on": jloads(row["depends_on_json"], []),
+        "sublines": jloads(row["sublines_json"], []),
+        "raw_text": row["raw_text"],
+        "queued": bool(row["queued"]),
+        "started_at_ms": row["started_at_ms"],
+        "started_source": row["started_source"],
+        "created_at_ms": int(row["created_at_ms"]),
+        "updated_at_ms": int(row["updated_at_ms"]),
+        "completed_at_ms": row["completed_at_ms"],
+    }
+
+
+def upsert_instance(
+    conn: sqlite3.Connection,
+    home: str | Path,
+    name: str,
+    *,
+    role: str | None = None,
+    scope: str | None = None,
+    repos: list[str] | None = None,
+    keywords: list[str] | None = None,
+    header: str | None = None,
+    workspace: str | None = None,
+    monitors: list[str] | None = None,
+    key_decisions: list[str] | None = None,
+    updated_at_text: str | None = None,
+    updated_at_ms: int | None = None,
+    project: bool = True,
+) -> dict[str, Any]:
+    clean_name = str(name or "").strip()
+    if not is_valid_instance_name(clean_name):
+        raise ValueError(f"Invalid instance name: {name!r}")
+    ts = now_ms() if updated_at_ms is None else int(updated_at_ms)
+    with tx(conn):
+        existing = conn.execute("SELECT * FROM instances WHERE name = ?", (clean_name,)).fetchone()
+        if existing is None:
+            conn.execute(
+                """
+                INSERT INTO instances (
+                    name, role, scope, repos_json, keywords_json, header, workspace,
+                    monitors_json, key_decisions_json, updated_at_text, created_at_ms, updated_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    normalize_role(role) if role is not None else ROLE_LEAD,
+                    (scope or "").strip(),
+                    jdumps(repos or []),
+                    jdumps(keywords or []),
+                    (header or "").strip(),
+                    (workspace or "").strip(),
+                    jdumps(monitors or []),
+                    jdumps(key_decisions or []),
+                    (updated_at_text or ms_to_local_minute(ts)).strip(),
+                    ts,
+                    ts,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE instances SET
+                    role = ?, scope = ?, repos_json = ?, keywords_json = ?, header = ?,
+                    workspace = ?, monitors_json = ?, key_decisions_json = ?,
+                    updated_at_text = ?, updated_at_ms = ?
+                WHERE name = ?
+                """,
+                (
+                    normalize_role(role) if role is not None else existing["role"],
+                    scope.strip() if scope is not None else existing["scope"],
+                    jdumps(repos) if repos is not None else existing["repos_json"],
+                    jdumps(keywords) if keywords is not None else existing["keywords_json"],
+                    header.strip() if header is not None else existing["header"],
+                    workspace.strip() if workspace is not None else existing["workspace"],
+                    jdumps(monitors) if monitors is not None else existing["monitors_json"],
+                    jdumps(key_decisions) if key_decisions is not None else existing["key_decisions_json"],
+                    updated_at_text.strip() if updated_at_text is not None else ms_to_local_minute(ts),
+                    ts,
+                    clean_name,
+                ),
+            )
+        bump_rev(conn, home)
+        if project:
+            render_state_md(conn, home, clean_name)
+        row = conn.execute("SELECT * FROM instances WHERE name = ?", (clean_name,)).fetchone()
+    return _row_to_instance(row)
+
+
+def get_instance(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM instances WHERE name = ?", (str(name or "").strip(),)).fetchone()
+    return _row_to_instance(row) if row is not None else None
+
+
+def list_instances(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM instances ORDER BY name ASC").fetchall()
+    return [_row_to_instance(r) for r in rows]
+
+
+def delete_instance(conn: sqlite3.Connection, home: str | Path, name: str) -> bool:
+    with tx(conn):
+        cur = conn.execute("DELETE FROM instances WHERE name = ?", (str(name or "").strip(),))
+        if cur.rowcount > 0:
+            bump_rev(conn, home)
+            return True
+    return False
+
+
+def claim_owner(
+    conn: sqlite3.Connection,
+    home: str | Path,
+    lead_name: str,
+    session_id: str,
+    *,
+    harness: str = DEFAULT_HARNESS,
+    cwd: str = "",
+    updated_at_ms: int | None = None,
+    bind: bool = True,
+) -> dict[str, Any]:
+    clean_lead = str(lead_name or "").strip()
+    clean_sid = str(session_id or "").strip()
+    if not clean_sid:
+        raise ValueError("session_id must not be empty")
+    norm_harness = normalize_harness(harness)
+    ts = now_ms() if updated_at_ms is None else int(updated_at_ms)
+    with tx(conn):
+        cur = conn.execute(
+            """
+            UPDATE instances
+            SET owner_session = ?, owner_harness = ?, owner_cwd = ?, owner_updated_at_ms = ?
+            WHERE name = ?
+            """,
+            (clean_sid, norm_harness, str(cwd or "").strip(), ts, clean_lead),
+        )
+        if cur.rowcount == 0:
+            raise FileNotFoundError(f"Instance not found: {clean_lead}")
+        if bind:
+            conn.execute(
+                """
+                INSERT INTO session_bindings(harness, session_id, lead_name, updated_at_ms)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(harness, session_id) DO UPDATE SET
+                    lead_name = excluded.lead_name, updated_at_ms = excluded.updated_at_ms
+                """,
+                (norm_harness, clean_sid, clean_lead, ts),
+            )
+        bump_rev(conn, home)
+    return get_owner(conn, clean_lead) or {}
+
+
+def get_owner(conn: sqlite3.Connection, lead_name: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT name, owner_session, owner_harness, owner_cwd, owner_updated_at_ms FROM instances WHERE name = ?",
+        (str(lead_name or "").strip(),),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "lead_name": row["name"],
+        "owner_session": row["owner_session"],
+        "owner_harness": row["owner_harness"],
+        "owner_cwd": row["owner_cwd"],
+        "owner_updated_at_ms": int(row["owner_updated_at_ms"] or 0),
+    }
+
+
+def create_task(
+    conn: sqlite3.Connection,
+    home: str | Path,
+    lead_name: str,
+    title: str,
+    *,
+    task_id: str | None = None,
+    code: str = "",
+    status: str = "active",
+    ext_ref: str | None = None,
+    agent_id: str = "",
+    model_tier: str = "",
+    summary_path: str = "",
+    depends_on: list[str] | None = None,
+    sublines: list[str] | None = None,
+    raw_text: str = "",
+    queued: bool = False,
+    started_at_ms: int | None = None,
+    started_source: str = "unknown",
+    created_at_ms: int | None = None,
+    project: bool = True,
+) -> dict[str, Any]:
+    clean_title = str(title or "").strip()
+    if not clean_title:
+        raise ValueError("Task title must not be empty")
+    tid = (task_id or "").strip() or f"t-{uuid.uuid4().hex[:10]}"
+    norm_ref = normalize_ext_ref(ext_ref) if ext_ref else None
+    ts = now_ms() if created_at_ms is None else int(created_at_ms)
+    eff_source = started_source if started_at_ms is None else (started_source if started_source != "unknown" else "explicit")
+    lead = lead_name.strip()
+    with tx(conn):
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                id, lead_name, code, title, status, ext_ref, agent_id, model_tier,
+                summary_path, depends_on_json, sublines_json, raw_text, queued,
+                started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tid, lead, str(code or "").strip(), clean_title, status, norm_ref or None,
+                str(agent_id or "").strip(), str(model_tier or "").strip(), str(summary_path or "").strip(),
+                jdumps(depends_on or []), jdumps(sublines or []), str(raw_text or ""),
+                1 if queued else 0, started_at_ms, eff_source, ts, ts, ts if status != "active" else None,
+            ),
+        )
+        conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, lead))
+        bump_rev(conn, home)
+        if project:
+            render_state_md(conn, home, lead)
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+    return _row_to_task(row)
+
+
+def update_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, project: bool = True, **fields: Any) -> dict[str, Any] | None:
+    col_map = {
+        "code": "code", "title": "title", "status": "status", "agent_id": "agent_id",
+        "model_tier": "model_tier", "summary_path": "summary_path", "raw_text": "raw_text",
+        "started_at_ms": "started_at_ms", "started_source": "started_source",
+    }
+    ts = now_ms()
+    with tx(conn):
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            return None
+        sets, vals = ["updated_at_ms = ?"], [ts]
+        for key, col in col_map.items():
+            if key in fields and fields[key] is not None:
+                sets.append(f"{col} = ?")
+                vals.append(fields[key])
+        if "ext_ref" in fields:
+            sets.append("ext_ref = ?")
+            vals.append(normalize_ext_ref(fields["ext_ref"]) or None)
+        if "depends_on" in fields and fields["depends_on"] is not None:
+            sets.append("depends_on_json = ?")
+            vals.append(jdumps(fields["depends_on"]))
+        if "sublines" in fields and fields["sublines"] is not None:
+            sets.append("sublines_json = ?")
+            vals.append(jdumps(fields["sublines"]))
+        if "queued" in fields and fields["queued"] is not None:
+            sets.append("queued = ?")
+            vals.append(1 if fields["queued"] else 0)
+        if fields.get("status") in ("done", "cancelled"):
+            sets.append("completed_at_ms = ?")
+            vals.append(ts)
+        vals.append(task_id)
+        conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
+        conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, row["lead_name"]))
+        bump_rev(conn, home)
+        if project:
+            render_state_md(conn, home, row["lead_name"])
+        updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _row_to_task(updated)
+
+
+def complete_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, status: str = "done", project: bool = True) -> dict[str, Any] | None:
+    return update_task(conn, home, task_id, status=status, project=project)
+
+
+def delete_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, project: bool = True) -> bool:
+    with tx(conn):
+        row = conn.execute("SELECT lead_name FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            return False
+        conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        bump_rev(conn, home)
+        if project:
+            render_state_md(conn, home, row["lead_name"])
+    return True
+
+
+def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _row_to_task(row) if row is not None else None
+
+
+def get_active_task_by_ext_ref(conn: sqlite3.Connection, ext_ref: str) -> dict[str, Any] | None:
+    norm = normalize_ext_ref(ext_ref)
+    if not norm:
+        return None
+    row = conn.execute("SELECT * FROM tasks WHERE ext_ref = ? AND status = 'active'", (norm,)).fetchone()
+    return _row_to_task(row) if row is not None else None
+
+
+def list_tasks(conn: sqlite3.Connection, lead_name: str | None = None, *, status: str | None = None) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if lead_name:
+        clauses.append("lead_name = ?")
+        params.append(lead_name.strip())
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(f"SELECT * FROM tasks {where} ORDER BY created_at_ms ASC, id ASC", params).fetchall()
+    return [_row_to_task(r) for r in rows]
