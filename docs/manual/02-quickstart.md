@@ -5,8 +5,8 @@
 ## 前置要求
 
 - **操作系统**：macOS 或 Linux。
-- **Python 3.12+**：`install.sh`、`update.sh`、`uninstall.sh`、生命周期 Hook、职责注册表 CLI 与工程规范校验器均只依赖 Python 标准库，无需安装任何第三方 `pip` 包。
-- **Node.js 20+**：用于运行决策面板服务端（零 `npm` 依赖）。若仅在 Antigravity Desktop 中以侧栏 Sidecar 运行，会自动复用宿主内置 Node；脱离桌面端使用独立浏览器面板时需本机具备 `node`。
+- **Python 3.12+**：SQLite WAL 内核（`core/`）、生命周期 Hook、Harness 插件、`install.sh`、`update.sh`、`uninstall.sh` 与工程校验器均只依赖 Python 标准库（含内置 `sqlite3`），无需安装任何第三方 `pip` 包。
+- **Node.js 20+**：用于运行极薄决策面板网关（零 `npm` 依赖）。若仅在 Antigravity Desktop 中以侧栏 Sidecar 运行，会自动复用宿主内置 Node；脱离桌面端使用独立浏览器面板时需本机具备 `node`。
 - **Git**：用于克隆仓库以及通过 `./update.sh` 执行安全快进更新。
 - **AI 研发客户端（Harness）**：Antigravity、Claude Code、Codex 或 Cursor 中的任意一个或多个。
 
@@ -21,6 +21,8 @@ cd dev-lead
 ```
 
 直接运行 `./install.sh` 等价于 `./install.sh --harness auto`：它会始终安装 Antigravity 配置与规范 Skill（`~/.agents/skills/dev-lead`），同时自动检测本机已存在的 `~/.claude`、`~/.cursor`、`~/.codex`（若 `~/.codebuddy` 存在也会软链 Skill），无损注册各端 Hook，绝不覆盖你原有的其他配置。
+
+> **老版本（v0.4.0）无损升级**：如果你本机已有旧版散落文件（`state.md`、`.owner.json`、`inbox.jsonl`、`events.jsonl` 等），升级到 v0.5.0 后首次触发 Hook 或打开面板时会自动执行幂等无损迁移，将全部历史数据导入 `~/.local/share/dev-lead/dev-lead.db` 且保留原文件不删；也可以随时手动运行 `python3 core/cli.py migrate`。
 
 ### 按客户端指定安装选项
 
@@ -74,28 +76,28 @@ cd dev-lead
 - 如果首次创建中文或非 ASCII 实例名，请使用 `/dev-lead --name 支付重构`（避免与自然语言任务描述混淆；实例创建完成后，后续可直接用 `/dev-lead 支付重构` 接管）。
 
 这一轮无需手动建文件，Hook 会自动完成四件事：
-1. 在 `~/.local/share/dev-lead/` 下初始化全局 `preferences.md`（若尚不存在）；
-2. 创建 `daily-bugs/state.md`、`daily-bugs/reports/`，并写入 `.owner` 与 `.owner.json` 锁定当前会话归属；
+1. 在 `~/.local/share/dev-lead/` 下初始化全局 `preferences.md`（若尚不存在）与单一数据库 `dev-lead.db`（WAL 模式，`0600`）；
+2. 在内核登记 `daily-bugs` 实例、锁定当前会话归属、创建 `daily-bugs/reports/`，并自动投影只读 `daily-bugs/state.md`；
 3. 将当前会话绑定到 `daily-bugs` 实例；
 4. 把全局偏好、实例状态与核心规则一次性注入上下文。
 
 ### 第 2 步：自动会话名牌就位
 
-首次初始化或换窗接管时，Hook 会一次性引导把当前会话重命名为 `🐱 daily-bugs`（若你在 `state.md` 自定义了前缀 emoji，则跟随你的 emoji；使用 `minimal` 风格且无自定义前缀时命名为 `[dev-lead] daily-bugs`）。
+首次初始化或换窗接管时，Hook 会一次性引导把当前会话重命名为 `🐱 daily-bugs`（若你在实例中自定义了前缀 emoji，则跟随你的 emoji；使用 `minimal` 风格且无自定义前缀时命名为 `[dev-lead] daily-bugs`）。
 
-- 在 **Antigravity** 中，大管家会顺手派一个轻量 `flash` 子代理调用 `conversations` skill 自动完成改名。
+- 在 **Antigravity** 中，大管家会顺手派一个轻量 `flash` 子代理调用 `conversations` skill 自动完成改名，并在内核确认 `renamed_for`。
 - 在 **Claude Code / Codex / Cursor** 中，会按客户端能力给出改名提示（如 `/rename`），无改名能力则静默跳过。
-- 同一会话对同一实例只触发一次名牌提示，后续日常对话或 `/compact` 恢复不会反复打扰。
+- 改名确认后会记入 SQLite `session_bindings`，后续日常对话或 `/compact` 恢复不会反复打扰。
 
 ### 第 3 步：首轮补齐负责范围
 
-新创建的 `state.md` 顶部带有 `负责范围：` 与 `关键词：` 占位符。首轮直接告诉大管家这个实例的职责边界，例如：
+新创建的实例在负责范围与关键词处为占位状态。首轮直接告诉大管家这个实例的职责边界，例如：
 
 ```text
 这个实例专门负责订单与支付模块的线上排障和日常小修，关键词记一下：订单、支付、退款、回调。
 ```
 
-大管家把这两行补进 `state.md` 后，Hook 会自动刷新轻量索引 `registry.json`。以后新开空白窗口，即使记不清实例名字，直接发 `/dev-lead 排查退款回调超时`，Hook 也能零 Token 精准推荐回到 `daily-bugs`。
+大管家会调用 `core/cli.py instance upsert` 将职责范围、适用仓库与关键词写入 `dev-lead.db`，并自动刷新只读 `state.md`。以后新开空白窗口，即使记不清实例名字，直接发 `/dev-lead 排查退款回调超时`，Hook 也能零 Token 精准推荐回到 `daily-bugs`。
 
 ### 第 4 步：派发首单、拍板与简报收菜
 
@@ -107,9 +109,9 @@ cd dev-lead
 
 接下来你会看到标准的 `dev-lead` 协作节奏：
 
-1. **记账派单**：大管家把任务记入 `state.md` 的 `## 进行中`（带任务号如 `T1-1`、子代理 ID、启动时间 `started:` 与预期简报路径），随即派只读子代理隔离查源码与日志。
+1. **记账派单**：大管家通过 `core/cli.py task create` 把任务记入内核（带任务号如 `T1-1`、外部单号 `ext_ref`、子代理 ID、启动时间与预期简报路径），随即派只读子代理隔离查源码与日志。
 2. **简报收菜**：子代理把完整证据写入 `reports/T1-1.md`，再把 ≤ 8 行核心结论写入 `reports/T1-1.summary.md` 回传主对话。
-3. **人话汇报与拍板**：大管家只读简报，用产品与用户视角一次性说明根因、影响和推荐方案；若需要你定夺，会按「一事一条」记入 `## 待拍板`。你可以直接在对话里回复，也可以打开决策面板边看证据边一键发送。
+3. **人话汇报与拍板**：大管家只读简报，用产品与用户视角一次性说明根因、影响和推荐方案；若需要你定夺，会按「一事一条」通过 `core/cli.py decision create` 记入待拍板。你可以直接在对话里回复，也可以打开决策面板边看证据边一键发送。
 
 ## 常用命令与入口速查表
 
@@ -120,7 +122,7 @@ cd dev-lead
 | `/dev-lead <slug>` | 启动或接管指定英文短名实例（如 `/dev-lead daily-bugs`） |
 | `/dev-lead --name <中文名>` | 首次创建中文/非 ASCII 实例（如 `/dev-lead --name 支付重构`；已存在时可直接 `/dev-lead 支付重构`） |
 | `/dev-lead --role meta <名称>` | 创建 L1 全局总管实例（如 `/dev-lead --role meta director`），统筹多个领域大管家 |
-| `/dev-lead` | 当前会话已绑定时原地恢复；未绑定时按当前目录与 `registry.json` 零 Token 推荐或列出已有实例 |
+| `/dev-lead` | 当前会话已绑定时原地恢复；未绑定时按当前目录与 SQLite 内核零 Token 推荐或列出已有实例 |
 | `/dev-lead <自然语言任务>` | 在未绑定会话中按当前目录与任务关键词自动匹配推荐最合适的领域大管家 |
 | `/compact` 或 `/compact /dev-lead` | 压缩当前会话上下文，Hook 会在压缩后自动从磁盘接回完整大管家状态与规则 |
 
@@ -135,7 +137,9 @@ cd dev-lead
 | `./update.sh --check` | 只读检查远程是否有新版本以及本地插件副本是否漂移（可附加 `--json`） |
 | `./update.sh` | 在干净受控主分支执行 `git merge --ff-only` 并按原安装选项同步插件 |
 | `./update.sh --force-sync` | 不拉取远程，直接重新同步本地插件副本 |
-| `python3 hooks/registry.py list` | 查看所有已注册大管家的职责、仓库、Harness、待拍板、在途与告警摘要（可加 `--json`） |
-| `python3 hooks/registry.py route --cwd <路径> --query "<任务>"` | 测试零 Token 职责路由打分与候选排序（可加 `--json`） |
-| `python3 hooks/registry.py dispatch --to <lead> --from <meta> --message "..."` | 总管向目标领域大管家的 `inbox.jsonl` 原子派单（支持 `--task`、`--depends-on`） |
+| `python3 core/cli.py migrate` | 幂等无损将 v0.4.0 散落状态文件导入 `dev-lead.db`（保留原始文件） |
+| `python3 core/cli.py instance list` | 查看全部已注册大管家的职责、仓库、当前归属会话与 Harness（JSON 输出） |
+| `python3 core/cli.py intake --ext-ref "<单号>" --title "<标题>" --cwd <路径>` | 外部工单/CI 幂等入库并自动路由防撞单 |
+| `python3 core/cli.py handoff --ext-ref "<单号>" --from <原管家> --to <目标管家>` | 将活跃外部单号从原大管家显式事务移交至目标大管家 |
+| `python3 core/cli.py dispatch --from <总管> --to <目标管家> --title "<任务>"` | 总管向目标领域大管家的 SQLite `inbox` 原子派单（支持 `--task-id`、`--depends-on`、`--ext-ref`） |
 | `./uninstall.sh` | 干净移除全端 Hook、Skill 软链与侧栏插件，完整保留 `~/.local/share/dev-lead/` 历史数据 |

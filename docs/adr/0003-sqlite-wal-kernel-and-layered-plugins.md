@@ -2,7 +2,7 @@
 
 ## 状态
 
-- **当前状态**：Proposed（计划于特性分支 `refactor/sqlite-kernel` 分三阶段实施）
+- **当前状态**：Accepted（已在 v0.5.0 落地）
 - **决定日期**：2026-12-25
 - **决策依据**：T13-1 第一性原理架构自审自我纠偏结论
 
@@ -16,25 +16,27 @@
 
 1. **单一事务内核（零外部依赖）**：
    - 使用 Python 3.12 内置 `sqlite3`（WAL 模式 + `busy_timeout` + `0600`）构建单一 `dev-lead.db` 与 `core/` 领域内核；
-   - 收敛实例、归属、任务与依赖 DAG、活跃 `UNIQUE(ext_ref)` 原子防撞单、资源租约、拍板状态机、收件箱与统一毫秒审计表，并提供幂等无损迁移工具 `dev-lead migrate`。
+   - 收敛实例、归属、任务与依赖 DAG、活跃 `UNIQUE(ext_ref)` 原子防撞单、拍板状态机、收件箱、会话绑定与统一毫秒审计表，并提供幂等无损迁移入口 `python3 core/cli.py migrate`。
 2. **单向只读投影与人类资产分层**：
-   - 每次内核事务提交后自动投影只读 `<lead>/state.md`（供人类速览与低 Token 恢复）并推进单文件变更信号 `.rev`；
+   - 每次内核事务提交后自动投影带 `<!-- dev-lead:projection:readonly -->` 标记的只读 `<lead>/state.md`（供人类速览与低 Token 恢复）并推进单文件变更信号 `.rev`；
    - `preferences.md`（手写偏好）与 `reports/*.md`（长文本证据）维持纯 Markdown，不塞入数据库。
 3. **激活 `PreToolUse` 硬闸门与 Single Ingress**：
-   - 各端 Harness 适配器统一保留 `tool_name` / `tool_input`，由 `PreToolUse` 同步拦截重复派单、跨实例越界读改、手改投影 `state.md` 与租约冲突；
-   - 外部工单/CI 经 `dev-lead intake` 幂等入库，彻底解耦持久化队列与非阻塞唤醒。
+   - 各端 Harness 插件统一保留 `tool_name` / `tool_input`，由 `core/gate.py` 同步拦截旧会话越权写（`owner_mismatch`）、直改 `dev-lead.db` 或只读投影 `state.md`（`readonly_projection`）、跨实例目录越界读写（`cross_lead_boundary`）与活跃 `ext_ref` 撞单（`ext_ref_collision`）；
+   - 外部工单/CI 经 `python3 core/cli.py intake` 幂等入库，经 `handoff` 显式移交，彻底解耦持久化队列与非阻塞唤醒。
 4. **严格分层与插件化扩展契约**：
-   - Node Sidecar 瘦身为极薄 HTTP/SSE 网关（经内核 RPC 读写、仅监听 `.rev` 与 `reports/`，删除重复解析器、Watchdog 与 1,400 行重复更新器）；
-   - 多 Harness 适配、外部工单源与投递通道统一通过明确契约插件化注册，杜绝主干堆砌特判。
+   - Node Sidecar 瘦身为极薄 HTTP/SSE 网关（经 `core/cli.py` 读写、仅监听 `.rev` 与 `preferences.md`，删除重复解析器、Watchdog 与 1,400 行重复更新器）；
+   - 多 Harness 适配迁入 `plugins/harnesses/`（`HarnessPlugin` 契约 + 注册表），新增客户端通过插件注册接入，主干不堆砌特判。
 
 ## 放弃的备选方案与原因
 
-- **继续在 Markdown 上外挂 `claims.py` + 事后正则告警 + Prompt 约定**：无法消除 TOCTOU 竞态与跨语言无锁冲突，属治标不治本的打补丁。
+- **继续在 Markdown 上外挂 `claims.py` + 事后正则告警 + Prompt 约定**：无法消除 TOCTOU 竞态与跨语言无锁冲突，属于治标不治本的打补丁。
 - **Node 与 Python 双端直连 SQLite**：`node:sqlite` 在 Node 20 不存在且 Node 22 仍为实验特性，双端直写还会重演领域逻辑重复与漂移。
-- **引入外部数据库或常驻第三方服务（Postgres / Redis）**：违背单机零外部依赖与秒级安装的产品根基。
+- **引入外部数据库或常驻第三方服务（Postgres / Redis）**：违背单机零外部依赖、秒级安装的设计原则。
 
-## 后果与回滚代价
+## 落地结果与回滚代价
 
-- **正面后果**：预计净删 3,300–4,500 行重复与补丁代码；以 ACID 约束和 `PreToolUse` 硬边界物理根治撞单、丢单与多端漂移。
-- **负面后果**：放弃直接用文本编辑器手改 `state.md` 中的任务/拍板行（改由对话、面板或内核 CLI 操作，`preferences.md` 仍可自由手改）；需维护版本化 Schema 与迁移测试。
-- **回滚代价**：中高（涉及持久化介质与跨端协议切换）。强制在独立分支 `refactor/sqlite-kernel` 分阶段交付，迁移前保留只读备份，未完成全量端到端实测前绝不合入 `main`。
+- **真实落地收益（v0.5.0）**：
+  - Node 面板后端从 6,017 行（15 文件）减至 2,601 行（13 文件，净删 **3,416 行**）；含前端 JS/CSS 模块化拆分在内，面板整体净删 **3,607 行**；`scripts/` 净减 **916 行**；全仓（不含 `site/dist`）在新增完整 SQLite WAL 内核（`core/` 16 模块）、`plugins/harnesses/`（7 模块）及双页互动官网的前提下仍实现净减 **~2,100 行**；
+  - 彻底清空 `scripts/check-standards.py` 中的 `LEGACY_LINE_LIMITS = {}` 历史大文件豁免名单（原 12 份历史超限文件全部清零，覆盖 `core/`、`hooks/`、`plugins/harnesses/`、`scripts/` 与面板前后端共 69 份源码文件全部 ≤ 500 行）。
+- **代价与约束**：放弃直接用文本编辑器手改 `state.md` 中的任务/拍板行（改由对话、面板或 `core/cli.py` 操作，`preferences.md` 仍可自由手改）；需维护版本化 Schema 与迁移回归测试。
+- **回滚代价**：中高（涉及持久化介质与跨端协议切换）。迁移过程严禁删除或破坏原有 v0.4.0 散落文件，且在独立分支 `refactor/sqlite-kernel` 完成全量单测与真实运行态核验后再合入主干。

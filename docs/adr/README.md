@@ -8,7 +8,7 @@
 |---|---|---|---|
 | [ADR-0001](./0001-dual-track-branch-and-standards.md) | `dev` + `main` 轻量双轨制与零依赖本地/CI 双门禁 | Accepted | 2026-12-25 · 已落地 |
 | [ADR-0002](./0002-ssot-manual-and-zero-dep-site.md) | `docs/manual/` 单一事实源与零依赖静态官网构建 | Accepted | 2026-12-25 · 已落地 |
-| [ADR-0003](./0003-sqlite-wal-kernel-and-layered-plugins.md) | Python `sqlite3` WAL 单一内核、硬闸门与插件化契约 | Proposed | 计划于 `refactor/sqlite-kernel` 实施 |
+| [ADR-0003](./0003-sqlite-wal-kernel-and-layered-plugins.md) | Python `sqlite3` WAL 单一内核、硬闸门与插件化契约 | Accepted | 2026-12-25 · 已在 v0.5.0 落地 |
 
 ## 编写触发规则（防流水账）
 

@@ -1,12 +1,12 @@
 # 配置偏好、自动更新与工程规范
 
-> 掌握全局偏好配置、多端回复风格自动降级、安全快进自动更新护栏、跨端接管与 `inbox.jsonl` 投递机制，以及 `dev-lead` 仓库自身的零依赖工程纪律。
+> 掌握全局偏好配置、多端回复风格自动降级、安全快进自动更新护栏、跨端异步投递机制，以及 `dev-lead` 仓库自身的零外部依赖、零历史豁免工程纪律。
 
 ## 全局偏好（`preferences.md`）与环境变量
 
 ### `preferences.md` 可配项
 
-首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板，所有大管家实例共享这份配置。你可以随时用任意编辑器修改它——保存后，其他活跃大管家在下一轮 Hook 触发时会自动通过 SHA-256 哈希比对发现变更，并注入 `[dev-lead 全局偏好同步]` 即时生效。
+首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板，所有大管家实例共享这份纯 Markdown 配置。你可以随时用任意编辑器修改它——保存后，其他活跃大管家在下一轮 Hook 触发时会自动通过 SHA-256 哈希比对发现变更，并注入 `[dev-lead 全局偏好同步]` 即时生效，同时面板 `.rev` 监听器也会感知 `preferences.md` 更新。
 
 可配置的核心项包括：
 
@@ -27,7 +27,7 @@
 
 - `回复风格：`（也识别 `reply_style:`）：可选 `cat-latex`、`cat-plain`、`minimal`。
 - `自动更新：`（也识别 `auto_update:` / `auto-update:`）：可选 `notify`、`auto`、`off`。
-- **单实例局部覆写**：如果希望某个特定大管家拥有专属人设或图标，可在该实例 `state.md` 顶部写 `专属前缀：`（或 `回复前缀格式：`），例如自定义其他 emoji 前缀；自动会话名牌也会优先提取其中的首个 emoji。
+- **单实例局部覆写**：如果希望某个特定大管家拥有专属人设或图标，可通过 `python3 core/cli.py instance upsert --name <实例> --header "..."` 配置专属前缀；自动会话名牌也会优先提取其中的首个 emoji。
 
 ### 环境变量覆写清单
 
@@ -42,13 +42,14 @@
 | `DEV_LEAD_AUTO_UPDATE` | 读取 `preferences.md`（默认 `notify`） | 覆写自动更新模式（`notify` / `auto` / `off`） |
 | `DEV_LEAD_UPDATE_BRANCH` | `main` / `master` | 覆写允许执行自动快进更新的受控分支名 |
 | `DEV_LEAD_UPDATE_REMOTE` | `origin` | `./update.sh` 检查和拉取的 Git Remote 名称 |
+| `DEV_LEAD_SUPERVISED` | 自动检测宿主环境 | 显式控制面板更新后是否允许托管优雅重启（独立模式默认 `0` 禁自退出） |
 | `DEV_LEAD_HARNESS` | `auto` | `./install.sh` 默认安装的 Harness 列表 |
 | `DEV_LEAD_PANEL_PORT` / `ANTIGRAVITY_SIDECAR_WEB_PORT` | `0`（随机空闲端口） | 决策面板服务监听的 `127.0.0.1` 端口 |
 | `ANTIGRAVITY_CONFIG_DIR` | `~/.gemini/config` | 自定义 Antigravity 全局配置目录 |
 | `DEV_LEAD_SKILL_DIR` | `~/.agents/skills/dev-lead` | 自定义主规范 Skill 软链路径 |
-| `DEV_LEAD_INBOX_FALLBACK` | `0` | 设为 `1` 时，Antigravity `agentapi` 不可用会自动降级写入 `inbox.jsonl` |
-| `DEV_LEAD_CLAUDE_CLI_DISPATCH` / `DEV_LEAD_CLAUDE_BIN` | `0` / `claude` | 设为 `1` 时，Claude Code 拍板优先尝试 `claude --resume <id> -p <msg>`，失败自动降级 `inbox.jsonl` |
-| `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` | `0` / `codex` | 设为 `1` 时，Codex 拍板优先尝试 `codex exec resume <id> <msg>`，失败自动降级 `inbox.jsonl` |
+| `DEV_LEAD_INBOX_FALLBACK` | `1`（默认开启） | Antigravity `agentapi` 不可用时自动降级写入 SQLite `inbox`；设 `0` 可关闭降级 |
+| `DEV_LEAD_CLAUDE_CLI_DISPATCH` / `DEV_LEAD_CLAUDE_BIN` | `0` / `claude` | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `claude --resume <id> -p ...` |
+| `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` | `0` / `codex` | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `codex exec resume <id> ...` |
 
 ## 三种回复风格预设、多端自动降级与 KaTeX 防炸铁律
 
@@ -62,9 +63,9 @@
 
 ### 多端自动降级机制
 
-Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 Antigravity 特有的 `user_markdown` 卡片。当客户端不是 Antigravity 时，Hook 适配器会自动完成两项降级，无需手动修改配置：
+Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 Antigravity 特有的 `user_markdown` 卡片。`plugins/harnesses/` 下各客户端插件声明自身能力标记，非 Antigravity 客户端会自动完成两项降级，无需手动修改配置：
 
-1. 将 `cat-latex` 自动降级为纯 Markdown 的 `cat-plain`（同时将 `state.md` 中残留的 KaTeX `\color{...}{\text{...}}` 剥离为纯文本再注入）；
+1. 将 `cat-latex` 自动降级为纯 Markdown 的 `cat-plain`（同时将残余 KaTeX `\color{...}{\text{...}}` 剥离为纯文本再注入）；
 2. 将上下文水位提醒从 `user_markdown` 卡片改为各端原生的 `additionalContext` / `additional_context` 文本注入。
 
 如果你希望在所有客户端都保持无猫语的极简输出，只需在 `preferences.md` 中写 `回复风格：minimal`（或设置 `DEV_LEAD_STYLE=minimal`）。
@@ -77,7 +78,7 @@ Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 A
 - 英文词或技术标识直接裸写，或用中文直角引号「」包裹；
 - 实在无法避开时，必须显式转义为 `\%`、`\#`、`\_`。
 
-## 自动更新机制（`./update.sh` 与侧栏热更新）
+## 自动更新机制（`./update.sh` 与面板热更新桥接）
 
 每次运行 `./install.sh` 都会把仓库路径、已选 Harness、是否 `--link-plugin` / `--all-clients` 以及当前版本号与 Commit 原子写入 `~/.local/share/dev-lead/.install-meta.json`（`0600`），作为更新器的运行依据。
 
@@ -86,12 +87,12 @@ Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 A
 优先级为 `DEV_LEAD_AUTO_UPDATE` > `preferences.md` 中的 `自动更新：` > 默认 `notify`：
 
 - **`notify`（默认）**：后台按 **12 小时节流**（缓存于 `.update-check.json`）静默巡检远程分支与本地插件副本漂移；发现更新时，在决策面板左上角菜单点亮红点并置顶「**发现新版本 · 一键更新**」（或「**本地代码已更新 · 同步插件**」），由你决定何时更新。
-- **`auto`**：在全部安全护栏均满足且面板当前空闲（无活跃非 SSE HTTP 请求）时，自动执行快进拉取、按原安装选项重跑 `./install.sh` 同步插件并触发优雅热重启。
+- **`auto`**：在全部安全护栏均满足且面板当前空闲（无活跃非 SSE HTTP 请求）时，自动执行快进拉取、按原安装选项重跑 `./install.sh` 同步插件；在 Sidecar 托管模式下自动优雅热重启，在独立浏览器模式下绝不自杀停服。
 - **`off`**：完全关闭后台自动检查与推送提醒，仍可随时在终端手动运行 `./update.sh`。
 
-### 四重安全护栏
+### 四重安全护栏（单一实现 `update.sh`）
 
-根目录 `./update.sh` 与面板内更新器 `updater.mjs` 严格共享同一套安全护栏，确保**绝不破坏开发者本地代码**：
+v0.5.0 删除了 Node 端 1,400 行重复更新代码，面板 `updater-bridge.mjs` 直接调用根目录 `./update.sh --json`，确保命令行与面板共享同一套安全护栏、绝不破坏开发者本地代码：
 
 1. **受控分支校验**：仅在 `main` / `master`（或 `DEV_LEAD_UPDATE_BRANCH` 指定分支）执行，特性分支或游离 `HEAD` 直接跳过（`skipped_branch`）。
 2. **干净工作区校验**：`git status --porcelain` 必须为空，有未提交修改直接跳过（`skipped_dirty`）。
@@ -112,29 +113,29 @@ Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 A
 ./update.sh --force-sync
 ```
 
-在面板左上角菜单点击「一键更新」后，服务端完成更新并触发优雅重启（同时广播 SSE `update_available`），前端会自动轮询 `/health` 检测断连或 PID 变化，新进程就绪后自动无感刷新页面。
+在 Antigravity 托管模式下点击面板左上角「一键更新」后，服务端完成同步并优雅重启（由宿主自动拉起新进程），前端轮询 `/health` 检测到新 PID 就绪后自动无感刷新；独立浏览器模式下同步完成后保持服务在线，按提示刷新或重启即可。
 
-## 跨端接管与 `inbox.jsonl` 投递机制
+## 跨端接管与异步非阻塞投递机制
 
-四端共用 `~/.local/share/dev-lead/` 目录，因此你可以在任意客户端随时接管同一个大管家实例（例如白天在 Antigravity 建单，晚上切到 Claude Code 或 Cursor 继续跟进）。
+四端共用 `~/.local/share/dev-lead/dev-lead.db`，因此你可以在任意客户端随时接管同一个大管家实例（例如白天在 Antigravity 建单，晚上切到 Claude Code 或 Cursor 继续跟进）。
 
-### 归属切换与写保护
+### 归属切换与硬闸门写保护
 
-- 接管实例时，Hook 自动把新会话的 `conversationId`、`harness`、`cwd` 和时间戳写入 `<name>/.owner` 与 `<name>/.owner.json`。
-- 旧客户端的旧窗口一旦尝试调用工具，其原生 `PreToolUse` / `preToolUse` Hook 会立即比对 `.owner`，发现不匹配即拒绝执行，避免跨端并发写坏 `state.md`。
+- 接管实例时，Hook 在单事务中把新会话的 `session_id`、`harness`、`cwd` 和时间戳更新进 `dev-lead.db` 的 `instances` 与 `session_bindings` 表。
+- 旧客户端的旧窗口一旦尝试调用写文件、命令或派单工具，其原生 `PreToolUse` / `preToolUse` Hook 会调用 `core/gate.py` 立刻拦截（`owner_mismatch`），防止跨端并发冲突。
 
 ### 面板决策如何投递到不同客户端
 
-在决策面板点击发送后，`POST /api/decide` 会读取目标实例的 `.owner.json` 自动选择投递通道，并同步写入 `.pending-ack.json` 与 `events.jsonl`：
+在决策面板点击发送后，`POST /api/decide` 从内核读取目标实例归属信息并经 `lib/infra/transport.mjs` 自动选择投递通道，同步写入 `pending_ack` 与 `events` 审计表：
 
 | 目标客户端 | 默认投递通道 | 可选增强 / 自动降级 |
 |---|---|---|
-| **Antigravity** | `agentapi`（实时调用 `agentapi send-message --as-user` 送入目标会话，自动对齐跨项目 `ANTIGRAVITY_PROJECT_ID`） | 设置 `DEV_LEAD_INBOX_FALLBACK=1` 时，`agentapi` 失败自动降级写入 `<lead>/inbox.jsonl` |
-| **Claude Code** | `inbox_queued`（原子追加至 `<lead>/inbox.jsonl`） | 设置 `DEV_LEAD_CLAUDE_CLI_DISPATCH=1` 时先尝试 `claude --resume <id> -p <msg>`，失败自动降级 `inbox.jsonl` |
-| **Codex** | `inbox_queued`（原子追加至 `<lead>/inbox.jsonl`） | 设置 `DEV_LEAD_CODEX_CLI_DISPATCH=1` 时先尝试 `codex exec resume <id> <msg>`，失败自动降级 `inbox.jsonl` |
-| **Cursor** | `inbox_queued`（原子追加至 `<lead>/inbox.jsonl`） | 直接原子落盘，无额外 CLI 依赖 |
+| **Antigravity** | `agentapi`（实时调用 `agentapi send-message --as-user` 送入目标会话，自动对齐跨项目 `ANTIGRAVITY_PROJECT_ID`） | `agentapi` 不可用时默认自动降级写入 SQLite `inbox`（设 `DEV_LEAD_INBOX_FALLBACK=0` 关闭） |
+| **Claude Code** | `inbox_queued`（原子写入 SQLite `inbox` 表） | 设置 `DEV_LEAD_CLAUDE_CLI_DISPATCH=1` 时，入库后以 `detached + unref()` 非阻塞唤醒 `claude --resume <id> -p ...` |
+| **Codex** | `inbox_queued`（原子写入 SQLite `inbox` 表） | 设置 `DEV_LEAD_CODEX_CLI_DISPATCH=1` 时，入库后以 `detached + unref()` 非阻塞唤醒 `codex exec resume <id> ...` |
+| **Cursor** | `inbox_queued`（原子写入 SQLite `inbox` 表） | 直接原子入库，无额外 CLI 依赖 |
 
-无论来自面板拍板还是总管派单，凡是写入 `<lead>/inbox.jsonl` 的条目，都会在目标大管家下一轮触发 `pre_turn` Hook 时由 `consume_inbox` 在文件锁保护下原子排空，通过最近 64 条 `delivered_inbox_ids` 滑动窗口去重，并以 `[dev-lead 面板待执行拍板]` 或 `[dev-lead 总管派单]` 注入上下文。
+无论来自面板拍板还是总管派单，凡是写入 SQLite `inbox` 表的条目，都会在目标大管家下一轮触发 Hook 时由 `core.drain_inbox()` 在数据库事务内原子标记消费，并以 `[dev-lead 面板待执行拍板]` 或 `[dev-lead 总管派单]` 注入上下文，零重复、零丢单。
 
 ## 项目自身工程纪律
 
@@ -154,9 +155,9 @@ Claude Code、Codex 与 Cursor 终端/界面不支持 KaTeX `\color` 渲染与 A
 - **允许的 `type`**：`feat`、`fix`、`refactor`、`perf`、`ui`、`polish`、`docs`、`test`、`chore`、`ci`、`build`、`revert`。
 - **标题约束**：建议 ≤ 72 字符（硬上限 100 字符），禁止句末句号（`.` / `。`），禁止 `wip`、`tmp`、`update`、`fix bug`、`修改`、`测试` 等无意义占位标题。
 
-### 本地三道 `.githooks/` 与 GitHub Actions CI
+### 零历史豁免单文件行数上限与三道门禁
 
-克隆仓库后执行一次即可启用全部三道本地门禁：
+v0.5.0 已彻底清空 `scripts/check-standards.py` 中的 `LEGACY_LINE_LIMITS = {}` 历史大文件豁免名单，全仓 `core/`、`hooks/`、`plugins/harnesses/`、`scripts/` 与面板前后端共 69 份源码文件全部严格 **≤ 500 行**。克隆仓库后执行一次即可启用全部三道本地门禁：
 
 ```bash
 git config core.hooksPath .githooks
@@ -166,5 +167,5 @@ git config core.hooksPath .githooks
 |---|---|
 | **`.githooks/pre-commit`** | 运行 `scripts/check-standards.py --staged`，阻断 `.owner`、`.owner.json`、`.env`、`*.pem`、`*.key` 等敏感/运行态文件、> 1 MiB 大文件、Shell CRLF 换行，并对暂存 Shell 脚本执行 `bash -n`。 |
 | **`.githooks/commit-msg`** | 运行 `scripts/check-standards.py --commit-msg`，校验 Conventional Commits 标题格式。 |
-| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、`plugin.json`/`package.json`/`server.mjs` 三处版本号强一致、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
-| **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（PR 额外检查分支与全区间 commit）、全部 7 份 Shell 脚本 `bash -n`、3 份 JSON 清单校验、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |
+| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、三处版本号强一致、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、全仓 ≤ 500 行零豁免上限）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
+| **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（PR 额外检查分支与全区间 commit）、全部 7 份 Shell 脚本 `bash -n`、3 份 JSON 清单校验、双页官网构建烟雾测试、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |
