@@ -1,0 +1,803 @@
+"""Unit and integration tests for scripts/check-standards.py and .githooks."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CHECKER_PATH = REPO_ROOT / "scripts" / "check-standards.py"
+PRE_COMMIT_HOOK = REPO_ROOT / ".githooks" / "pre-commit"
+COMMIT_MSG_HOOK = REPO_ROOT / ".githooks" / "commit-msg"
+PRE_PUSH_HOOK = REPO_ROOT / ".githooks" / "pre-push"
+
+
+def _load_checker_module():
+    spec = importlib.util.spec_from_file_location("check_standards", CHECKER_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_version_fixture(
+    root: Path,
+    *,
+    plugin_ver: str = "0.4.0",
+    package_ver: str = "0.4.0",
+    server_ver: str | None = "0.4.0",
+) -> None:
+    plugin_dir = root / "plugins" / "dev-lead-panel"
+    panel_dir = plugin_dir / "sidecars" / "panel"
+    panel_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "plugin.json").write_text(
+        json.dumps({"name": "dev-lead-panel", "version": plugin_ver}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (panel_dir / "package.json").write_text(
+        json.dumps({"name": "dev-lead-panel-sidecar", "version": package_ver}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    if server_ver is not None:
+        (panel_dir / "server.mjs").write_text(
+            f"const SERVICE_VERSION = '{server_ver}';\nexport {{ SERVICE_VERSION }};\n",
+            encoding="utf-8",
+        )
+    else:
+        (panel_dir / "server.mjs").write_text(
+            "// missing SERVICE_VERSION\n",
+            encoding="utf-8",
+        )
+
+
+def _write_ssot_fixture(
+    root: Path,
+    *,
+    skill_rules: list[str] | None,
+    hook_rules: list[str] | None,
+    include_markers: bool = True,
+) -> None:
+    skill_dir = root / "skills" / "dev-lead"
+    hook_dir = root / "hooks"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    hook_dir.mkdir(parents=True, exist_ok=True)
+
+    if include_markers and skill_rules is not None:
+        body = "\n".join(skill_rules)
+        skill_text = (
+            "# dev-lead\n"
+            "<!-- dev-lead:recovery-rules:start -->\n"
+            f"{body}\n"
+            "<!-- dev-lead:recovery-rules:end -->\n"
+        )
+    else:
+        skill_text = "# dev-lead without markers\n"
+    (skill_dir / "SKILL.md").write_text(skill_text, encoding="utf-8")
+
+    if hook_rules is not None:
+        hook_text = f"FALLBACK_RECOVERY_RULES: list[str] = {hook_rules!r}\n"
+    else:
+        hook_text = "# missing fallback rules\n"
+    (hook_dir / "dev-lead-hook.py").write_text(hook_text, encoding="utf-8")
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.setdefault("GIT_AUTHOR_NAME", "Dev Lead Test")
+    env.setdefault("GIT_AUTHOR_EMAIL", "test@dev-lead.local")
+    env.setdefault("GIT_COMMITTER_NAME", "Dev Lead Test")
+    env.setdefault("GIT_COMMITTER_EMAIL", "test@dev-lead.local")
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+
+
+class TestCommitValidation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_checker_module()
+
+    def test_valid_conventional_commits(self) -> None:
+        valid_subjects = [
+            "feat: initialize repository layout",
+            "feat(panel): add decision letter quick look preview",
+            "fix(hook): prevent stale window double write",
+            "refactor(panel,install): extract sidecar domain layers",
+            "perf(registry): cache parsed role card index",
+            "ui(panel): tune dark theme contrast tokens",
+            "polish(panel,install): refine narrow-pane UI and favicon",
+            "docs(standards): add contributing guide and hooks",
+            "test(standards): cover commit and branch validators",
+            "chore(ci): keep shell script syntax checks synced",
+            "ci: enforce PR branch and commit standards",
+            "build(install): support --link-plugin flag",
+            "revert(panel): roll back experimental popover animation",
+            "feat(hook)!: switch hook payload schema to v2",
+            "feat(ci): update standards check workflow",
+            "test(standards): test placeholder rejection logic",
+            "docs: 补充协作规范与本地钩子说明",
+        ]
+        for subject in valid_subjects:
+            with self.subTest(subject=subject):
+                res = self.mod.validate_commit_message(subject)
+                self.assertTrue(res.ok, f"Expected valid, got errors: {res.errors}")
+
+    def test_merge_and_revert_commits_are_auto_allowed(self) -> None:
+        special_subjects = [
+            "Merge pull request #42 from rayyyduan/feat/multi-harness",
+            "Merge branch 'feat/standards' into dev",
+            "Merge remote-tracking branch 'origin/main'",
+            'Revert "feat(panel): implement Decision Letter + Triage Queue sidecar panel"',
+            'Revert "polish(panel,install): ' + "x" * 95 + '"',
+        ]
+        for subject in special_subjects:
+            with self.subTest(subject=subject):
+                res = self.mod.validate_commit_message(subject)
+                self.assertTrue(res.ok, f"Expected auto-allow, got errors: {res.errors}")
+
+    def test_length_soft_warning_and_hard_limit(self) -> None:
+        prefix = "feat(panel): "
+        len_72 = prefix + "a" * (72 - len(prefix))
+        len_85 = prefix + "a" * (85 - len(prefix))
+        len_100 = prefix + "a" * (100 - len(prefix))
+        len_101 = prefix + "a" * (101 - len(prefix))
+
+        res_72 = self.mod.validate_commit_message(len_72)
+        self.assertTrue(res_72.ok)
+        self.assertEqual(res_72.warnings, [])
+
+        res_85 = self.mod.validate_commit_message(len_85)
+        self.assertTrue(res_85.ok)
+        self.assertEqual(len(res_85.warnings), 1)
+
+        res_100 = self.mod.validate_commit_message(len_100)
+        self.assertTrue(res_100.ok)
+        self.assertEqual(len(res_100.warnings), 1)
+
+        res_101 = self.mod.validate_commit_message(len_101)
+        self.assertFalse(res_101.ok)
+        self.assertTrue(any("100 chars" in err for err in res_101.errors))
+
+    def test_invalid_commit_messages_are_rejected(self) -> None:
+        invalid_cases = [
+            ("", "empty"),
+            ("   \n\n  ", "empty"),
+            ("plain message without type", "Conventional Commits"),
+            ("feature(panel): unsupported type", "invalid commit type"),
+            ("Feat(panel): uppercase type", "invalid commit type"),
+            ("feat(): empty scope", "invalid commit scope"),
+            ("feat(Panel): uppercase scope", "invalid commit scope"),
+            ("feat(panel, install): space in scope", "invalid commit scope"),
+            ("feat(panel):no space after colon", "one space"),
+            ("feat(panel):  double space after colon", "one space"),
+            ("feat(panel): trailing period.", "trailing period"),
+            ("feat(panel): 中文句末句号。", "trailing period"),
+            ("chore: wip", "placeholder"),
+            ("chore: WIP 2", "placeholder"),
+            ("chore: tmp", "placeholder"),
+            ("test: test", "placeholder"),
+            ("chore: update", "placeholder"),
+            ("fix: fix bug", "placeholder"),
+            ("chore: misc", "placeholder"),
+            ("chore: 更新", "placeholder"),
+            ("fix: a", "placeholder"),
+            ("Merge", "Conventional Commits"),
+            ('Revert ""', "Conventional Commits"),
+        ]
+        for subject, expected_hint in invalid_cases:
+            with self.subTest(subject=subject):
+                res = self.mod.validate_commit_message(subject)
+                self.assertFalse(res.ok, f"Expected invalid for {subject!r}")
+                joined = " | ".join(res.errors).lower()
+                self.assertIn(expected_hint.lower(), joined)
+
+    def test_commit_file_strips_comments_and_scissor_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            msg_file = Path(tmp) / "COMMIT_EDITMSG"
+            msg_file.write_text(
+                "\n# leading comment\n"
+                "fix(panel): anchor narrow popover inside viewport\n\n"
+                "Body paragraph explaining the layout fix.\n"
+                "# Please enter the commit message.\n"
+                "# ------------------------ >8 ------------------------\n"
+                "diff --git a/foo b/foo\n"
+                "not a conventional commit line\n",
+                encoding="utf-8",
+            )
+            res = self.mod.validate_commit_file(msg_file)
+            self.assertTrue(res.ok, res.errors)
+
+            empty_comments = Path(tmp) / "EMPTY_EDITMSG"
+            empty_comments.write_text(
+                "# Only comments\n# ------------------------ >8 ------------------------\n"
+                "diff --git a/a b/a\n",
+                encoding="utf-8",
+            )
+            res_empty = self.mod.validate_commit_file(empty_comments)
+            self.assertFalse(res_empty.ok)
+
+
+class TestBranchValidation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_checker_module()
+
+    def test_valid_branch_names_including_dev(self) -> None:
+        valid_branches = [
+            "main",
+            "master",
+            "dev",
+            "HEAD",
+            "feat/multi-harness",
+            "fix/narrow-popover",
+            "refactor/sidecar-layers",
+            "perf/fast-transcript-scan",
+            "ui/theme_sync",
+            "polish/quick-look",
+            "docs/standards",
+            "test/standards-suite",
+            "chore/ci",
+            "ci/pr-checks",
+            "build/installer-symlinks",
+            "release/v0.4.0",
+            "feat/" + "a" * 63,
+        ]
+        for name in valid_branches:
+            with self.subTest(branch=name):
+                res = self.mod.validate_branch_name(name)
+                self.assertTrue(res.ok, res.errors)
+
+    def test_invalid_branch_names(self) -> None:
+        invalid_branches = [
+            "",
+            "   ",
+            "develop",
+            "feature/multi-harness",
+            "Feat/multi-harness",
+            "feat/Multi-Harness",
+            "feat/a",
+            "feat/",
+            "feat/-leading-dash",
+            "feat/nested/topic",
+            "feat/bad..topic",
+            "feat/" + "a" * 64,
+            "my-quick-fix",
+        ]
+        for name in invalid_branches:
+            with self.subTest(branch=name):
+                res = self.mod.validate_branch_name(name)
+                self.assertFalse(res.ok, f"Expected invalid branch: {name!r}")
+
+
+class TestVersionsTagAndSSOT(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_checker_module()
+
+    def test_versions_consistent_and_drift_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_version_fixture(root, plugin_ver="0.4.0", package_ver="0.4.0", server_ver="0.4.0")
+            res_ok = self.mod.check_versions(root)
+            self.assertTrue(res_ok.ok, res_ok.errors)
+            self.assertIn("0.4.0", res_ok.detail)
+
+            # Drift in server.mjs
+            _write_version_fixture(root, plugin_ver="0.4.0", package_ver="0.4.0", server_ver="0.3.9")
+            res_drift = self.mod.check_versions(root)
+            self.assertFalse(res_drift.ok)
+            self.assertTrue(any("version mismatch" in e for e in res_drift.errors))
+
+            # Missing SERVICE_VERSION
+            _write_version_fixture(root, plugin_ver="0.4.0", package_ver="0.4.0", server_ver=None)
+            res_missing = self.mod.check_versions(root)
+            self.assertFalse(res_missing.ok)
+            self.assertTrue(any("SERVICE_VERSION" in e for e in res_missing.errors))
+
+            # Invalid semver
+            _write_version_fixture(root, plugin_ver="v0.4", package_ver="v0.4", server_ver="v0.4")
+            res_bad = self.mod.check_versions(root)
+            self.assertFalse(res_bad.ok)
+            self.assertTrue(any("invalid semver" in e for e in res_bad.errors))
+
+    def test_tag_validation_matches_and_rejects_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_version_fixture(root, plugin_ver="0.4.0", package_ver="0.4.0", server_ver="0.4.0")
+
+            res_ok = self.mod.check_tag("v0.4.0", root)
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            res_mismatch = self.mod.check_tag("v0.4.1", root)
+            self.assertFalse(res_mismatch.ok)
+            self.assertTrue(any("expects version '0.4.1'" in e for e in res_mismatch.errors))
+
+            for bad_tag in ("", "0.4.0", "v0.4", "release-0.4.0", "v0.4.0.1"):
+                with self.subTest(bad_tag=bad_tag):
+                    res_bad = self.mod.check_tag(bad_tag, root)
+                    self.assertFalse(res_bad.ok)
+                    self.assertTrue(any("invalid release tag" in e for e in res_bad.errors))
+
+            # Prerelease SemVer tag matches matching prerelease manifests
+            _write_version_fixture(
+                root,
+                plugin_ver="0.5.0-rc.1",
+                package_ver="0.5.0-rc.1",
+                server_ver="0.5.0-rc.1",
+            )
+            res_pre = self.mod.check_tag("v0.5.0-rc.1", root)
+            self.assertTrue(res_pre.ok, res_pre.errors)
+
+            # Drifted manifest fails tag check even if tag matches plugin.json
+            _write_version_fixture(root, plugin_ver="0.4.0", package_ver="0.4.0", server_ver="0.3.9")
+            res_drift = self.mod.check_tag("v0.4.0", root)
+            self.assertFalse(res_drift.ok)
+            self.assertTrue(any("version mismatch" in e for e in res_drift.errors))
+
+    def test_ssot_synced_and_drift_detection(self) -> None:
+        rules = ["2. Rule two.", "3. Rule three."]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_ssot_fixture(root, skill_rules=rules, hook_rules=rules)
+            res_ok = self.mod.check_ssot(root)
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            # Content drift
+            _write_ssot_fixture(root, skill_rules=rules, hook_rules=["2. Rule two.", "3. Rule drifted."])
+            res_drift = self.mod.check_ssot(root)
+            self.assertFalse(res_drift.ok)
+            self.assertTrue(any("drift" in e for e in res_drift.errors))
+
+            # Missing SKILL.md markers
+            _write_ssot_fixture(root, skill_rules=rules, hook_rules=rules, include_markers=False)
+            res_no_markers = self.mod.check_ssot(root)
+            self.assertFalse(res_no_markers.ok)
+            self.assertTrue(any("missing SSOT markers" in e for e in res_no_markers.errors))
+
+            # Missing FALLBACK_RECOVERY_RULES
+            _write_ssot_fixture(root, skill_rules=rules, hook_rules=None)
+            res_no_fallback = self.mod.check_ssot(root)
+            self.assertFalse(res_no_fallback.ok)
+            self.assertTrue(any("FALLBACK_RECOVERY_RULES" in e for e in res_no_fallback.errors))
+
+    def test_live_repository_passes_versions_tag_ssot_and_git_history(self) -> None:
+        res_ver = self.mod.check_versions(REPO_ROOT)
+        self.assertTrue(res_ver.ok, res_ver.errors)
+
+        res_tag = self.mod.check_tag("v0.4.0", REPO_ROOT)
+        self.assertTrue(res_tag.ok, res_tag.errors)
+
+        res_ssot = self.mod.check_ssot(REPO_ROOT)
+        self.assertTrue(res_ssot.ok, res_ssot.errors)
+
+        res_history = self.mod.validate_commit_range("HEAD", REPO_ROOT)
+        self.assertTrue(res_history.ok, res_history.errors)
+
+
+class TestStagedHygiene(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_checker_module()
+
+    def test_staged_files_accepts_clean_files_and_valid_lf_shell(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / ".githooks").mkdir()
+            (root / "README.md").write_text("# clean\n", encoding="utf-8")
+            (root / ".env.example").write_text("DEV_LEAD_HOME=~/.local/share/dev-lead\n", encoding="utf-8")
+            (root / "scripts" / "ok.sh").write_bytes(b"#!/usr/bin/env bash\necho ok\n")
+            (root / ".githooks" / "sample-hook").write_bytes(b"#!/usr/bin/env bash\nset -euo pipefail\n")
+
+            res = self.mod.check_staged_files(
+                root,
+                explicit_files=[
+                    "README.md",
+                    ".env.example",
+                    "scripts/ok.sh",
+                    ".githooks/sample-hook",
+                ],
+            )
+            self.assertTrue(res.ok, res.errors)
+            self.assertIn("2 shell script(s)", res.detail)
+
+    def test_staged_files_blocks_sensitive_and_runtime_files(self) -> None:
+        forbidden_paths = [
+            ".owner",
+            "instances/alpha/.owner.json",
+            ".env",
+            ".env.local",
+            "certs/server.pem",
+            "secrets/signing.key",
+            ".pending-ack.json",
+            "nested/.DS_Store",
+            "keys/id_ed25519",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in forbidden_paths:
+                with self.subTest(rel=rel):
+                    p = root / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("dummy\n", encoding="utf-8")
+                    res = self.mod.check_staged_files(root, explicit_files=[rel])
+                    self.assertFalse(res.ok, f"Expected forbidden file {rel!r} to fail")
+                    self.assertTrue(any("forbidden" in e.lower() for e in res.errors))
+
+    def test_staged_files_blocks_oversized_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            big_file = root / "assets" / "dump.bin"
+            big_file.parent.mkdir(parents=True)
+            big_file.write_bytes(b"x" * (1024 * 1024 + 1))
+
+            res = self.mod.check_staged_files(root, explicit_files=["assets/dump.bin"])
+            self.assertFalse(res.ok)
+            self.assertTrue(any("exceeds" in e for e in res.errors))
+
+    def test_staged_files_blocks_shell_crlf_and_syntax_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / ".githooks").mkdir()
+
+            crlf_sh = root / "scripts" / "crlf.sh"
+            crlf_sh.write_bytes(b"#!/usr/bin/env bash\r\necho hi\r\n")
+            res_crlf = self.mod.check_staged_files(root, explicit_files=["scripts/crlf.sh"])
+            self.assertFalse(res_crlf.ok)
+            self.assertTrue(any("CRLF" in e for e in res_crlf.errors))
+
+            crlf_hook = root / ".githooks" / "custom"
+            crlf_hook.write_bytes(b"#!/usr/bin/env bash\r\necho hi\r\n")
+            res_hook_crlf = self.mod.check_staged_files(root, explicit_files=[".githooks/custom"])
+            self.assertFalse(res_hook_crlf.ok)
+            self.assertTrue(any("CRLF" in e for e in res_hook_crlf.errors))
+
+            broken_sh = root / "scripts" / "broken.sh"
+            broken_sh.write_bytes(b"#!/usr/bin/env bash\nif true; then\n  echo oops\n")
+            res_syntax = self.mod.check_staged_files(root, explicit_files=["scripts/broken.sh"])
+            self.assertFalse(res_syntax.ok)
+            self.assertTrue(any("bash -n" in e for e in res_syntax.errors))
+
+    def test_git_staged_index_check_and_pre_commit_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "dev")
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "clean.sh").write_bytes(b"#!/usr/bin/env bash\necho clean\n")
+            _git(repo, "add", "scripts/clean.sh")
+
+            # Clean staged index passes
+            res_ok = self.mod.check_staged_files(repo, explicit_files=None)
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            # Stage a sensitive file -> blocked via CLI --staged
+            (repo / ".owner.json").write_text('{"pid": 1}\n', encoding="utf-8")
+            _git(repo, "add", ".owner.json")
+            proc_bad = subprocess.run(
+                [sys.executable, str(CHECKER_PATH), "--repo-root", str(repo), "--staged"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_bad.returncode, 1)
+            self.assertIn(".owner.json", proc_bad.stderr)
+
+            # Unstage .owner.json and stage a CRLF shell script -> blocked even if working copy fixed later
+            _git(repo, "reset", "HEAD", "--", ".owner.json")
+            (repo / "scripts" / "bad.sh").write_bytes(b"#!/usr/bin/env bash\r\necho crlf\r\n")
+            _git(repo, "add", "scripts/bad.sh")
+            (repo / "scripts" / "bad.sh").write_bytes(b"#!/usr/bin/env bash\necho lf_only_in_worktree\n")
+
+            proc_crlf = subprocess.run(
+                [sys.executable, str(CHECKER_PATH), "--repo-root", str(repo), "--staged"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_crlf.returncode, 1)
+            self.assertIn("CRLF", proc_crlf.stderr)
+
+
+class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
+    def test_commit_range_detects_bad_commit_in_temp_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "dev")
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            _git(repo, "add", "a.txt")
+            _git(repo, "commit", "-m", "feat(core): initial commit")
+            base_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+            (repo / "a.txt").write_text("two\n", encoding="utf-8")
+            _git(repo, "add", "a.txt")
+            _git(repo, "commit", "-m", "fix(core): handle empty state")
+            good_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+            ok_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CHECKER_PATH),
+                    "--repo-root",
+                    str(repo),
+                    "--commit-range",
+                    f"{base_sha}..{good_sha}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+            (repo / "a.txt").write_text("three\n", encoding="utf-8")
+            _git(repo, "add", "a.txt")
+            _git(repo, "commit", "-m", "chore: wip")
+            bad_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+            bad_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CHECKER_PATH),
+                    "--repo-root",
+                    str(repo),
+                    "--commit-range",
+                    f"{base_sha}..{bad_sha}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_proc.returncode, 1)
+            self.assertIn(bad_sha[:8], bad_proc.stderr)
+
+    def test_cli_flags_all_tag_and_staged_files_on_live_repo(self) -> None:
+        proc_all = subprocess.run(
+            [sys.executable, str(CHECKER_PATH), "--all", "--tag", "v0.4.0"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_all.returncode, 0, proc_all.stderr)
+        self.assertIn("[PASS] versions", proc_all.stdout)
+        self.assertIn("[PASS] tag (v0.4.0)", proc_all.stdout)
+        self.assertIn("[PASS] ssot", proc_all.stdout)
+
+        proc_staged_explicit = subprocess.run(
+            [
+                sys.executable,
+                str(CHECKER_PATH),
+                "--staged-files",
+                "install.sh",
+                ".githooks/pre-commit",
+                ".githooks/commit-msg",
+                ".githooks/pre-push",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_staged_explicit.returncode, 0, proc_staged_explicit.stderr)
+        self.assertIn("4 shell script(s)", proc_staged_explicit.stdout)
+
+        proc_no_args = subprocess.run(
+            [sys.executable, str(CHECKER_PATH)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_no_args.returncode, 2)
+
+        proc_bad_text = subprocess.run(
+            [sys.executable, str(CHECKER_PATH), "--commit-text", "chore: update"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_bad_text.returncode, 1)
+
+    def test_githooks_executable_and_commit_msg_and_pre_commit_hooks(self) -> None:
+        for hook_path in (CHECKER_PATH, PRE_COMMIT_HOOK, COMMIT_MSG_HOOK, PRE_PUSH_HOOK):
+            self.assertTrue(hook_path.is_file(), f"Missing {hook_path}")
+            mode = hook_path.stat().st_mode
+            self.assertTrue(mode & stat.S_IXUSR, f"Expected executable bit on {hook_path}")
+
+        res_pre_commit = subprocess.run(
+            [str(PRE_COMMIT_HOOK)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_pre_commit.returncode, 0, res_pre_commit.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good_file = Path(tmp) / "good.txt"
+            good_file.write_text("docs(standards): verify commit-msg hook\n", encoding="utf-8")
+            res_good = subprocess.run(
+                [str(COMMIT_MSG_HOOK), str(good_file)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_good.returncode, 0, res_good.stderr)
+
+            bad_file = Path(tmp) / "bad.txt"
+            bad_file.write_text("wip\n", encoding="utf-8")
+            res_bad = subprocess.run(
+                [str(COMMIT_MSG_HOOK), str(bad_file)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_bad.returncode, 1)
+
+    def test_pre_push_hook_enforces_dual_track_main_and_dev_rules(self) -> None:
+        head_sha = _git(REPO_ROOT, "rev-parse", "HEAD").stdout.strip()
+        parent_sha = _git(REPO_ROOT, "rev-parse", "HEAD~1").stdout.strip()
+        zero_sha = "0" * 40
+
+        base_env = dict(os.environ)
+        base_env.pop("DEV_LEAD_ALLOW_MAIN_PUSH", None)
+
+        # 1. Direct push to main is blocked by default even when fast-forward
+        res_main_default = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/heads/main {head_sha} refs/heads/main {parent_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_main_default.returncode, 1)
+        self.assertIn("BLOCKED", res_main_default.stderr)
+        self.assertIn("dev -> main", res_main_default.stderr)
+        self.assertIn("DEV_LEAD_ALLOW_MAIN_PUSH=1", res_main_default.stderr)
+
+        # 2. Fast-forward push to main is allowed with DEV_LEAD_ALLOW_MAIN_PUSH=1
+        override_env = dict(base_env, DEV_LEAD_ALLOW_MAIN_PUSH="1")
+        res_main_override = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=override_env,
+            input=f"refs/heads/main {head_sha} refs/heads/main {parent_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_main_override.returncode, 0, res_main_override.stderr)
+        self.assertIn("DEV_LEAD_ALLOW_MAIN_PUSH=1", res_main_override.stderr)
+
+        # 3. Deleting main is blocked even with DEV_LEAD_ALLOW_MAIN_PUSH=1
+        res_del_main = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=override_env,
+            input=f"(delete) {zero_sha} refs/heads/main {head_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_del_main.returncode, 1)
+        self.assertIn("BLOCKED", res_del_main.stderr)
+
+        # 4. Non-fast-forward (force) push to main is blocked even with DEV_LEAD_ALLOW_MAIN_PUSH=1
+        res_force_main = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=override_env,
+            input=f"refs/heads/main {parent_sha} refs/heads/main {head_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_force_main.returncode, 1)
+        self.assertIn("BLOCKED", res_force_main.stderr)
+
+        # 5. Fast-forward and initial creation push to dev are allowed
+        res_dev_ff = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/heads/dev {head_sha} refs/heads/dev {parent_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_dev_ff.returncode, 0, res_dev_ff.stderr)
+
+        res_dev_new = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/heads/dev {head_sha} refs/heads/dev {zero_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_dev_new.returncode, 0, res_dev_new.stderr)
+
+        # 6. Deleting or force-pushing dev is blocked
+        res_del_dev = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"(delete) {zero_sha} refs/heads/dev {head_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_del_dev.returncode, 1)
+        self.assertIn("BLOCKED", res_del_dev.stderr)
+
+        res_force_dev = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/heads/dev {parent_sha} refs/heads/dev {head_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_force_dev.returncode, 1)
+        self.assertIn("BLOCKED", res_force_dev.stderr)
+
+        # 7. Pushing matching release tag passes; mismatched release tag is blocked
+        res_tag_ok = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/tags/v0.4.0 {head_sha} refs/tags/v0.4.0 {zero_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_tag_ok.returncode, 0, res_tag_ok.stderr)
+
+        res_tag_bad = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/tags/v9.9.9 {head_sha} refs/tags/v9.9.9 {zero_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_tag_bad.returncode, 1)
+        self.assertIn("expects version '9.9.9'", res_tag_bad.stderr)
+
+        # 8. Pushing to an invalid remote branch name is rejected
+        res_bad_branch = subprocess.run(
+            [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
+            cwd=str(REPO_ROOT),
+            env=base_env,
+            input=f"refs/heads/dev {head_sha} refs/heads/BadBranch {zero_sha}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_bad_branch.returncode, 1)
+        self.assertIn("invalid branch name", res_bad_branch.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

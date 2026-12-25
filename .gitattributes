@@ -1,0 +1,26 @@
+# Default line ending normalization
+* text=auto eol=lf
+
+# Enforce LF line endings for shell scripts, git hooks, Python, and JS/ESM sources
+*.sh text eol=lf
+.githooks/* text eol=lf
+*.py text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.mp4 binary
+*.webm binary

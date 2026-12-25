@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check repo standards (versions, SSOT, branch & PR commits)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/check-standards.py --versions --ssot
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            python3 scripts/check-standards.py \
+              --branch "${GITHUB_HEAD_REF}" \
+              --commit-range "${PR_BASE_SHA}..${PR_HEAD_SHA}"
+          fi
+
+      - name: Check shell scripts & JSON manifests
+        run: |
+          bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh .githooks/commit-msg .githooks/pre-commit .githooks/pre-push
+          python3 -m json.tool plugins/dev-lead-panel/plugin.json >/dev/null
+          python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
+          python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
+
+      - name: Run Python test suite (Hook + Sidecar compat + Sandbox Installer + Standards)
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run Node test suite (Backend layers + Frontend pure modules)
+        run: node --test tests/*.mjs

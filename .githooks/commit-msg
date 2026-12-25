@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -lt 1 ]; then
+  echo "[commit-msg] Error: missing commit message file argument." >&2
+  exit 1
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+CHECKER="${REPO_ROOT}/scripts/check-standards.py"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[commit-msg] Error: python3 is required to run scripts/check-standards.py." >&2
+  exit 1
+fi
+
+if [ ! -f "${CHECKER}" ]; then
+  echo "[commit-msg] Error: standards checker not found at ${CHECKER}." >&2
+  exit 1
+fi
+
+python3 "${CHECKER}" --commit-msg "$1"

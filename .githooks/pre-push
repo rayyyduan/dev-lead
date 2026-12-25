@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+CHECKER="${REPO_ROOT}/scripts/check-standards.py"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[pre-push] Error: python3 is required to run scripts/check-standards.py." >&2
+  exit 1
+fi
+
+if [ ! -f "${CHECKER}" ]; then
+  echo "[pre-push] Error: standards checker not found at ${CHECKER}." >&2
+  exit 1
+fi
+
+CURRENT_BRANCH="$(git -C "${REPO_ROOT}" rev-parse --abbrev-ref HEAD)"
+ALLOW_MAIN_PUSH="${DEV_LEAD_ALLOW_MAIN_PUSH:-0}"
+EXTRA_REMOTE_BRANCHES=()
+RELEASE_TAGS=()
+
+if [ ! -t 0 ]; then
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    if [ -z "${local_ref:-}" ]; then
+      continue
+    fi
+
+    if [ "${remote_ref}" = "refs/heads/main" ] || [ "${remote_ref}" = "refs/heads/master" ]; then
+      protected_branch="${remote_ref#refs/heads/}"
+      if [[ "${local_sha}" =~ ^0+$ ]]; then
+        echo "[pre-push] BLOCKED: Deleting protected release branch '${protected_branch}' is forbidden." >&2
+        exit 1
+      fi
+      if ! [[ "${remote_sha}" =~ ^0+$ ]]; then
+        if ! git -C "${REPO_ROOT}" cat-file -e "${remote_sha}^{commit}" 2>/dev/null \
+          || ! git -C "${REPO_ROOT}" merge-base --is-ancestor "${remote_sha}" "${local_sha}" 2>/dev/null; then
+          echo "[pre-push] BLOCKED: Non-fast-forward (force) push to protected release branch '${protected_branch}' is forbidden." >&2
+          echo "[pre-push] Hint: Keep '${protected_branch}' strictly fast-forward and release via 'dev -> main' PR." >&2
+          exit 1
+        fi
+      fi
+      if [ "${ALLOW_MAIN_PUSH}" != "1" ]; then
+        echo "[pre-push] BLOCKED: Direct push to protected release branch '${protected_branch}' is disabled." >&2
+        echo "[pre-push] Hint: Push changes to 'dev' and open a 'dev -> main' PR instead." >&2
+        echo "[pre-push] Emergency override: DEV_LEAD_ALLOW_MAIN_PUSH=1 git push origin ${protected_branch}" >&2
+        exit 1
+      fi
+      echo "[pre-push] Notice: DEV_LEAD_ALLOW_MAIN_PUSH=1 override active for fast-forward push to '${protected_branch}'." >&2
+    elif [ "${remote_ref}" = "refs/heads/dev" ]; then
+      if [[ "${local_sha}" =~ ^0+$ ]]; then
+        echo "[pre-push] BLOCKED: Deleting protected development branch 'dev' is forbidden." >&2
+        exit 1
+      fi
+      if ! [[ "${remote_sha}" =~ ^0+$ ]]; then
+        if ! git -C "${REPO_ROOT}" cat-file -e "${remote_sha}^{commit}" 2>/dev/null \
+          || ! git -C "${REPO_ROOT}" merge-base --is-ancestor "${remote_sha}" "${local_sha}" 2>/dev/null; then
+          echo "[pre-push] BLOCKED: Non-fast-forward (force) push to protected development branch 'dev' is forbidden." >&2
+          echo "[pre-push] Hint: Run 'git fetch && git rebase origin/dev' instead of force-pushing." >&2
+          exit 1
+        fi
+      fi
+    fi
+
+    if [[ "${remote_ref}" == refs/heads/* ]] && ! [[ "${local_sha}" =~ ^0+$ ]]; then
+      remote_branch="${remote_ref#refs/heads/}"
+      if [ "${remote_branch}" != "${CURRENT_BRANCH}" ]; then
+        EXTRA_REMOTE_BRANCHES+=("${remote_branch}")
+      fi
+    fi
+
+    if [[ "${remote_ref}" == refs/tags/v[0-9]* ]] && ! [[ "${local_sha}" =~ ^0+$ ]]; then
+      RELEASE_TAGS+=("${remote_ref#refs/tags/}")
+    fi
+  done
+fi
+
+python3 "${CHECKER}" --repo-root "${REPO_ROOT}" --all
+
+if [ "${#EXTRA_REMOTE_BRANCHES[@]}" -gt 0 ]; then
+  for branch_name in "${EXTRA_REMOTE_BRANCHES[@]}"; do
+    python3 "${CHECKER}" --branch "${branch_name}"
+  done
+fi
+
+if [ "${#RELEASE_TAGS[@]}" -gt 0 ]; then
+  for tag_name in "${RELEASE_TAGS[@]}"; do
+    python3 "${CHECKER}" --repo-root "${REPO_ROOT}" --tag "${tag_name}"
+  done
+fi
