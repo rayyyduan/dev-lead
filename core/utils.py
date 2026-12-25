@@ -15,14 +15,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-KERNEL_VERSION = "0.5.0"
-SCHEMA_VERSION = 1
+KERNEL_VERSION = "0.6.0"
+SCHEMA_VERSION = 2
+MIN_READER_SCHEMA_VERSION = 1
 DB_FILENAME = "dev-lead.db"
 REV_FILENAME = ".rev"
 PROJECTION_MARKER = "<!-- dev-lead:projection:readonly -->"
 
 DEFAULT_HARNESS = "antigravity"
-VALID_HARNESSES: tuple[str, ...] = ("antigravity", "claude", "codex", "cursor")
 ROLE_LEAD = "lead"
 ROLE_META = "meta"
 VALID_ROLES: tuple[str, ...] = (ROLE_LEAD, ROLE_META)
@@ -45,17 +45,109 @@ _REPO_EXTRACT_RE = re.compile(
 )
 _HASH_EXTRACT_RE = re.compile(r"(?:^|[\s(`\"'\[（【·•\-—–])#(\d+)(?=$|[\s)`\"'\]）】,.，。;；:：·•])")
 
-_HARNESS_ALIASES: dict[str, str] = {
-    "antigravity": "antigravity",
-    "agy": "antigravity",
-    "claude": "claude",
-    "claude-code": "claude",
-    "claude_code": "claude",
-    "claudecode": "claude",
-    "codex": "codex",
-    "openai-codex": "codex",
-    "cursor": "cursor",
-}
+
+_SPEC_READER_MOD: Any = None
+
+
+def _load_spec_reader() -> Any:
+    global _SPEC_READER_MOD
+    if _SPEC_READER_MOD is not None:
+        return _SPEC_READER_MOD
+    import importlib.util as _iu
+
+    reader_path = Path(__file__).resolve().parent.parent / "plugins" / "harnesses" / "spec_reader.py"
+    if not reader_path.is_file():
+        return None
+    spec = _iu.spec_from_file_location("_dev_lead_harness_spec_reader", reader_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = _iu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _SPEC_READER_MOD = mod
+    return mod
+
+
+def collect_harness_specs(*, home: str | Path | None = None, conn: Any = None) -> dict[str, dict[str, Any]]:
+    """Query unified harness metadata (in-memory registry + manifests + optional SQLite read)."""
+    import sys as _sys
+
+    reg_mod = _sys.modules.get("plugins.harnesses.registry")
+    if reg_mod is None:
+        plugins_mod = _sys.modules.get("plugins")
+        plugins_file = str(getattr(plugins_mod, "__file__", "") or "")
+        # Avoid colliding when `python3 core/cli.py` puts `core/` on sys.path (shadowing namespace `plugins`).
+        if not plugins_file.endswith(os.path.join("core", "plugins", "__init__.py")):
+            try:
+                from plugins.harnesses import registry as reg_mod  # type: ignore[assignment]
+            except Exception:
+                reg_mod = None
+    if reg_mod is not None and hasattr(reg_mod, "list_harness_specs"):
+        try:
+            specs = reg_mod.list_harness_specs(home=home, conn=conn)
+            if specs:
+                return specs
+        except Exception:
+            pass
+    reader = _load_spec_reader()
+    if reader is not None:
+        try:
+            return reader.collect_harness_specs_disk_and_db(home=home, conn=conn)
+        except Exception:
+            pass
+    return {}
+
+
+def get_valid_harnesses(*, home: str | Path | None = None) -> tuple[str, ...]:
+    """Return canonical harness IDs currently registered in the unified plugin registry."""
+    specs = collect_harness_specs(home=home)
+    return tuple(specs.keys()) if specs else (DEFAULT_HARNESS,)
+
+
+def get_harness_aliases(*, home: str | Path | None = None) -> dict[str, str]:
+    """Return lowercase alias -> canonical harness ID mapping from the unified plugin registry."""
+    specs = collect_harness_specs(home=home)
+    if not specs:
+        return {DEFAULT_HARNESS: DEFAULT_HARNESS}
+    aliases: dict[str, str] = {}
+    for hid, meta in specs.items():
+        aliases[hid] = hid
+        for alias in meta.get("aliases") or ():
+            key = str(alias or "").strip().lower()
+            if key and key not in aliases:
+                aliases[key] = hid
+    return aliases
+
+
+class _DynamicValidHarnesses:
+    """Read-only sequence view backed live by `get_valid_harnesses()`."""
+
+    def _snapshot(self) -> tuple[str, ...]:
+        return get_valid_harnesses()
+
+    def __iter__(self):
+        return iter(self._snapshot())
+
+    def __contains__(self, item: object) -> bool:
+        return isinstance(item, str) and item.strip().lower() in self._snapshot()
+
+    def __len__(self) -> int:
+        return len(self._snapshot())
+
+    def __getitem__(self, index: Any) -> Any:
+        return self._snapshot()[index]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, (tuple, list)):
+            return self._snapshot() == tuple(other)
+        if isinstance(other, (set, frozenset)):
+            return set(self._snapshot()) == set(other)
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return repr(self._snapshot())
+
+
+VALID_HARNESSES = _DynamicValidHarnesses()
 
 
 def resolve_home(home: str | Path | None = None) -> Path:
@@ -83,11 +175,18 @@ def is_valid_conv_id(conv_id: str | None) -> bool:
     return isinstance(conv_id, str) and bool(conv_id) and ".." not in conv_id and bool(CONV_ID_RE.match(conv_id))
 
 
-def normalize_harness(raw: str | None, fallback: str = DEFAULT_HARNESS) -> str:
+def normalize_harness(
+    raw: str | None,
+    fallback: str = DEFAULT_HARNESS,
+    *,
+    home: str | Path | None = None,
+) -> str:
     if isinstance(raw, str):
-        mapped = _HARNESS_ALIASES.get(raw.strip().lower())
-        if mapped:
-            return mapped
+        token = raw.strip().lower()
+        if token:
+            mapped = get_harness_aliases(home=home).get(token)
+            if mapped:
+                return mapped
     return fallback
 
 

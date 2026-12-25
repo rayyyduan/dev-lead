@@ -17,6 +17,12 @@ CHECKER_PATH = REPO_ROOT / "scripts" / "check-standards.py"
 PRE_COMMIT_HOOK = REPO_ROOT / ".githooks" / "pre-commit"
 COMMIT_MSG_HOOK = REPO_ROOT / ".githooks" / "commit-msg"
 PRE_PUSH_HOOK = REPO_ROOT / ".githooks" / "pre-push"
+PLUGIN_JSON_PATH = REPO_ROOT / "plugins" / "dev-lead-panel" / "plugin.json"
+
+
+def _live_release_tag() -> str:
+    data = json.loads(PLUGIN_JSON_PATH.read_text(encoding="utf-8"))
+    return f"v{str(data['version']).strip()}"
 
 
 def _load_checker_module():
@@ -377,7 +383,7 @@ class TestVersionsTagAndSSOT(unittest.TestCase):
         res_ver = self.mod.check_versions(REPO_ROOT)
         self.assertTrue(res_ver.ok, res_ver.errors)
 
-        res_tag = self.mod.check_tag("v0.5.0", REPO_ROOT)
+        res_tag = self.mod.check_tag(_live_release_tag(), REPO_ROOT)
         self.assertTrue(res_tag.ok, res_tag.errors)
 
         res_ssot = self.mod.check_ssot(REPO_ROOT)
@@ -564,8 +570,9 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
             self.assertIn(bad_sha[:8], bad_proc.stderr)
 
     def test_cli_flags_all_tag_and_staged_files_on_live_repo(self) -> None:
+        live_tag = _live_release_tag()
         proc_all = subprocess.run(
-            [sys.executable, str(CHECKER_PATH), "--all", "--tag", "v0.5.0"],
+            [sys.executable, str(CHECKER_PATH), "--all", "--tag", live_tag],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -573,7 +580,7 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         )
         self.assertEqual(proc_all.returncode, 0, proc_all.stderr)
         self.assertIn("[PASS] versions", proc_all.stdout)
-        self.assertIn("[PASS] tag (v0.5.0)", proc_all.stdout)
+        self.assertIn(f"[PASS] tag ({live_tag})", proc_all.stdout)
         self.assertIn("[PASS] ssot", proc_all.stdout)
         self.assertIn("[PASS] file-size", proc_all.stdout)
 
@@ -763,11 +770,12 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         self.assertIn("BLOCKED", res_force_dev.stderr)
 
         # 7. Pushing matching release tag passes; mismatched release tag is blocked
+        live_tag = _live_release_tag()
         res_tag_ok = subprocess.run(
             [str(PRE_PUSH_HOOK), "origin", "https://example.invalid/repo.git"],
             cwd=str(REPO_ROOT),
             env=base_env,
-            input=f"refs/tags/v0.5.0 {head_sha} refs/tags/v0.5.0 {zero_sha}\n",
+            input=f"refs/tags/{live_tag} {head_sha} refs/tags/{live_tag} {zero_sha}\n",
             capture_output=True,
             text=True,
             check=False,

@@ -145,7 +145,7 @@ class TestSchemaAndProjection(unittest.TestCase):
             self.assertEqual(str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower(), "wal")
             self.assertEqual(int(conn.execute("PRAGMA foreign_keys").fetchone()[0]), 1)
             self.assertEqual(int(conn.execute("PRAGMA busy_timeout").fetchone()[0]), 5000)
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 1)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 2)
 
             db_mode = stat.S_IMODE((self.home / "dev-lead.db").stat().st_mode)
             self.assertEqual(db_mode, 0o600)

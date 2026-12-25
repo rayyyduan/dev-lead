@@ -17,9 +17,11 @@ from .router import (
 from .schema import (
     DB_FILENAME,
     KERNEL_VERSION,
+    MIN_READER_SCHEMA_VERSION,
     PROJECTION_MARKER,
     REV_FILENAME,
     SCHEMA_VERSION,
+    SchemaVersionError,
     bump_rev,
     normalize_ext_ref,
     open_db,
@@ -66,7 +68,8 @@ from .watchdog import evaluate_instance_health, read_recent_summaries
 __version__ = KERNEL_VERSION
 
 __all__ = [
-    "DB_FILENAME", "KERNEL_VERSION", "PROJECTION_MARKER", "REV_FILENAME", "SCHEMA_VERSION",
+    "DB_FILENAME", "KERNEL_VERSION", "MIN_READER_SCHEMA_VERSION", "PROJECTION_MARKER",
+    "REV_FILENAME", "SCHEMA_VERSION", "SchemaVersionError",
     "__version__", "append_event", "bind_session", "build_decisions_snapshot",
     "build_overview_snapshot", "bump_rev", "claim_owner", "clear_pending_ack", "complete_task",
     "create_decision", "create_task", "delete_decision", "delete_instance", "delete_task",

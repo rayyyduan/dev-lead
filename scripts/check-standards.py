@@ -38,6 +38,10 @@ from standards_git import (  # noqa: E402
     validate_commit_message,
     validate_commit_range,
 )
+from standards_plugins import (  # noqa: E402
+    PLUGIN_MANIFEST_SCAN_GLOBS,
+    check_plugin_manifests,
+)
 from standards_repo import (  # noqa: E402
     ALLOWED_ENV_TEMPLATES,
     FORBIDDEN_STAGED_BASENAMES,
@@ -68,6 +72,7 @@ __all__ = [
     "LEGACY_LINE_LIMITS",
     "MAX_STAGED_FILE_BYTES",
     "PLACEHOLDER_SUBJECTS",
+    "PLUGIN_MANIFEST_SCAN_GLOBS",
     "RECOMMENDED_SCOPES",
     "RECOMMENDED_SUBJECT_MAX_LEN",
     "SEMVER_RE",
@@ -75,6 +80,7 @@ __all__ = [
     "TAG_SEMVER_RE",
     "build_parser",
     "check_file_sizes",
+    "check_plugin_manifests",
     "check_ssot",
     "check_staged_files",
     "check_tag",
@@ -93,8 +99,11 @@ DEFAULT_MAX_SOURCE_LINES = 500
 
 FILE_SIZE_SCAN_GLOBS: tuple[str, ...] = (
     "core/**/*.py",
+    "core/plugins/**/*.py",
     "hooks/**/*.py",
     "plugins/harnesses/**/*.py",
+    "plugins/builtin/**/*.py",
+    "plugins/examples/**/*.py",
     "scripts/**/*.py",
     "plugins/dev-lead-panel/sidecars/panel/**/*.mjs",
     "plugins/dev-lead-panel/sidecars/panel/**/*.js",
@@ -269,9 +278,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify source file line counts (<= 500 lines, zero legacy exemptions)",
     )
     parser.add_argument(
+        "--plugin-manifests",
+        action="store_true",
+        help="Validate all dev-lead-plugin.json manifests in the repository",
+    )
+    parser.add_argument(
         "--all",
         action="store_true",
-        help="Run --versions, --ssot, --file-size, and current git branch name validation",
+        help="Run --versions, --ssot, --file-size, --plugin-manifests, and current git branch validation",
     )
     return parser
 
@@ -292,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
             args.versions,
             args.ssot,
             args.file_size,
+            args.plugin_manifests,
             args.all,
         ]
     )
@@ -333,6 +348,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.file_size or args.all:
         results.append(check_file_sizes(repo_root))
+
+    if args.plugin_manifests or args.all:
+        results.append(check_plugin_manifests(repo_root))
 
     if args.staged_files is not None:
         results.append(check_staged_files(repo_root, explicit_files=args.staged_files))
