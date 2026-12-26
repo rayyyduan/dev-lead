@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="dev-lead v0.7.0 — Aux-pane decision letter and triage queue sidecar panel for multi-instance Dev Lead conversations.">
+  <meta name="description" content="dev-lead v0.0.1 — Aux-pane decision letter and triage queue sidecar panel for multi-instance Dev Lead conversations.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%3E%3Crect%20x%3D%274%27%20y%3D%274%27%20width%3D%2756%27%20height%3D%2756%27%20rx%3D%2714%27%20fill%3D%27%231c1915%27%20stroke%3D%27%23d69b5a%27%20stroke-width%3D%273%27%2F%3E%3Cpath%20d%3D%27M17%2026%20L23%2015%20L29%2023%20H35%20L41%2015%20L47%2026%20V39%20C47%2046%2040%2050%2032%2050%20C24%2050%2017%2046%2017%2039%20Z%27%20fill%3D%27%23d69b5a%27%2F%3E%3Ccircle%20cx%3D%2726%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3Ccircle%20cx%3D%2738%27%20cy%3D%2735%27%20r%3D%272.6%27%20fill%3D%27%231c1915%27%2F%3E%3C%2Fsvg%3E">
-  <title>dev-lead v0.7.0 — 让 AI 研发，从此只留拍板与结果</title>
+  <title>dev-lead v0.0.1 — 面向重度研发者的 Local-First Personal Agent</title>
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search);
@@ -809,6 +809,40 @@ html[data-theme="dark"] .ico-moon {
 
 .fact-dot {
   opacity: 0.55;
+}
+
+.hero-metrics {
+  margin: 26px auto 0;
+  max-width: 780px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hero-metric {
+  padding: 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hero-metric strong {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+  line-height: 1.25;
+}
+
+.hero-metric span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-secondary);
 }
 
 /* ==========================================================================
@@ -1808,6 +1842,148 @@ html[data-theme="dark"] .ico-moon {
 }
 
 /* ==========================================================================
+   Five-Layer Architecture Panorama & Six Core Pillars (#architecture)
+   ========================================================================== */
+
+.arch-layers {
+  list-style: none;
+  margin: 0 0 32px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.arch-layer {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.arch-layer-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.arch-layer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.arch-layer-body strong {
+  font-size: 14.5px;
+  font-weight: 640;
+  color: var(--fg);
+  line-height: 1.45;
+}
+
+.arch-layer-body span {
+  font-size: 13.3px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
+}
+
+.arch-layer-body code,
+.pillar-desc code,
+.ops-cmd-item span code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.pillar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.pillar-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 20px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  min-width: 0;
+}
+
+.pillar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pillar-num {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.pillar-stat {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 7px;
+  border-radius: 99px;
+  max-width: 100%;
+}
+
+.pillar-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 670;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.pillar-desc {
+  margin: 0;
+  font-size: 13.6px;
+  line-height: 1.65;
+  color: var(--fg-secondary);
+  flex: 1 1 auto;
+}
+
+.pillar-cmd {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--code-bg);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.pillar-cmd code {
+  font-family: var(--font-mono);
+  font-size: 11.6px;
+  color: var(--code-fg);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
    Pain vs Solution Comparison (#why)
    ========================================================================== */
 
@@ -2119,6 +2295,72 @@ html[data-theme="dark"] .ico-moon {
   background: var(--bg);
 }
 
+.quickstart-ops {
+  margin-top: 22px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.quickstart-ops-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.quickstart-ops-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 660;
+  color: var(--fg);
+}
+
+.quickstart-ops-badge {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 9px;
+  border-radius: 99px;
+}
+
+.ops-cmd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ops-cmd-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
+.ops-cmd-item > code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--code-fg);
+  overflow-x: auto;
+  white-space: nowrap;
+  display: block;
+}
+
+.ops-cmd-item > span {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}
+
 .manual-strip {
   margin-top: 34px;
   padding-top: 26px;
@@ -2233,8 +2475,13 @@ html[data-theme="dark"] .ico-moon {
   }
 
   .meta-l2-grid,
-  .manual-chapter-grid {
+  .manual-chapter-grid,
+  .pillar-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -2302,8 +2549,23 @@ html[data-theme="dark"] .ico-moon {
   .meta-samples,
   .compare-grid,
   .story-grid,
-  .manifesto-grid {
+  .manifesto-grid,
+  .ops-cmd-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .arch-layer {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 12px 14px;
+  }
+
+  .hero-metric {
+    align-items: flex-start;
+  }
+
+  .quickstart-ops {
+    padding: 14px;
   }
 
   .compare-col,
@@ -2377,13 +2639,14 @@ html[data-theme="dark"] .ico-moon {
         <a class="brand" href="index.html">
           <span class="brand-emoji" aria-hidden="true">🐱</span>
           <span class="brand-name">dev-lead</span>
-          <span class="version-tag" title="当前发布版本">v0.7.0</span>
+          <span class="version-tag" title="当前发布版本">v0.0.1</span>
         </a>
 
         <nav class="header-nav landing-nav" aria-label="主导航">
-          <a class="header-nav-link" href="#why">核心痛点</a>
+          <a class="header-nav-link" href="#architecture">核心架构</a>
           <a class="header-nav-link" href="#demo">交互演示</a>
-          <a class="header-nav-link" href="#workflow">工作方式</a>
+          <a class="header-nav-link" href="#why">痛点对比</a>
+          <a class="header-nav-link" href="#workflow">日常场景</a>
           <a class="header-nav-link" href="#harnesses">多端支持</a>
           <a class="header-nav-link" href="docs.html">产品说明书</a>
         </nav>
@@ -2436,9 +2699,10 @@ html[data-theme="dark"] .ico-moon {
   <div class="drawer-backdrop hidden" id="drawer-backdrop" aria-hidden="true"></div>
   <nav class="mobile-drawer hidden" id="landing-drawer" aria-label="移动端页面导航">
     <div class="mobile-nav-links">
-      <a class="mobile-nav-item" href="#why">核心痛点</a>
+      <a class="mobile-nav-item" href="#architecture">核心架构</a>
       <a class="mobile-nav-item" href="#demo">交互演示</a>
-      <a class="mobile-nav-item" href="#workflow">工作方式</a>
+      <a class="mobile-nav-item" href="#why">痛点对比</a>
+      <a class="mobile-nav-item" href="#workflow">日常场景</a>
       <a class="mobile-nav-item" href="#harnesses">多端支持</a>
       <a class="mobile-nav-item mobile-nav-accent" href="docs.html">产品说明书（6 章） →</a>
       <a class="mobile-nav-item" href="#install">快速安装</a>
@@ -2449,21 +2713,39 @@ html[data-theme="dark"] .ico-moon {
     <!-- Editorial Hero -->
     <section class="landing-hero" id="top" aria-labelledby="hero-title">
       <div class="landing-container hero-stack">
-        <p class="hero-kicker">MULTI-HARNESS DEV LEAD WORKFLOW · v0.7.0</p>
+        <p class="hero-kicker">LOCAL-FIRST PERSONAL AGENT · v0.0.1</p>
         <h1 class="hero-title" id="hero-title">让 AI 研发，从此只留拍板与结果</h1>
         <p class="hero-subtitle">
-          把查源码、改代码和跑测试交给子代理，主对话只看 8 行简报、按需拍板。底层用本地 SQLite WAL 微内核加插件体系（新增功能 = 新增插件），自带 GitHub / S3 / WebDAV 多机云端状态同步与离线导入导出，压缩、换窗口、换客户端或换电脑都能接着干。
+          面向高频重度研发者的 Local-First Personal Agent，以 Skill + Hook 轻量形态直接融入 Antigravity、Claude Code、Codex 与 Cursor，无需另学一套新客户端。按上下文噪音自动分流：主对话处理需求对齐、轻量速查与拍板汇报，高噪音排查、测试构建与写码隔离给子代理；底层由本地 SQLite WAL Schema v5 控制面、Go 原生 Hook + UDS 常驻服务、证据验收门禁、私有协调 Hub 与 CJK/EN 长期记忆托底。
         </p>
         <div class="hero-cta-row">
           <a class="btn-primary" href="#install">30 秒安装上手</a>
           <a class="btn-quiet" href="docs.html">阅读完整说明书 →</a>
         </div>
+        <div class="hero-metrics" aria-label="核心实测性能指标">
+          <div class="hero-metric">
+            <strong>4.6–5.0ms</strong>
+            <span>Go 原生 Hook P95（提速 17×）</span>
+          </div>
+          <div class="hero-metric">
+            <strong>0.062ms</strong>
+            <span>10 万任务热查询 P95</span>
+          </div>
+          <div class="hero-metric">
+            <strong>10.35ms</strong>
+            <span>5 万记忆 CJK/EN FTS5 P95</span>
+          </div>
+          <div class="hero-metric">
+            <strong>3.26ms</strong>
+            <span>私有 Hub Outbox 同步 P95</span>
+          </div>
+        </div>
         <p class="hero-facts">
           <span>零 npm / pip 运行时依赖</span>
           <span class="fact-dot" aria-hidden="true">·</span>
-          <span>多机云端状态同步 · 自带 GitHub / S3 / WebDAV</span>
+          <span>1.72MB Go 静态二进制（停服自动回退 Python）</span>
           <span class="fact-dot" aria-hidden="true">·</span>
-          <span>内置 12 插件可扩展</span>
+          <span>桌面三栏 + 手机 4 区极简 PWA</span>
           <span class="fact-dot" aria-hidden="true">·</span>
           <span>6 章说明书与代码同源维护</span>
         </p>
@@ -2476,17 +2758,17 @@ html[data-theme="dark"] .ico-moon {
         <div class="section-head demo-head">
           <div>
             <p class="section-kicker">INTERACTIVE SANDBOX</p>
-            <h2 class="section-title" id="demo-heading">亲手试一试：v0.7.0 真实工作流演练台</h2>
+            <h2 class="section-title" id="demo-heading">亲手试一试：v0.0.1 真实工作流演练台</h2>
           </div>
           <div class="demo-mode-tabs" role="tablist" aria-label="选择演示视角">
             <button type="button" class="demo-mode-tab active" role="tab" aria-selected="true" data-demo-tab="workbench">
-              <span class="tab-idx">01</span> 决策工作台
+              <span class="tab-idx">01</span> 双态决策台
             </button>
             <button type="button" class="demo-mode-tab" role="tab" aria-selected="false" data-demo-tab="overview">
-              <span class="tab-idx">02</span> 在途健康巡检
+              <span class="tab-idx">02</span> 在途与证据巡检
             </button>
             <button type="button" class="demo-mode-tab" role="tab" aria-selected="false" data-demo-tab="meta">
-              <span class="tab-idx">03</span> 总管拆单防撞单
+              <span class="tab-idx">03</span> 总管拆单与门禁
             </button>
           </div>
         </div>
@@ -2538,12 +2820,12 @@ html[data-theme="dark"] .ico-moon {
             <div class="ov-wrap">
               <div class="ov-toolbar">
                 <div class="ov-legend">
-                  <span class="w-badge w-ready">待收菜</span>
+                  <span class="w-badge w-ready">待验收</span>
                   <span class="w-badge w-stalled">疑似停滞</span>
                   <span class="w-badge w-blocked">前置阻塞</span>
                   <span class="w-badge w-next">前置已清</span>
                 </div>
-                <span class="ov-meta">Watchdog 自动比对 dev-lead.db 在途任务 ↔ reports/*.summary.md ↔ 耗时</span>
+                <span class="ov-meta">SQLite WAL Schema v5 · Watchdog 核对 10 态任务 ↔ SHA-256 证据 ↔ Lease(epoch)</span>
               </div>
               <div class="ov-grid" id="ov-grid"></div>
             </div>
@@ -2553,7 +2835,7 @@ html[data-theme="dark"] .ico-moon {
           <div class="demo-pane hidden" id="demo-pane-meta" data-demo-pane="meta">
             <div class="meta-wrap">
               <div class="meta-prompt-bar">
-                <span class="meta-label">点选一条跨端复杂需求，看 L1 总管怎么拆单并防止文件冲突：</span>
+                <span class="meta-label">点选一条跨端复杂需求，看 L1 总管如何拆单并用 Go Hook + 语义硬权限防撞单：</span>
                 <div class="meta-samples" id="meta-samples"></div>
               </div>
               <div class="meta-stage" id="meta-stage"></div>
@@ -2563,41 +2845,166 @@ html[data-theme="dark"] .ico-moon {
       </div>
     </section>
 
+    <!-- Five-Layer Architecture Panorama & Six Core Highlights -->
+    <section class="landing-section section-alt" id="architecture" aria-labelledby="arch-heading">
+      <div class="landing-container">
+        <div class="section-head">
+          <p class="section-kicker">FIVE-LAYER CONTROL PLANE · INDUSTRIAL ARCHITECTURE</p>
+          <h2 class="section-title" id="arch-heading">五层本地控制面全景与六大核心能力</h2>
+          <p class="section-lead">所有能力以 Skill + Hook 轻量形态挂在现有客户端上，数据先落本机 <code>0600</code> SQLite WAL，按需开启常驻 UDS 服务与私有协调 Hub。</p>
+        </div>
+
+        <!-- 5-Layer Architecture Stack -->
+        <ol class="arch-layers" aria-label="五层核心架构全景">
+          <li class="arch-layer">
+            <span class="arch-layer-tag">L1 接入与决策层</span>
+            <div class="arch-layer-body">
+              <strong>四端原生 Skill + 白名单 Hook · 桌面三栏 / 手机 4 区极简 PWA</strong>
+              <span>融入 Antigravity / Claude Code / Codex / Cursor，零聊天框手机决策台随时拍板</span>
+            </div>
+          </li>
+          <li class="arch-layer">
+            <span class="arch-layer-tag">L2 热路径加速层</span>
+            <div class="arch-layer-body">
+              <strong>1.72MB Go 原生 Hook + 本机常驻 UDS 控制面（<code>dev-lead.sock</code>）</strong>
+              <span><code>PreToolUse</code> 白名单仅拦写/Shell/派发，P95 <code>4.6–5.0ms</code>（纯 UDS RPC <code>0.32–0.69ms</code>），停服自动回退 Python</span>
+            </div>
+          </li>
+          <li class="arch-layer">
+            <span class="arch-layer-tag">L3 硬内核与策略层</span>
+            <div class="arch-layer-body">
+              <strong>6 实体状态机 + SHA-256 证据验收门禁 + 4 维正交规则（<code>policy.evaluate</code>）</strong>
+              <span><code>Lead / Session / Task(10 态) / Run / Evidence / Lease(epoch)</code> 实体分离，改代码自动作废旧证据</span>
+            </div>
+          </li>
+          <li class="arch-layer">
+            <span class="arch-layer-tag">L4 存储与记忆层</span>
+            <div class="arch-layer-body">
+              <strong>本地 SQLite WAL Schema v5 + <code>memories</code> 溯源淘汰链 + CJK/EN FTS5</strong>
+              <span>中文 bigram + 英文分词 100% 召回，按需注入硬控 ≤ 500 Token（恢复上下文硬控 ≤ 2,500 Token）</span>
+            </div>
+          </li>
+          <li class="arch-layer">
+            <span class="arch-layer-tag">L5 协同与插件层</span>
+            <div class="arch-layer-body">
+              <strong>云端私有协调 Hub（Outbox P95 <code>3.26ms</code>）+ 三级隐私分域 + 12 个内置插件</strong>
+              <span><code>local_only / metadata_only / shared</code> 强隔离隐私红线，保留 <code>sync.v1</code> 做离线备份与跨机冷迁移</span>
+            </div>
+          </li>
+        </ol>
+
+        <!-- Six Core Highlights -->
+        <div class="pillar-grid" aria-label="六大核心亮点">
+          <article class="pillar-card">
+            <div class="pillar-head">
+              <span class="pillar-num">01</span>
+              <span class="pillar-stat">P95 4.6–5.0ms · 提速 17×</span>
+            </div>
+            <h3 class="pillar-title">Go 原生 Hook + 本机常驻 UDS 控制面</h3>
+            <p class="pillar-desc">
+              1.72MB Go 静态二进制走 Unix Domain Socket 与常驻控制面通信，纯 UDS RPC 仅 <code>0.32–0.69ms</code>，停服时无缝回退 Python。<code>PreToolUse</code> 白名单只拦截写文件、Shell 执行与子代理派发，高频 <code>read_file</code> 与 <code>update_focus</code> 零触发、零卡顿。
+            </p>
+            <div class="pillar-cmd"><code>./install.sh --native-hook &amp;&amp; ./scripts/dev-lead-service.sh start</code></div>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-head">
+              <span class="pillar-num">02</span>
+              <span class="pillar-stat">10 态任务 · SHA-256 存证</span>
+            </div>
+            <h3 class="pillar-title">硬内核状态机与证据验收门禁</h3>
+            <p class="pillar-desc">
+              内核把 <code>Lead / Session / Task(10 态) / Run / Evidence / Lease(epoch)</code> 拆为独立实体。用 <code>core/cli.py run</code> 确定性直跑构建与测试命令，全量日志按 SHA-256 落盘存证，只向对话回传摘要与 <code>evidence_id</code>；代码一旦再被改动，旧测试证据自动作废，杜绝口头宣称完成。
+            </p>
+            <div class="pillar-cmd"><code>python3 core/cli.py run --task T1 -- python3 -m unittest</code></div>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-head">
+              <span class="pillar-num">03</span>
+              <span class="pillar-stat">交集放行 · 并集拦截</span>
+            </div>
+            <h3 class="pillar-title">4 维度正交规则 + 语义硬权限</h3>
+            <p class="pillar-desc">
+              规则分四层独立维护：全局 <code>preferences.md</code>、本机 <code>local.md</code>（永不出机，守护受保护真机）、仓库 <code>.dev-lead.md</code> / <code>.dev-lead.local.md</code>（纯文件系统回溯 git worktree 主仓）或外置 <code>projects/&lt;id&gt;/rules.md</code>、实例 <code>rules_md</code>。软偏好后层覆盖前层；硬权限由 <code>policy.evaluate</code> 合并，允许取交集、禁止与确认取并集。
+            </p>
+            <div class="pillar-cmd"><code>python3 core/cli.py policy eval --action push --lead frontend</code></div>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-head">
+              <span class="pillar-num">04</span>
+              <span class="pillar-stat">服务端 5 秒撤销 · 手机 4 区</span>
+            </div>
+            <h3 class="pillar-title">双态决策工作台 + 手机 4 区极简 PWA</h3>
+            <p class="pillar-desc">
+              把「用户选择态」和「投递执行态」彻底拆开，搭配 <code>request_id</code> 幂等键与服务端 5 秒撤销窗，重选方案绝不会被内存去重吞掉。桌面保持三栏联动；手机视口 <code>&lt;720px</code> 自动呈现 4 区极简决策卡（待我决定 / 出现异常 / 待我验收 / 折叠全部任务），零聊天框、触控目标 ≥ 44px，支持装为主屏 PWA。
+            </p>
+            <div class="pillar-cmd"><code>./scripts/dev-lead-panel.sh --open  # 手机直达 ?view=mobile</code></div>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-head">
+              <span class="pillar-num">05</span>
+              <span class="pillar-stat">Outbox P95 3.26ms · 三级分域</span>
+            </div>
+            <h3 class="pillar-title">云端私有协调 Hub + 三级隐私分域</h3>
+            <p class="pillar-desc">
+              自托管零依赖 Hub 用 Outbox 增量事件流替代全量快照，配合跨机 <code>Lease(epoch)</code> 独占抢占防止两台电脑双写。按项目配置 <code>local_only</code> / <code>metadata_only</code> / <code>shared</code> 三级分域，源码、完整对话、全量日志、本机路径与受保护设备 UDID 永不出机；原有 <code>sync.v1</code> 继续保留做离线备份与迁移。
+            </p>
+            <div class="pillar-cmd"><code>./scripts/dev-lead-hub.sh start &amp;&amp; python3 core/cli.py hub sync</code></div>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-head">
+              <span class="pillar-num">06</span>
+              <span class="pillar-stat">10 万任务 0.062ms · 5 万记忆 10.35ms</span>
+            </div>
+            <h3 class="pillar-title">结构化长期记忆 + CJK/EN SQLite FTS5</h3>
+            <p class="pillar-desc">
+              <code>memories</code> 表强制记录 <code>source_ref</code> 溯源并用 <code>superseded_by</code> 形成淘汰链，旧规则失效后自动退出默认召回。中文 bigram + 英文标识符分词实现 100% 召回，按需注入硬控 ≤ 500 Token（恢复上下文硬控 ≤ 2,500 Token），10 万任务热查询与 5 万记忆检索都在毫秒级返回。
+            </p>
+            <div class="pillar-cmd"><code>python3 core/cli.py memory search --lead app --query "受保护设备" --budget 500</code></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <!-- Pain vs Solution Comparison -->
     <section class="landing-section" id="why" aria-labelledby="why-heading">
       <div class="landing-container">
         <div class="section-head">
           <p class="section-kicker">WHY DEV-LEAD</p>
-          <h2 class="section-title" id="why-heading">为什么单窗口直聊，撑不住真实研发并行</h2>
-          <p class="section-lead">同时推进 3 条需求、2 个 Bug 和 1 次重构时，对话窗口很快会塞满报错日志，你也容易漏掉哪个任务已经跑完、哪件事还在等你拍板。</p>
+          <h2 class="section-title" id="why-heading">为什么单窗口直聊，撑不住高频并行研发</h2>
+          <p class="section-lead">同时推进 3 条需求、2 个 Bug 和 1 次重构时，报错日志会迅速挤爆上下文，口头“已测通过”、漏收子代理与跨机失忆会不断打断节奏。</p>
         </div>
 
         <div class="compare-grid">
           <div class="compare-col compare-before">
             <div class="compare-col-head">
               <span class="compare-tag">没有 dev-lead</span>
-              <h3 class="compare-col-title">窗口越聊越乱，人变成人肉调度器</h3>
+              <h3 class="compare-col-title">上下文塞满噪音，人变成人肉调度器</h3>
             </div>
             <ul class="compare-list">
               <li>
                 <strong>主对话很快爆满，一压缩就失忆</strong>
-                <span>查源码、改文件、贴报错全塞进同一窗口，触发 <code>/compact</code> 后进度和约定全忘光，只能重新交代背景。</span>
+                <span>查源码、改文件、贴报错全堆进同一窗口，触发 <code>/compact</code> 后进度、规则和旧踩坑全忘光，只能反复重新交代。</span>
               </li>
               <li>
-                <strong>开 5 个窗口来回切，漏收任务全靠记性</strong>
-                <span>哪个子代理已经跑完？哪个卡住半小时没动？谁在等前置接口？全散落在不同终端标签页里。</span>
+                <strong>口头宣称“测试已过”，改完代码还在拿旧结果交差</strong>
+                <span>构建和测试输出散落在对话里，改了新代码仍拿上一轮通过日志充数，出问题后连跑了哪条命令都查不到。</span>
               </li>
               <li>
-                <strong>拍板前翻 20 屏日志，发完没法反悔</strong>
-                <span>选项和证据分开，看一眼截图或完整报告要到处找路径；手滑发错决定，只能硬着头皮等它跑歪。</span>
+                <strong>脚本 Hook 每次冷启动 Python，高频工具被拖慢</strong>
+                <span>每次读文件或改状态都拉起一次解释器，几十毫秒积少成多；规则写死在提示词里，项目规则还可能意外冲掉本机红线。</span>
               </li>
               <li>
-                <strong>换客户端或换电脑等于重头再来</strong>
-                <span>在桌面 IDE 开的坑，切到终端 Claude Code 或 Codex 没法接着管；换台电脑干活，直接拿网盘拷贝数据库又容易损坏 WAL 并串乱本机路径。</span>
+                <strong>手机出门只能干等，或者手滑拍板发错没法改</strong>
+                <span>想在通勤路上看一眼卡在哪条决定，只能翻长聊天记录；前端内存去重把刚改选的新方案吞掉，发错决定也没法撤回。</span>
               </li>
               <li>
-                <strong>想加团队规则或通知，改源码一升级就冲突</strong>
-                <span>想接飞书提醒、GitHub 工单或防真机误操作，只能直接改主仓库，拉新版本时处处冲突，卸也卸不干净。</span>
+                <strong>换客户端或换电脑等于重头再来，同步又担心泄密</strong>
+                <span>公司电脑切回家里笔记本容易双写撞单；直接拿网盘拷贝数据库会破坏 WAL，还会把源码、绝对路径和设备 UDID 带出本机。</span>
               </li>
             </ul>
           </div>
@@ -2605,28 +3012,28 @@ html[data-theme="dark"] .ico-moon {
           <div class="compare-col compare-after">
             <div class="compare-col-head">
               <span class="compare-tag compare-tag-accent">用上 dev-lead 后</span>
-              <h3 class="compare-col-title">主对话只留拍板与结果，重活全外包</h3>
+              <h3 class="compare-col-title">噪音隔离在外，主对话只留拍板、证据与结果</h3>
             </div>
             <ul class="compare-list">
               <li>
-                <strong>SQLite WAL 单内核 + 只读投影，压缩换窗接着干</strong>
-                <span>进度、待拍板和进行中任务由本地 <code>dev-lead.db</code> 事务保存并自动投影只读 <code>state.md</code>，触发压缩或重开窗口时 Hook 立刻带回现场。</span>
+                <strong>按上下文噪音分流 + 结构化长期记忆按需召回</strong>
+                <span>轻查直办省开销，高噪音排查与写码外包给子代理并只回 ≤ 8 行简报；恢复上下文硬控 ≤ 2,500 Token，FTS5 长期记忆按需注入 ≤ 500 Token。</span>
               </li>
               <li>
-                <strong>Watchdog 5 态巡检，待收菜与停滞一眼看清</strong>
-                <span>统一内核引擎自动核对任务清单、磁盘 <code>*.summary.md</code> 简报、耗时和前置依赖；简报已落盘或任务超时卡住，立刻提醒。</span>
+                <strong><code>core/cli.py run</code> 确定性存证 + 改码自动作废旧证据</strong>
+                <span>命令输出按 SHA-256 存入 <code>evidences</code>，只给对话回传摘要和 <code>evidence_id</code>；只要文件发生新变更，旧测试证据立刻标为失效。</span>
               </li>
               <li>
-                <strong>决策工作台带证据预览 + 5 秒真撤销</strong>
-                <span>详报、截图、录屏同屏点开就看；带 <code>★</code> 推荐项一键「直接发」，5 秒内点撤销或按 <code>Z</code> 就能收回，不发给大管家。</span>
+                <strong>Go 原生 Hook（P95 4.6–5.0ms）+ 4 维语义硬权限</strong>
+                <span>白名单仅拦写/Shell/派发，读工具零触发；<code>policy.evaluate</code> 保证本机 <code>local.md</code> 的设备禁区和操作红线永远无法被下层规则放宽。</span>
               </li>
               <li>
-                <strong>四端共享单内核 + 多机云端状态同步，随时接管不撞单</strong>
-                <span>四端共用 <code>~/.local/share/dev-lead/</code> 与 4 类硬闸门；自带 GitHub / S3 / WebDAV 同步插件，剥离本机路径与会话 ID，多台电脑无损合并账本。</span>
+                <strong>双态决策工作台 + 手机 4 区极简 PWA</strong>
+                <span>选择态与投递执行态分离 + <code>request_id</code> 幂等 + 服务端 5 秒真撤销；手机 <code>&lt;720px</code> 直接呈现 4 区极简决策卡，零聊天框、单手可拍板。</span>
               </li>
               <li>
-                <strong>微内核插件化：新增功能 = 新增插件</strong>
-                <span>内置 12 个官方插件开箱即用；私有插件放在 <code>~/.local/share/dev-lead/plugins/</code>，带受控 4 槽位面板卡片，跟 <code>./update.sh</code> 升级互不打架。</span>
+                <strong>私有协调 Hub + 三级隐私分域 + <code>sync.v1</code> 离线备份</strong>
+                <span>Outbox 增量事件同步（P95 <code>3.26ms</code>）配跨机 <code>Lease(epoch)</code> 抢占防双写；源码、对话、全量日志、本机路径与受保护 UDID 永不出机。</span>
               </li>
             </ul>
           </div>
@@ -2646,16 +3053,17 @@ html[data-theme="dark"] .ico-moon {
           <article class="story-item">
             <div class="story-copy">
               <span class="story-num">01</span>
-              <h3 class="story-title">主对话只读 8 行简报，不再被日志刷屏</h3>
-              <p class="story-desc">子代理把完整排查、代码 diff 和测试日志写进 <code>reports/T14.md</code>，再提炼 ≤ 8 行结论写入 <code>T14.summary.md</code>。主对话只读简报，一轮就能稳稳推进十几个任务而不爆窗口。</p>
-              <a class="story-link" href="docs.html#03-workflows">查看简报收菜与验证规范 →</a>
+              <h3 class="story-title">噪音分流 + SHA-256 存证验收，拒绝虚假完成</h3>
+              <p class="story-desc">只看 1–2 个文件或查一行状态，主对话直接办；高噪音排查、长构建日志与写码交给子代理，经 <code>core/cli.py run</code> 跑测存证并只回传 ≤ 8 行简报与 <code>evidence_id</code>，改完代码旧证据自动失效。</p>
+              <a class="story-link" href="docs.html#03-workflows">查看硬内核命令与证据门禁 →</a>
             </div>
-            <div class="story-snippet" aria-label="简报文件示意">
-              <div class="snippet-bar"><span>reports/T14.summary.md</span><span>5 行</span></div>
-              <pre><code>结论：支付 3DS 超时重试策略已落地并补齐幂等锁。
-改动：src/checkout/pay.ts 新增指数退避与重入守卫。
-验证级别：RUNTIME_VERIFIED（单测 18/18 + 沙盒联调）
-待拍板：无，可进入下一阶段灰度开关配置。
+            <div class="story-snippet" aria-label="存证验收示意">
+              <div class="snippet-bar"><span>core/cli.py run · reports/T14.summary.md</span><span>SHA-256 存证</span></div>
+              <pre><code>$ python3 core/cli.py run --lead frontend --task T14 -- npm test
+→ exit=0 · evidence_id=ev_9f3c2a (sha256:8e41...b2)
+
+结论：支付 3DS 超时重试策略已落地并补齐幂等锁。
+验证级别：RUNTIME_VERIFIED（单测 18/18 · evidence_id=ev_9f3c2a）
 完整报告：~/.local/share/dev-lead/frontend/reports/T14.md</code></pre>
             </div>
           </article>
@@ -2663,50 +3071,54 @@ html[data-theme="dark"] .ico-moon {
           <article class="story-item">
             <div class="story-copy">
               <span class="story-num">02</span>
-              <h3 class="story-title">证据齐全一键拍板，5 秒内随时反悔</h3>
-              <p class="story-desc">面对几条候选方案，不用在聊天记录里来回爬楼。打开决策工作台，一边预览详报和录屏，一边点 <code>★</code> 推荐项直接发出去；5 秒倒计时内按 <code>Z</code> 就能反悔收回。</p>
-              <a class="story-link" href="docs.html#04-panel">查看决策面板完整手册 →</a>
+              <h3 class="story-title">桌面三栏 + 手机 4 区极简 PWA，服务端 5 秒真撤销</h3>
+              <p class="story-desc">在电脑上用宽屏三栏一边看详报录屏一边快捷键拍板；离开工位切到手机（<code>&lt;720px</code> 自动 4 区布局：待我决定 / 出现异常 / 待我验收 / 折叠全部任务），零聊天框、≥ 44px 触控目标，弱网重发自带 <code>request_id</code> 幂等与服务端 5 秒撤销窗。</p>
+              <a class="story-link" href="docs.html#04-panel">查看决策工作台与手机 PWA 手册 →</a>
             </div>
-            <div class="story-snippet" aria-label="决策工作台快捷键示意">
-              <div class="snippet-bar"><span>独立浏览器 / 侧边栏工作台</span><span>零 npm 依赖</span></div>
-              <pre><code>[J / K] 切换待拍板    [1 / 2 / 3] 速选方案
-[E / R] 预览详报/录屏  [Enter] 直接发送决定
-[Z]     5 秒内撤销    [O] 切至在途健康总览
-[Space] 录屏播停      [← / →] 切图或快进快退
-[Esc]   逐层关闭预览  [★ 直接发] 一键清队列</code></pre>
+            <div class="story-snippet" aria-label="决策工作台与手机四区示意">
+              <div class="snippet-bar"><span>桌面三栏 &amp; 手机 4 区 PWA</span><span>零 npm 依赖</span></div>
+              <pre><code>[桌面三栏快捷键]
+J / K 切队列 · 1 / 2 / 3 选方案 · E / R 预览详报与录屏
+Enter 确认发送 · Z 服务端 5 秒撤回 · O 切在途与插件总览
+
+[手机 &lt;720px 极简 4 区]
+① 待我决定（≥44px 卡片）  ② 出现异常（阻塞/停滞）
+③ 待我验收（证据级别徽章） ④ 折叠全部任务（零聊天框）</code></pre>
             </div>
           </article>
 
           <article class="story-item">
             <div class="story-copy">
               <span class="story-num">03</span>
-              <h3 class="story-title">多管家按域分工，新窗口自动对口不撞单</h3>
-              <p class="story-desc">给每个大管家登记适用仓库和关键词，新开窗口发 <code>/dev-lead</code> 就能零开销推荐对口管家。跨仓库活太杂时，开一个 <code>--role meta</code> 总管拆单，经 <code>core/cli.py dispatch</code> 原子写入对应大管家的收件箱，数据库唯一索引与硬闸门杜绝重复接单。</p>
-              <a class="story-link" href="docs.html#03-workflows">查看多实例与总管协作 →</a>
+              <h3 class="story-title">4 维正交规则 + CJK/EN 长期记忆，不靠死记硬背</h3>
+              <p class="story-desc">个人习惯写进全局 <code>preferences.md</code>，受保护真机锁死在永不出机的 <code>local.md</code>，仓库约定放 <code>.dev-lead.md</code>（worktree 自动回溯主仓）。踩过的坑落入 <code>memories</code> 表带 <code>source_ref</code> 溯源，中文 bigram + 英文分词 100% 召回且硬控 ≤ 500 Token。</p>
+              <a class="story-link" href="docs.html#05-ops-and-standards">查看四维规则分层与记忆用法 →</a>
             </div>
-            <div class="story-snippet" aria-label="总管派单命令示意">
-              <div class="snippet-bar"><span>L1 总管派单 CLI</span><span>SQLite 事务 + 审计可追溯</span></div>
-              <pre><code>$ python3 core/cli.py dispatch \
-    --from director --to backend \
-    --task-id T22 --depends-on T21 \
-    --title "补齐回调验签单测" --ext-ref "#1088"</code></pre>
+            <div class="story-snippet" aria-label="规则评估与长期记忆命令示意">
+              <div class="snippet-bar"><span>policy.evaluate &amp; SQLite FTS5</span><span>≤ 500 Token 硬预算</span></div>
+              <pre><code>$ python3 core/cli.py policy eval --action push --lead frontend
+→ decision=confirm (local.md 保护规则与仓库规则并集生效)
+
+$ python3 core/cli.py memory search --lead frontend \
+    --query "受保护设备" --budget 500
+→ 命中 2 条（148 tokens，已过滤 superseded_by 淘汰项）</code></pre>
             </div>
           </article>
 
           <article class="story-item">
             <div class="story-copy">
               <span class="story-num">04</span>
-              <h3 class="story-title">多机云端状态同步：自带 GitHub / S3 / WebDAV</h3>
-              <p class="story-desc">上午在公司电脑用 Antigravity 定方案，晚上回家在笔记本用 Claude Code 或 Codex 接着推。内置零依赖 GitHub / S3 / WebDAV 同步插件，导出自动剥离本机路径与会话 ID，凭据绝不落盘，支持 90 天墓碑防复活、CAS 冲突自动重试、同步前 <code>0600</code> 热备与面板一键「立即同步」。</p>
-              <a class="story-link" href="docs.html#03-workflows">查看多机云同步配置与示例 →</a>
+              <h3 class="story-title">私有协调 Hub + 三级隐私分域，跨机接管零泄密</h3>
+              <p class="story-desc">在个人 VPS 或 Tailscale 内网跑起零依赖 <code>dev-lead-hub</code>，Outbox 增量事件 P95 <code>3.26ms</code> 实时对齐进度，跨机 <code>Lease(epoch)</code> 独占抢占拦截旧机双写。源码、对话、全量日志、本机路径与设备 UDID 强制留在本地；离线迁移继续用 <code>sync.v1</code>。</p>
+              <a class="story-link" href="docs.html#03-workflows">查看私有 Hub、分域与离线备份 →</a>
             </div>
-            <div class="story-snippet" aria-label="云端状态同步命令示意">
-              <div class="snippet-bar"><span>多机云端状态同步 CLI</span><span>零凭据落盘 · 强制 HTTPS</span></div>
-              <pre><code>$ python3 core/cli.py sync configure --backend github \
-    --set repo=your-name/dev-lead-state --set branch=main
-$ python3 core/cli.py sync probe   # 检查连通与私有库安全
-$ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
-# 离线迁移：sync export --out snap.json / sync import --in snap.json</code></pre>
+            <div class="story-snippet" aria-label="私有 Hub 与离线备份命令示意">
+              <div class="snippet-bar"><span>私有协调 Hub &amp; sync.v1</span><span>三级隐私分域</span></div>
+              <pre><code>$ ./scripts/dev-lead-hub.sh start --port 8765
+$ python3 core/cli.py hub domain-set --lead app --domain shared
+$ python3 core/cli.py hub sync --hub-url http://127.0.0.1:8765 \
+    --token "$DEV_LEAD_HUB_TOKEN"
+# 离线备份迁移：core/cli.py sync export --out snap.json</code></pre>
             </div>
           </article>
         </div>
@@ -2718,8 +3130,8 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
       <div class="landing-container">
         <div class="section-head">
           <p class="section-kicker">MULTI-HARNESS &amp; PLUGIN ECOSYSTEM</p>
-          <h2 class="section-title" id="harnesses-heading">一套本地微内核，原生融入四个主流客户端并支持热插拔扩展</h2>
-          <p class="section-lead">四个主流客户端本身就是内置插件，跑一遍 <code>./install.sh</code> 自动识别安装；后续想接第 5 个客户端或自定义巡检/通知，按清单放一份插件即可全链路生效。</p>
+          <h2 class="section-title" id="harnesses-heading">不自造新 Harness：一套本地控制面原生融入四大客户端</h2>
+          <p class="section-lead">四个主流客户端本身就是内置插件，<code>./install.sh</code> 自动识别安装；<code>PreToolUse</code> 白名单只拦截写/Shell/派发，高频只读与 UI 工具零 Hook 冷启开销。</p>
         </div>
 
         <div class="table-wrap harness-table-wrap">
@@ -2728,38 +3140,38 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
               <tr>
                 <th>客户端</th>
                 <th>原生 Hook 配置文件</th>
+                <th>热路径加速</th>
                 <th>决策面板入口</th>
-                <th>拍板送达方式</th>
-                <th>进度互通</th>
+                <th>状态与记忆互通</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td><strong>Antigravity</strong></td>
                 <td><code>~/.gemini/config/hooks.json</code></td>
-                <td>内置侧边栏插件 + 独立浏览器</td>
-                <td>实时 Sidecar / 失败降级 SQLite <code>inbox</code></td>
+                <td>Go 原生 Hook + UDS（降级 Python）</td>
+                <td>侧边栏插件 + 桌面/手机 PWA</td>
                 <td>完全共享</td>
               </tr>
               <tr>
                 <td><strong>Claude Code</strong></td>
                 <td><code>~/.claude/settings.json</code></td>
+                <td>Go 原生 Hook + UDS（降级 Python）</td>
                 <td><code>./scripts/dev-lead-panel.sh --open</code></td>
-                <td>SQLite <code>inbox</code>（可选非阻塞 CLI 唤醒）</td>
                 <td>完全共享</td>
               </tr>
               <tr>
                 <td><strong>Codex</strong></td>
                 <td><code>~/.codex/hooks.json</code></td>
+                <td>Go 原生 Hook + UDS（降级 Python）</td>
                 <td><code>./scripts/dev-lead-panel.sh --open</code></td>
-                <td>SQLite <code>inbox</code>（可选非阻塞 CLI 唤醒）</td>
                 <td>完全共享</td>
               </tr>
               <tr>
                 <td><strong>Cursor</strong></td>
                 <td><code>~/.cursor/hooks.json</code></td>
+                <td>Go 原生 Hook + UDS（降级 Python）</td>
                 <td><code>./scripts/dev-lead-panel.sh --open</code></td>
-                <td>SQLite <code>inbox</code> 下轮自动排空</td>
                 <td>完全共享</td>
               </tr>
             </tbody>
@@ -2770,23 +3182,23 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">01</span>
-              <h3 class="manifesto-title">零外部运行时依赖</h3>
+              <h3 class="manifesto-title">零第三方运行时依赖</h3>
             </div>
-            <p class="manifesto-desc">SQLite WAL 微内核、插件宿主、内置 12 插件（含纯标准库 AWS SigV4 / GitHub / WebDAV 同步）和官网编译器只用 Python 3.12+ 标准库，极薄决策面板网关只用 Node 20+ 原生模块，不装 <code>node_modules</code>，也不拖第三方 <code>pip</code> 包。</p>
+            <p class="manifesto-desc">SQLite WAL Schema v5 内核、常驻 UDS 服务、私有协调 Hub、内置 12 个插件与官网编译器全用 Python 3.12+ 标准库；决策台网关只用 Node 20+ 原生模块；Go 原生 Hook 编译为 1.72MB 单文件静态二进制，无 Go 时自动回退 Python。</p>
           </div>
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">02</span>
-              <h3 class="manifesto-title">多机云端状态同步：按需安全合并</h3>
+              <h3 class="manifesto-title">本地优先与硬隐私红线</h3>
             </div>
-            <p class="manifesto-desc">默认纯本地零网络；启用 GitHub / S3 / WebDAV 后只同步便携账本，凭据强制走环境变量、默认强制 HTTPS，附带 90 天墓碑防复活、CAS 冲突自动重试、<code>preferences.conflict</code> 全文留档与面板一键「立即同步」。</p>
+            <p class="manifesto-desc">默认纯本地零网络，核心库权限 <code>0600</code>。启用私有 Hub 或 <code>sync.v1</code> 后严格执行 <code>local_only / metadata_only / shared</code> 分域，源码、对话、全量日志、本机路径、<code>local.md</code> 与受保护设备 UDID 强制拦截绝不出机。</p>
           </div>
           <div class="manifesto-item">
             <div class="manifesto-head">
               <span class="manifesto-num">03</span>
-              <h3 class="manifesto-title">微内核插件化，零历史技术债</h3>
+              <h3 class="manifesto-title">微内核插件化与机检纪律</h3>
             </div>
-            <p class="manifesto-desc">核心 7 表与 4 条硬闸门永久留在内核，工作区可执行插件默认锁 SHA-256 信任墙、<code>--purge-data</code> 卸载零残留；全仓 112 份源码严格 ≤ 500 行、13 份插件清单全量机检。</p>
+            <p class="manifesto-desc">核心实体、证据门禁与 4 条硬红线永久留在内核，任何插件无权改判放行；工作区可执行插件默认锁 SHA-256 信任墙，<code>--purge-data</code> 卸载零残留；全仓 136 份源码严格 ≤ 1000 行、13 份插件清单全量机检。</p>
           </div>
         </div>
       </div>
@@ -2798,7 +3210,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
         <div class="install-intro">
           <p class="section-kicker">GET STARTED IN 30 SECONDS</p>
           <h2 class="section-title" id="install-heading">30 秒装好，下一条需求立刻轻装上阵</h2>
-          <p class="section-lead">支持 macOS 与 Linux（Python 3.12+、Node 20+）。重复运行安装脚本不会覆盖你原有的其他 Hook；不想用了跑 <code>./uninstall.sh</code> 即可干净卸载，历史记录和报告都会原样保留。</p>
+          <p class="section-lead">支持 macOS 与 Linux（Python 3.12+、Node 20+；本机有 Go 时 <code>--native-hook</code> 自动编译 1.72MB 原生二进制，无 Go 自动回退 Python）。重复运行不会覆盖原有 Hook；跑 <code>./uninstall.sh</code> 可干净卸载并保留历史账本。</p>
         </div>
 
         <div class="install-box landing-install-box" aria-label="四端快速安装命令">
@@ -2816,14 +3228,49 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
               </button>
             </div>
             <pre class="install-pre"><code id="install-code">git clone https://github.com/rayyyduan/dev-lead.git &amp;&amp; cd dev-lead
-./install.sh --harness antigravity</code></pre>
-            <p class="install-note" id="install-note">安装 Skill、~/.gemini/config/hooks.json 与侧边栏决策面板插件，对话内输入 /dev-lead 即可启程。</p>
+./install.sh --harness antigravity --link-plugin --native-hook
+./scripts/dev-lead-service.sh start</code></pre>
+            <p class="install-note" id="install-note">软链安装 Skill、侧边栏插件与 Go 原生 Hook（停服自动回退 Python），启动常驻 UDS 服务后输入 /dev-lead 即可启程。</p>
+          </div>
+        </div>
+
+        <!-- Daily Essential Control Plane Commands -->
+        <div class="quickstart-ops" aria-label="常用控制面与噪音分流速查">
+          <div class="quickstart-ops-head">
+            <h3 class="quickstart-ops-title">装完后最常用的 6 条命令</h3>
+            <span class="quickstart-ops-badge">按上下文噪音分流：轻查主对话直办 · 重活子代理隔离</span>
+          </div>
+          <div class="ops-cmd-grid">
+            <div class="ops-cmd-item">
+              <code>./install.sh --link-plugin --native-hook</code>
+              <span>软链开发态面板插件并编译 1.72MB Go 原生 Hook</span>
+            </div>
+            <div class="ops-cmd-item">
+              <code>./scripts/dev-lead-service.sh start</code>
+              <span>启动本机常驻 UDS 控制面（<code>PreToolUse</code> P95 4.6–5.0ms）</span>
+            </div>
+            <div class="ops-cmd-item">
+              <code>python3 core/cli.py doctor</code>
+              <span>一键体检四端能力、SQLite WAL、UDS 服务与插件健康</span>
+            </div>
+            <div class="ops-cmd-item">
+              <code>python3 core/cli.py run --task T1 -- pytest</code>
+              <span>确定性直跑测试并按 SHA-256 存证日志，只回摘要与 <code>evidence_id</code></span>
+            </div>
+            <div class="ops-cmd-item">
+              <code>python3 core/cli.py memory search --lead app --query "鉴权"</code>
+              <span>CJK/EN FTS5 按需召回长期记忆（硬控 ≤ 500 Token）</span>
+            </div>
+            <div class="ops-cmd-item">
+              <code>./scripts/dev-lead-hub.sh start --port 8765</code>
+              <span>按需启动私有协调 Hub，跨机 Outbox 增量同步与租约抢占</span>
+            </div>
           </div>
         </div>
 
         <div class="manual-strip" aria-label="产品说明书直达目录">
           <div class="manual-strip-head">
-            <span>想查细节、快捷键或排障清单？直达产品说明书（共 6 章）</span>
+            <span>想查完整命令、规则合并细节或排障清单？直达产品说明书（共 6 章）</span>
             <a class="manual-strip-all" href="docs.html">打开完整说明书站 →</a>
           </div>
           <div class="manual-chapter-grid">
@@ -2831,7 +3278,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
             <a class="manual-chapter-link" href="docs.html#02-quickstart"><span class="manual-ch-num">02</span><span class="manual-ch-title">安装与快速上手</span></a>
             <a class="manual-chapter-link" href="docs.html#03-workflows"><span class="manual-ch-num">03</span><span class="manual-ch-title">核心工作流、多管家、插件与云端同步</span></a>
             <a class="manual-chapter-link" href="docs.html#04-panel"><span class="manual-ch-num">04</span><span class="manual-ch-title">决策面板使用手册</span></a>
-            <a class="manual-chapter-link" href="docs.html#05-ops-and-standards"><span class="manual-ch-num">05</span><span class="manual-ch-title">配置偏好、云同步变量、私有插件与工程规范</span></a>
+            <a class="manual-chapter-link" href="docs.html#05-ops-and-standards"><span class="manual-ch-num">05</span><span class="manual-ch-title">四维规则分层、环境变量、私有插件与工程规范</span></a>
             <a class="manual-chapter-link" href="docs.html#06-faq"><span class="manual-ch-num">06</span><span class="manual-ch-title">常见问题与排障速查</span></a>
           </div>
         </div>
@@ -2841,7 +3288,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
 
   <footer class="site-footer" role="contentinfo">
     <div class="footer-inner">
-      <span>🐱 dev-lead v0.7.0 · MIT License · 零外部 CDN 依赖</span>
+      <span>🐱 dev-lead v0.0.1 · MIT License · Local-First Personal Agent · 零外部 CDN 依赖</span>
       <nav class="footer-links" aria-label="页脚链接">
         <a href="docs.html">完整说明书</a>
         <a href="https://github.com/rayyyduan/dev-lead" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
@@ -2851,7 +3298,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
     </div>
   </footer>
 
-  <script id="dev-lead-landing-meta" type="application/json">{"version":"0.7.0","repoUrl":"https://github.com/rayyyduan/dev-lead","chapterCount":6}</script>
+  <script id="dev-lead-landing-meta" type="application/json">{"version":"0.0.1","repoUrl":"https://github.com/rayyyduan/dev-lead","chapterCount":6}</script>
   <script>
 (function () {
   'use strict';
@@ -2988,23 +3435,23 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
   var HARNESS_INSTALL = {
     antigravity: {
       label: 'bash · Antigravity',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness antigravity',
-      note: '安装 Skill、~/.gemini/config/hooks.json 与侧边栏决策面板插件，对话内输入 /dev-lead 即可启程。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness antigravity --link-plugin --native-hook\n./scripts/dev-lead-service.sh start',
+      note: '软链安装 Skill、侧边栏插件与 Go 原生 Hook（停服自动回退 Python），启动常驻 UDS 服务后输入 /dev-lead 即可启程。'
     },
     claude: {
       label: 'bash · Claude Code',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness claude\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.claude/settings.json 生命周期 Hook；用独立浏览器工作台集中拍板，结果原子写入 SQLite inbox 回灌。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness claude --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
+      note: '无损追加 ~/.claude/settings.json 白名单 Hook（仅拦写/Shell/派发）；搭配常驻 UDS 服务与桌面/手机 PWA 工作台集中拍板。'
     },
     codex: {
       label: 'bash · Codex',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness codex\n./scripts/dev-lead-panel.sh --open',
-      note: '仅在 ~/.codex/hooks.json 写入 "dev-lead" 键与 Skill 软链；配合独立浏览器面板巡检在途与拍板。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness codex --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
+      note: '仅在 ~/.codex/hooks.json 写入 "dev-lead" 键与 Skill 软链；Go 原生 Hook 实现 P95 4.6–5.0ms 热路径，独立工作台支持手机 4 区模式。'
     },
     cursor: {
       label: 'bash · Cursor',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness cursor\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.cursor/hooks.json 的 Prompt / Tool Hook；四端共享同一份 ~/.local/share/dev-lead/ 活状态。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness cursor --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
+      note: '无损追加 ~/.cursor/hooks.json 的 Prompt / Tool Hook；四端共享同一份 ~/.local/share/dev-lead/ SQLite WAL Schema v5 控制面与长期记忆。'
     }
   };
 
@@ -3076,7 +3523,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
         '改动范围：src/checkout/pay.ts（+42/-9）与 tests/checkout.spec.ts（18/18 通过）。',
         '压测对比：指数退避重试 1 次可将弱网成功率从 84.2% 提升至 97.6%，无重复扣款。'
       ],
-      reportSnippet: 'status: RUNTIME_VERIFIED\nidempotency_key: uuid_v4(order_id)\nretry_policy: 1x backoff (1.5s) -> fallback banner',
+      reportSnippet: 'status: RUNTIME_VERIFIED\nevidence_id: ev_9f3c2a (sha256:8e41...b2)\nretry_policy: 1x backoff (1.5s) -> fallback banner',
       options: [
         { key: '1', label: '方案 A · 自动带幂等键重试 1 次，仍失败给出温和重试横幅', desc: '兼顾弱网转化率与零重复扣款，前端改动最小且已过单测。', recommended: true },
         { key: '2', label: '方案 B · 首次超时直接中断并提示用户重新下单', desc: '实现最简单，但弱网场景转化率预计下降约 12%。', recommended: false },
@@ -3098,7 +3545,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
         'Redis NX + 5s 宽限窗口：20/20 全部拿到新 token，P99 耗时仅增 2.4ms。',
         '零额外依赖：复用现有 Redis 连接池，无需引入 Redlock 第三方库。'
       ],
-      reportSnippet: 'SET auth:refresh:{uid} {nonce} NX PX 3000\ngrace_window_sec: 5\nconcurrent_20_pass_rate: 100%',
+      reportSnippet: 'SET auth:refresh:{uid} {nonce} NX PX 3000\nevidence_id: ev_4b10d7 (sha256:3c9a...11)\nconcurrent_20_pass_rate: 100%',
       options: [
         { key: '1', label: '方案 A · Redis SET NX 短锁 + 5 秒旧令牌宽限窗口', desc: '彻底消除多标签页误踢出，复用现有连接池零新增依赖。', recommended: true },
         { key: '2', label: '方案 B · 仅在前端队列串行化 refresh 请求', desc: '跨浏览器标签页无法共享内存队列，仍存在并发撞车风险。', recommended: false }
@@ -3153,10 +3600,10 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
       statusPillEl.textContent = queue.length > 0 ? ('待拍板 ' + queue.length) : '已全部清空';
     } else if (activeDemoTab === 'overview') {
       chromeViewEl.textContent = '在途总览 · Watchdog';
-      statusPillEl.textContent = '4 实例 · 2 待收菜 · 1 停滞';
+      statusPillEl.textContent = '4 实例 · 2 待验收 · 1 停滞';
     } else {
       chromeViewEl.textContent = 'L1 总管拆单与防撞单';
-      statusPillEl.textContent = 'registry.json 零 Token 路由';
+      statusPillEl.textContent = 'SQLite L1 名录 · 零 Token 路由';
     }
   }
 
@@ -3210,7 +3657,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
         '<div class="wb-empty">' +
           '<div class="wb-empty-kicker">INBOX ZERO</div>' +
           '<h3 class="wb-empty-title">待拍板全部清空</h3>' +
-          '<p class="wb-empty-desc">刚才的决定已原子写入对应大管家的 SQLite 收件箱，同时记入本地审计表方便事后查账。</p>' +
+          '<p class="wb-empty-desc">刚才的决定已通过 request_id 幂等校验并原子写入对应大管家的双态投递队列与 SQLite 审计表，手机与桌面状态实时一致。</p>' +
           (logRows ? '<div class="wb-sent-log">' + logRows + '</div>' : '') +
           '<button type="button" class="btn-primary btn-sm" id="wb-replay-btn">重播演练</button>' +
         '</div>';
@@ -3273,7 +3720,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
       '</div>' +
       '<div class="wb-options">' + optsHtml + '</div>' +
       '<div class="wb-action-bar">' +
-        '<span class="wb-action-hint">发送后 5 秒内可一键撤销，真实面板亦支持按 Z 键撤回</span>' +
+        '<span class="wb-action-hint">选择态与投递态分离 · 服务端 5 秒撤销窗（按 Z 键撤回）· request_id 幂等</span>' +
         '<button type="button" class="btn-primary btn-sm" data-wb-send-selected>发送所选方案</button>' +
       '</div>';
 
@@ -3410,7 +3857,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
       audits: [
         '14:32 · dispatch -> frontend (T5-3 after:T5-2)',
         '14:18 · dispatch -> backend (T8-2)',
-        '13:55 · registry.json 自动刷新（4 实例）'
+        '13:55 · SQLite L1 实例名录自动刷新（4 实例）'
       ]
     },
     {
@@ -3422,7 +3869,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
           id: 'T5-1',
           title: 'T5-1 支付按钮防连点与幂等键',
           badgeCls: 'w-ready',
-          badgeText: '待收菜',
+          badgeText: '待验收',
           summary: 'reports/T5-1.summary.md：已补齐 client_idempotency_key 与双次点击守卫；单测 18/18 通过，验证级别 RUNTIME_VERIFIED。'
         },
         { id: 'T5-2', title: 'T5-2 购物车优惠券算价重构', badgeCls: 'w-stalled', badgeText: '疑似停滞 · 31m' },
@@ -3430,7 +3877,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
       ],
       audits: [
         '14:33 · decide #1042 方案 A 已发送并核销',
-        '14:19 · watchdog 检测到 T5-1 简报落盘（待收菜）',
+        '14:19 · watchdog 检测到 T5-1 简报落盘（待验收）',
         '14:02 · 子代理启动 T5-2（超 25m 阈值自动告警）'
       ]
     },
@@ -3456,12 +3903,12 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
           id: 'T3-1',
           title: 'T3-1 Docker 构建层与 lockfile 缓存拆分',
           badgeCls: 'w-ready',
-          badgeText: '待收菜',
+          badgeText: '待验收',
           summary: 'reports/T3-1.summary.md：PR 流水线耗时由 8m40s 降至 2m55s，命中率 91%，验证级别 TEST_VERIFIED。'
         }
       ],
       audits: [
-        '14:29 · watchdog 标出 T3-1 待收菜',
+        '14:29 · watchdog 标出 T3-1 待验收',
         '14:04 · Codex Hook 增量扫描完成'
       ]
     }
@@ -3563,7 +4010,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
           guard: '可写边界：.github/workflows/** · 依赖 after:T22'
         }
       ],
-      antiCollision: '三方防撞单护栏：① 数据库活跃 UNIQUE(ext_ref) 索引事务防撞单，PreToolUse 硬闸门拦截重复接单与越界读写；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ 内核归属锁自动拦截旧窗口写操作，防止跨端双写。'
+      antiCollision: '三道防撞单护栏：① Go 原生 Hook 白名单（P95 4.6–5.0ms）+ 数据库活跃 UNIQUE(ext_ref) 与 Lease(epoch) 拦截重复接单和旧机双写；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ policy.evaluate 语义硬权限合并，任何项目规则无法放宽本机 local.md 设备禁区。'
     },
     {
       id: 'auth-401',
@@ -3589,7 +4036,7 @@ $ python3 core/cli.py sync now     # 拉取 -> 确定性合并 -> CAS 推送
           guard: '可写边界：monitoring/** · 独立并行推进'
         }
       ],
-      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 python3 core/cli.py dispatch 事务写入目标 SQLite inbox，不会覆盖未读消息；③ L2 收完活只回传 ≤ 8 行简报给总管汇总。'
+      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 python3 core/cli.py dispatch 事务写入目标 SQLite inbox，并通过 Outbox 增量事件（P95 3.26ms）同步跨机协作态；③ L2 收完活只回传 ≤ 8 行简报与 SHA-256 evidence_id 给总管汇总。'
     }
   ];
 
