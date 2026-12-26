@@ -1327,6 +1327,84 @@ class TestReviewFixRegressions(unittest.TestCase):
             os.environ.pop("ANTIGRAVITY_CSRF_TOKEN", None)
             os.environ.pop("DEV_LEAD_WECOM_IPC_TOKEN", None)
 
+    def test_format_agent_prompt_body_first_and_metadata_footer(self) -> None:
+        from core.message_center import Envelope, format_agent_prompt
+
+        env_reply = Envelope(
+            message_id="msg-prompt-1",
+            thread_id="thr-1",
+            root_id="root-1",
+            correlation_id="req-prompt-1",
+            causation_id=None,
+            in_reply_to=None,
+            kind="lead.consult",
+            sender_endpoint="lead:大总管",
+            target_endpoint="lead:dev-lead-core",
+            content={"text": "  请帮忙排查 CI 失败  "},
+            reply_policy="reply_expected",
+        )
+        prompt = format_agent_prompt(env_reply, reply_token="tok-abc")
+        self.assertTrue(prompt.startswith("请帮忙排查 CI 失败\n\n---\nMessage Center 通信元数据\n"))
+        body_part, sep, meta_part = prompt.partition("\n\n---\n")
+        self.assertEqual(body_part, "请帮忙排查 CI 失败")
+        self.assertEqual(sep, "\n\n---\n")
+        self.assertEqual(
+            meta_part.splitlines(),
+            [
+                "Message Center 通信元数据",
+                "来源: lead:大总管",
+                "请求类型: lead.consult",
+                "requestId: req-prompt-1",
+                "messageId: msg-prompt-1",
+                "replyToken: tok-abc",
+                "处理完成后，请调用 devlead_message_reply，使用 requestId=req-prompt-1 与 replyToken=tok-abc 提交面向请求者的最终回复。",
+            ],
+        )
+
+        # reply_expected without token
+        prompt_no_tok = format_agent_prompt(env_reply)
+        self.assertNotIn("replyToken:", prompt_no_tok)
+        self.assertIn(
+            "处理完成后，请调用 devlead_message_reply，使用 requestId=req-prompt-1 提交面向请求者的最终回复。",
+            prompt_no_tok,
+        )
+
+        # no_reply omits reply instruction and token
+        env_no_reply = Envelope(
+            message_id="msg-prompt-2",
+            thread_id="thr-2",
+            root_id="root-2",
+            correlation_id="req-prompt-2",
+            causation_id=None,
+            in_reply_to=None,
+            kind="notification",
+            sender_endpoint="system:watcher",
+            target_endpoint="lead:dev-lead-core",
+            content={"text": "构建已完成"},
+            reply_policy="no_reply",
+        )
+        prompt_nr = format_agent_prompt(env_no_reply, reply_token="ignored")
+        self.assertTrue(prompt_nr.startswith("构建已完成\n\n---\nMessage Center 通信元数据\n"))
+        self.assertNotIn("replyToken:", prompt_nr)
+        self.assertNotIn("devlead_message_reply", prompt_nr)
+
+        # empty body starts directly with metadata divider
+        env_empty = Envelope(
+            message_id="msg-prompt-3",
+            thread_id="thr-3",
+            root_id="root-3",
+            correlation_id="req-prompt-3",
+            causation_id=None,
+            in_reply_to=None,
+            kind="notification",
+            sender_endpoint="system:watcher",
+            target_endpoint="lead:dev-lead-core",
+            content={"text": "   "},
+            reply_policy="no_reply",
+        )
+        prompt_empty = format_agent_prompt(env_empty)
+        self.assertTrue(prompt_empty.startswith("---\nMessage Center 通信元数据\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

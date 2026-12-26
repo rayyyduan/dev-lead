@@ -168,25 +168,28 @@ def _compute_backoff_ms(attempt_count: int, *, retry_after_ms: int | None = None
 
 def format_agent_prompt(envelope: Envelope, *, reply_token: str = "") -> str:
     text = str((envelope.content or {}).get("text") or "").strip()
-    lines = [
-        "收到一条 Message Center 通信请求。",
-        f"requestId: {envelope.correlation_id}",
-        f"messageId: {envelope.message_id}",
+    meta_lines = [
+        "---",
+        "Message Center 通信元数据",
         f"来源: {envelope.sender_endpoint}",
         f"请求类型: {envelope.kind}",
+        f"requestId: {envelope.correlation_id}",
+        f"messageId: {envelope.message_id}",
     ]
     if envelope.reply_policy == "reply_expected" and reply_token:
-        lines.append(f"replyToken: {reply_token}")
-    lines.extend(["", "请求正文:", text])
+        meta_lines.append(f"replyToken: {reply_token}")
     if envelope.reply_policy == "reply_expected":
         if reply_token:
-            lines.extend([
-                "",
-                f"处理完成后，请调用 devlead_message_reply，使用 requestId={envelope.correlation_id} 与 replyToken={reply_token} 提交面向请求者的最终回复。",
-            ])
+            meta_lines.append(
+                f"处理完成后，请调用 devlead_message_reply，使用 requestId={envelope.correlation_id} 与 replyToken={reply_token} 提交面向请求者的最终回复。"
+            )
         else:
-            lines.extend(["", f"处理完成后，请调用 devlead_message_reply，使用 requestId={envelope.correlation_id} 提交面向请求者的最终回复。"])
-    return "\n".join(lines)
+            meta_lines.append(
+                f"处理完成后，请调用 devlead_message_reply，使用 requestId={envelope.correlation_id} 提交面向请求者的最终回复。"
+            )
+    if text:
+        return "\n".join([text, "", *meta_lines])
+    return "\n".join(meta_lines)
 
 
 class MessageDispatcher:
