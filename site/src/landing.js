@@ -133,23 +133,23 @@
   var HARNESS_INSTALL = {
     antigravity: {
       label: 'bash · Antigravity',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness antigravity',
-      note: '安装 Skill、~/.gemini/config/hooks.json 与侧边栏决策面板插件，对话内输入 /dev-lead 即可启程。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness antigravity --link-plugin --native-hook\n./scripts/dev-lead-service.sh start',
+      note: '软链安装 Skill、侧边栏插件与 Go 原生 Hook（停服自动回退 Python），启动常驻 UDS 服务后输入 /dev-lead 即可启程。'
     },
     claude: {
       label: 'bash · Claude Code',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness claude\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.claude/settings.json 生命周期 Hook；用独立浏览器工作台集中拍板，结果原子写入 SQLite inbox 回灌。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness claude --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
+      note: '无损追加 ~/.claude/settings.json 白名单 Hook（仅拦写/Shell/派发）；搭配常驻 UDS 服务与桌面/手机 PWA 工作台集中拍板。'
     },
     codex: {
       label: 'bash · Codex',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness codex\n./scripts/dev-lead-panel.sh --open',
-      note: '仅在 ~/.codex/hooks.json 写入 "dev-lead" 键与 Skill 软链；配合独立浏览器面板巡检在途与拍板。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness codex --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
+      note: '仅在 ~/.codex/hooks.json 写入 "dev-lead" 键与 Skill 软链；Go 原生 Hook 实现 P95 4.6–5.0ms 热路径，独立工作台支持手机 4 区模式。'
     },
     cursor: {
       label: 'bash · Cursor',
-      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness cursor\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.cursor/hooks.json 的 Prompt / Tool Hook；四端共享同一份 ~/.local/share/dev-lead/ 活状态。'
+      cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness cursor --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
+      note: '无损追加 ~/.cursor/hooks.json 的 Prompt / Tool Hook；四端共享同一份 ~/.local/share/dev-lead/ SQLite WAL Schema v5 控制面与长期记忆。'
     }
   };
 
@@ -221,7 +221,7 @@
         '改动范围：src/checkout/pay.ts（+42/-9）与 tests/checkout.spec.ts（18/18 通过）。',
         '压测对比：指数退避重试 1 次可将弱网成功率从 84.2% 提升至 97.6%，无重复扣款。'
       ],
-      reportSnippet: 'status: RUNTIME_VERIFIED\nidempotency_key: uuid_v4(order_id)\nretry_policy: 1x backoff (1.5s) -> fallback banner',
+      reportSnippet: 'status: RUNTIME_VERIFIED\nevidence_id: ev_9f3c2a (sha256:8e41...b2)\nretry_policy: 1x backoff (1.5s) -> fallback banner',
       options: [
         { key: '1', label: '方案 A · 自动带幂等键重试 1 次，仍失败给出温和重试横幅', desc: '兼顾弱网转化率与零重复扣款，前端改动最小且已过单测。', recommended: true },
         { key: '2', label: '方案 B · 首次超时直接中断并提示用户重新下单', desc: '实现最简单，但弱网场景转化率预计下降约 12%。', recommended: false },
@@ -243,7 +243,7 @@
         'Redis NX + 5s 宽限窗口：20/20 全部拿到新 token，P99 耗时仅增 2.4ms。',
         '零额外依赖：复用现有 Redis 连接池，无需引入 Redlock 第三方库。'
       ],
-      reportSnippet: 'SET auth:refresh:{uid} {nonce} NX PX 3000\ngrace_window_sec: 5\nconcurrent_20_pass_rate: 100%',
+      reportSnippet: 'SET auth:refresh:{uid} {nonce} NX PX 3000\nevidence_id: ev_4b10d7 (sha256:3c9a...11)\nconcurrent_20_pass_rate: 100%',
       options: [
         { key: '1', label: '方案 A · Redis SET NX 短锁 + 5 秒旧令牌宽限窗口', desc: '彻底消除多标签页误踢出，复用现有连接池零新增依赖。', recommended: true },
         { key: '2', label: '方案 B · 仅在前端队列串行化 refresh 请求', desc: '跨浏览器标签页无法共享内存队列，仍存在并发撞车风险。', recommended: false }
@@ -301,7 +301,7 @@
       statusPillEl.textContent = '4 实例 · 2 待验收 · 1 停滞';
     } else {
       chromeViewEl.textContent = 'L1 总管拆单与防撞单';
-      statusPillEl.textContent = 'registry.json 零 Token 路由';
+      statusPillEl.textContent = 'SQLite L1 名录 · 零 Token 路由';
     }
   }
 
@@ -355,7 +355,7 @@
         '<div class="wb-empty">' +
           '<div class="wb-empty-kicker">INBOX ZERO</div>' +
           '<h3 class="wb-empty-title">待拍板全部清空</h3>' +
-          '<p class="wb-empty-desc">刚才的决定已原子写入对应大管家的 SQLite 收件箱，同时记入本地审计表方便事后查账。</p>' +
+          '<p class="wb-empty-desc">刚才的决定已通过 request_id 幂等校验并原子写入对应大管家的双态投递队列与 SQLite 审计表，手机与桌面状态实时一致。</p>' +
           (logRows ? '<div class="wb-sent-log">' + logRows + '</div>' : '') +
           '<button type="button" class="btn-primary btn-sm" id="wb-replay-btn">重播演练</button>' +
         '</div>';
@@ -418,7 +418,7 @@
       '</div>' +
       '<div class="wb-options">' + optsHtml + '</div>' +
       '<div class="wb-action-bar">' +
-        '<span class="wb-action-hint">发送后 5 秒内可一键撤销，真实面板亦支持按 Z 键撤回</span>' +
+        '<span class="wb-action-hint">选择态与投递态分离 · 服务端 5 秒撤销窗（按 Z 键撤回）· request_id 幂等</span>' +
         '<button type="button" class="btn-primary btn-sm" data-wb-send-selected>发送所选方案</button>' +
       '</div>';
 
@@ -555,7 +555,7 @@
       audits: [
         '14:32 · dispatch -> frontend (T5-3 after:T5-2)',
         '14:18 · dispatch -> backend (T8-2)',
-        '13:55 · registry.json 自动刷新（4 实例）'
+        '13:55 · SQLite L1 实例名录自动刷新（4 实例）'
       ]
     },
     {
@@ -708,7 +708,7 @@
           guard: '可写边界：.github/workflows/** · 依赖 after:T22'
         }
       ],
-      antiCollision: '三方防撞单护栏：① 数据库活跃 UNIQUE(ext_ref) 索引事务防撞单，PreToolUse 硬闸门拦截重复接单与越界读写；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ 内核归属锁自动拦截旧窗口写操作，防止跨端双写。'
+      antiCollision: '三道防撞单护栏：① Go 原生 Hook 白名单（P95 4.6–5.0ms）+ 数据库活跃 UNIQUE(ext_ref) 与 Lease(epoch) 拦截重复接单和旧机双写；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ policy.evaluate 语义硬权限合并，任何项目规则无法放宽本机 local.md 设备禁区。'
     },
     {
       id: 'auth-401',
@@ -734,7 +734,7 @@
           guard: '可写边界：monitoring/** · 独立并行推进'
         }
       ],
-      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 python3 core/cli.py dispatch 事务写入目标 SQLite inbox，不会覆盖未读消息；③ L2 收完活只回传 ≤ 8 行简报给总管汇总。'
+      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 python3 core/cli.py dispatch 事务写入目标 SQLite inbox，并通过 Outbox 增量事件（P95 3.26ms）同步跨机协作态；③ L2 收完活只回传 ≤ 8 行简报与 SHA-256 evidence_id 给总管汇总。'
     }
   ];
 

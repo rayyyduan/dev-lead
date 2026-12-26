@@ -113,6 +113,40 @@
   opacity: 0.55;
 }
 
+.hero-metrics {
+  margin: 26px auto 0;
+  max-width: 780px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hero-metric {
+  padding: 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hero-metric strong {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+  line-height: 1.25;
+}
+
+.hero-metric span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-secondary);
+}
+
 /* ==========================================================================
    Shared Editorial Section Headers
    ========================================================================== */
@@ -1110,6 +1144,148 @@
 }
 
 /* ==========================================================================
+   Five-Layer Architecture Panorama & Six Core Pillars (#architecture)
+   ========================================================================== */
+
+.arch-layers {
+  list-style: none;
+  margin: 0 0 32px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.arch-layer {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.arch-layer-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.arch-layer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.arch-layer-body strong {
+  font-size: 14.5px;
+  font-weight: 640;
+  color: var(--fg);
+  line-height: 1.45;
+}
+
+.arch-layer-body span {
+  font-size: 13.3px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
+}
+
+.arch-layer-body code,
+.pillar-desc code,
+.ops-cmd-item span code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.pillar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.pillar-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 20px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  min-width: 0;
+}
+
+.pillar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pillar-num {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.pillar-stat {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 7px;
+  border-radius: 99px;
+  max-width: 100%;
+}
+
+.pillar-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 670;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.pillar-desc {
+  margin: 0;
+  font-size: 13.6px;
+  line-height: 1.65;
+  color: var(--fg-secondary);
+  flex: 1 1 auto;
+}
+
+.pillar-cmd {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--code-bg);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.pillar-cmd code {
+  font-family: var(--font-mono);
+  font-size: 11.6px;
+  color: var(--code-fg);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
    Pain vs Solution Comparison (#why)
    ========================================================================== */
 
@@ -1421,6 +1597,72 @@
   background: var(--bg);
 }
 
+.quickstart-ops {
+  margin-top: 22px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.quickstart-ops-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.quickstart-ops-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 660;
+  color: var(--fg);
+}
+
+.quickstart-ops-badge {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 9px;
+  border-radius: 99px;
+}
+
+.ops-cmd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ops-cmd-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
+.ops-cmd-item > code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--code-fg);
+  overflow-x: auto;
+  white-space: nowrap;
+  display: block;
+}
+
+.ops-cmd-item > span {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}
+
 .manual-strip {
   margin-top: 34px;
   padding-top: 26px;
@@ -1535,8 +1777,13 @@
   }
 
   .meta-l2-grid,
-  .manual-chapter-grid {
+  .manual-chapter-grid,
+  .pillar-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1604,8 +1851,23 @@
   .meta-samples,
   .compare-grid,
   .story-grid,
-  .manifesto-grid {
+  .manifesto-grid,
+  .ops-cmd-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .arch-layer {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 12px 14px;
+  }
+
+  .hero-metric {
+    align-items: flex-start;
+  }
+
+  .quickstart-ops {
+    padding: 14px;
   }
 
   .compare-col,

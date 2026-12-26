@@ -494,7 +494,7 @@
   function renderSearchResults() {
     if (!searchResultsEl) return;
     if (currentSearchResults.length === 0) {
-      searchResultsEl.innerHTML = '<li class="search-empty">试试更短的关键词，如“安装”、“拍板”、“Watchdog”、“hook”。</li>';
+      searchResultsEl.innerHTML = '<li class="search-empty">试试更短的关键词，如“安装”、“memory”、“Hub”、“policy”、“证据”、“PWA”。</li>';
       return;
     }
     searchResultsEl.innerHTML = currentSearchResults.map(function (item, idx) {
