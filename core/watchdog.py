@@ -278,6 +278,59 @@ def emit_stalled_task_events(
     return emitted
 
 
+def _load_latest_runs_by_task(conn: sqlite3.Connection, lead_name: str) -> dict[str, dict[str, Any]]:
+    """Pure read of the newest `task_runs` record per task for `lead_name` (safe on legacy DBs)."""
+    try:
+        rows = conn.execute(
+            "SELECT * FROM task_runs WHERE lead_name = ? ORDER BY started_at_ms DESC, run_id DESC",
+            (lead_name.strip(),),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    by_task: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        tid = str(row["task_id"])
+        if tid not in by_task:
+            by_task[tid] = dict(row)
+    return by_task
+
+
+def _compute_health_observation(
+    *,
+    task: dict[str, Any],
+    latest_run: dict[str, Any] | None,
+    is_waiting: bool,
+    elapsed_ms: int | None,
+    threshold: int,
+    resolved_now: int,
+) -> tuple[str, int | None]:
+    """Derive honest 5-state `health_observation` (`observed_running`/`idle`/`unreachable`/`unknown`/`overdue`)."""
+    if latest_run is not None:
+        last_seen_ms = int(latest_run["last_seen_ms"])
+        run_status = str(latest_run.get("status") or "")
+        consec_err = int(latest_run.get("consecutive_errors") or 0)
+        next_check = latest_run.get("next_check_ms")
+        if run_status == "running":
+            if consec_err >= 3:
+                return "unreachable", last_seen_ms
+            if isinstance(next_check, int) and resolved_now > next_check:
+                return "overdue", last_seen_ms
+            if (resolved_now - last_seen_ms) >= threshold:
+                return "overdue", last_seen_ms
+            return "observed_running", last_seen_ms
+        if run_status == "failed":
+            return ("unreachable" if consec_err >= 3 else "idle"), last_seen_ms
+        return "idle", last_seen_ms
+
+    lifecycle = str(task.get("lifecycle_state") or "")
+    if is_waiting or lifecycle in ("captured", "queued", "waiting_decision", "waiting_external"):
+        return "idle", None
+    if elapsed_ms is not None and elapsed_ms >= threshold:
+        return "overdue", None
+    # Cannot verify live subagent status without a run heartbeat -> honestly report `unknown`.
+    return "unknown", None
+
+
 def evaluate_instance_health(
     conn: sqlite3.Connection,
     home: str | Path,
@@ -289,12 +342,13 @@ def evaluate_instance_health(
     summary_files: list[dict[str, Any]] | None = None,
     emit_stalled_events: bool = False,
 ) -> dict[str, Any]:
-    """Reconcile active DB tasks against disk `reports/*.summary.md`, DAG deps, and elapsed time."""
+    """Reconcile active DB tasks against disk `reports/*.summary.md`, DAG deps, runs, and elapsed time."""
     resolved_now = now_ms() if now_ms_val is None else int(now_ms_val)
     threshold = resolve_stall_threshold_ms(stall_threshold_ms)
     active_tasks = list_tasks(conn, lead_name, status="active")
     done_tasks = list_tasks(conn, lead_name, status="done")
     pending_decisions = list_decisions(conn, lead_name, status="pending")
+    latest_runs = _load_latest_runs_by_task(conn, lead_name)
 
     raw_summaries = scan_summary_files(home, lead_name) if summary_files is None else summary_files
     summaries: list[dict[str, Any]] = []
@@ -374,20 +428,47 @@ def evaluate_instance_health(
         blocking_deps = [d for d in depends_on if d.lower() in active_ids]
         is_waiting = bool(task.get("queued")) or bool(_QUEUED_MARKER_RE.search(raw_text)) or bool(_QUEUED_MARKER_RE.search(title)) or not agent_id
 
+        latest_run = latest_runs.get(task["id"])
         eff_start: int | None = None
         start_src = "unknown"
-        if isinstance(task.get("started_at_ms"), int):
+        summary_anchor_ms: int | None = None
+        if latest_run is not None and isinstance(latest_run.get("started_at_ms"), int):
+            eff_start = int(latest_run["started_at_ms"])
+            start_src = "run"
+            summary_anchor_ms = eff_start
+        elif isinstance(task.get("started_at_ms"), int):
             eff_start = int(task["started_at_ms"])
             start_src = str(task.get("started_source") or "explicit")
+            summary_anchor_ms = eff_start
         else:
             sm = _STARTED_TOKEN_RE.search(raw_text)
             parsed_start = parse_timestamp_ms(sm.group(1), resolved_now) if sm else None
             if parsed_start is not None:
                 eff_start, start_src = parsed_start, "explicit"
+                summary_anchor_ms = parsed_start
             elif isinstance(task.get("created_at_ms"), int):
                 eff_start, start_src = int(task["created_at_ms"]), "created"
 
+        stale_summary_ignored: str | None = None
+        if (
+            matched is not None
+            and summary_anchor_ms is not None
+            and isinstance(matched.get("mtimeMs"), int)
+            and matched["mtimeMs"] < summary_anchor_ms
+        ):
+            # Reject leftover same-name summary from an earlier run before this task/run started.
+            stale_summary_ignored = matched["relPath"]
+            matched = None
+
         elapsed_ms = max(0, resolved_now - eff_start) if eff_start is not None else None
+        health_obs, last_seen_ms = _compute_health_observation(
+            task=task,
+            latest_run=latest_run,
+            is_waiting=is_waiting,
+            elapsed_ms=elapsed_ms,
+            threshold=threshold,
+            resolved_now=resolved_now,
+        )
         ready_file: str | None = None
         ready_mtime: int | None = None
 
@@ -420,6 +501,13 @@ def evaluate_instance_health(
             "startedSource": start_src,
             "elapsedMs": elapsed_ms,
             "healthStatus": status,
+            "healthObservation": health_obs,
+            "lastSeenMs": last_seen_ms,
+            "currentRunId": str((latest_run or {}).get("run_id") or task.get("current_run_id") or "") or None,
+            "lifecycleState": str(task.get("lifecycle_state") or "running"),
+            "taskType": str(task.get("task_type") or "general"),
+            "verificationLevel": str(task.get("verification_level") or "UNVERIFIED"),
+            "staleSummaryIgnored": stale_summary_ignored,
             "readySummaryFile": ready_file,
             "readySummaryMtimeMs": ready_mtime,
         }

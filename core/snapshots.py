@@ -138,6 +138,8 @@ def _format_decision_item(
         "options": dec["options"],
         "evidences": dec["evidences"],
         "rawMarkdown": dec["raw_markdown"],
+        "version": int(dec.get("version") or 1),
+        "deliveryState": str(dec.get("delivery_state") or ""),
         "snoozedUntilMs": snooze_until if is_snoozed else None,
         "pendingAck": {
             "sentAtMs": int(raw_ack["sentAtMs"]),

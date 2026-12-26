@@ -10,9 +10,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from core.projection import render_state_md
 from core.router import intake_in_tx
-from core.schema import bump_rev, tx
+from core.schema import bump_rev, schedule_projection, tx
 from core.store import (
     append_event, list_decisions, list_instances, list_tasks,
 )
@@ -318,7 +317,7 @@ def apply_plugin_effects(
             mutated = True
 
         for lead in sorted(leads_to_project):
-            render_state_md(conn, home_path, lead)
+            schedule_projection(conn, home_path, lead)
         if mutated:
             bump_rev(conn, home_path)
 

@@ -8,11 +8,12 @@ from __future__ import annotations
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .utils import (
     DB_FILENAME, DEFAULT_HARNESS, KERNEL_VERSION, MIN_READER_SCHEMA_VERSION,
@@ -26,15 +27,16 @@ from .utils import (
 
 __all__ = [
     "CORE_DDL_STATEMENTS", "DB_FILENAME", "DDL_STATEMENTS", "DEFAULT_HARNESS",
-    "KERNEL_VERSION", "INSTANCE_RULES_DDL_STATEMENTS", "MIN_READER_SCHEMA_VERSION", "PENDING_ACK_TTL_MS",
-    "PLUGIN_DDL_STATEMENTS", "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD",
-    "ROLE_META", "SCHEMA_MIGRATIONS", "SCHEMA_VERSION", "SchemaVersionError",
-    "VALID_HARNESSES", "VALID_ROLES", "atomic_write_text", "bump_rev",
-    "chmod_private", "compute_snooze_until_ms", "db_path_for", "ext_refs_match",
-    "extract_ext_refs", "format_decision_message", "is_valid_conv_id",
-    "is_valid_instance_name", "ms_to_iso", "ms_to_local_minute", "normalize_ext_ref",
-    "normalize_harness", "normalize_role", "now_ms", "open_db", "parse_timestamp_ms",
-    "resolve_home", "rev_path_for", "tx",
+    "HARD_KERNEL_DDL_STATEMENTS", "KERNEL_VERSION", "INSTANCE_RULES_DDL_STATEMENTS",
+    "MIN_READER_SCHEMA_VERSION", "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
+    "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD", "ROLE_META", "SCHEMA_MIGRATIONS",
+    "SCHEMA_VERSION", "SchemaVersionError", "VALID_HARNESSES", "VALID_ROLES",
+    "atomic_write_text", "bump_rev", "chmod_private", "compute_snooze_until_ms",
+    "db_path_for", "ext_refs_match", "extract_ext_refs", "format_decision_message",
+    "is_valid_conv_id", "is_valid_instance_name", "ms_to_iso", "ms_to_local_minute",
+    "normalize_ext_ref", "normalize_harness", "normalize_role", "now_ms", "open_db",
+    "parse_timestamp_ms", "resolve_home", "rev_path_for", "schedule_post_commit",
+    "schedule_projection", "tx",
 ]
 
 
@@ -250,18 +252,209 @@ INSTANCE_RULES_DDL_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE instances ADD COLUMN rules_md TEXT NOT NULL DEFAULT ''",
 )
 
+# Schema v4: industrial hard kernel tables (`task_runs`, `evidences`, `leases`, `decision_deliveries`, `outbox_events`)
+# + idempotent column extensions on `tasks` and `decisions`.
+HARD_KERNEL_DDL_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS task_runs (
+        run_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        lead_name TEXT NOT NULL REFERENCES instances(name) ON DELETE CASCADE,
+        session_id TEXT NOT NULL DEFAULT '',
+        host_id TEXT NOT NULL DEFAULT '',
+        harness TEXT NOT NULL DEFAULT 'antigravity',
+        revision TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'running'
+            CHECK(status IN ('running', 'succeeded', 'failed', 'cancelled', 'superseded')),
+        started_at_ms INTEGER NOT NULL,
+        ended_at_ms INTEGER,
+        last_seen_ms INTEGER NOT NULL,
+        last_activity_ms INTEGER NOT NULL,
+        last_progress_ms INTEGER NOT NULL,
+        next_check_ms INTEGER,
+        consecutive_errors INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '',
+        summary_path TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_task_runs_task_started ON task_runs(task_id, started_at_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_task_runs_lead_status ON task_runs(lead_name, status)",
+    """
+    CREATE TABLE IF NOT EXISTS evidences (
+        evidence_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL DEFAULT '',
+        run_id TEXT NOT NULL DEFAULT '',
+        lead_name TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'check'
+            CHECK(kind IN ('test', 'runtime', 'check', 'artifact', 'manual')),
+        source TEXT NOT NULL DEFAULT 'cli_run',
+        revision TEXT NOT NULL DEFAULT '',
+        command TEXT NOT NULL DEFAULT '',
+        exit_code INTEGER,
+        artifact_ref TEXT NOT NULL DEFAULT '',
+        sha256 TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT 'info'
+            CHECK(result IN ('pass', 'fail', 'info')),
+        observed_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_evidences_task_obs ON evidences(task_id, observed_at_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_evidences_run ON evidences(run_id)",
+    """
+    CREATE TABLE IF NOT EXISTS leases (
+        resource_type TEXT NOT NULL CHECK(resource_type IN ('task', 'device', 'worktree')),
+        resource_id TEXT NOT NULL,
+        owner_host TEXT NOT NULL DEFAULT '',
+        owner_session TEXT NOT NULL DEFAULT '',
+        owner_lead TEXT NOT NULL DEFAULT '',
+        epoch INTEGER NOT NULL DEFAULT 1,
+        acquired_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (resource_type, resource_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_leases_expires ON leases(expires_at_ms)",
+    """
+    CREATE TABLE IF NOT EXISTS decision_deliveries (
+        delivery_id TEXT PRIMARY KEY,
+        decision_uuid TEXT NOT NULL,
+        decision_key TEXT NOT NULL DEFAULT '',
+        lead_name TEXT NOT NULL REFERENCES instances(name) ON DELETE CASCADE,
+        option_id TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL UNIQUE,
+        expected_version INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL DEFAULT 'queued'
+            CHECK(state IN ('queued', 'claimed', 'executing', 'applied', 'failed', 'undone')),
+        undo_until_ms INTEGER NOT NULL DEFAULT 0,
+        claimed_by TEXT NOT NULL DEFAULT '',
+        claim_expires_at_ms INTEGER,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_deliveries_lead_state ON decision_deliveries(lead_name, state, created_at_ms ASC)",
+    "CREATE INDEX IF NOT EXISTS idx_deliveries_decision ON decision_deliveries(decision_uuid, created_at_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS outbox_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        host_id TEXT NOT NULL DEFAULT '',
+        domain TEXT NOT NULL DEFAULT 'metadata_only'
+            CHECK(domain IN ('local_only', 'metadata_only', 'shared')),
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        op TEXT NOT NULL,
+        epoch INTEGER NOT NULL DEFAULT 0,
+        expected_revision TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at_ms INTEGER NOT NULL,
+        synced_at_ms INTEGER
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_outbox_unsynced ON outbox_events(synced_at_ms, seq ASC)",
+    "CREATE INDEX IF NOT EXISTS idx_outbox_entity ON outbox_events(entity_type, entity_id)",
+)
+
+_V4_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
+    ("tasks", "lifecycle_state", "ALTER TABLE tasks ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'running'"),
+    ("tasks", "task_type", "ALTER TABLE tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'general'"),
+    ("tasks", "verification_level", "ALTER TABLE tasks ADD COLUMN verification_level TEXT NOT NULL DEFAULT 'UNVERIFIED'"),
+    ("tasks", "current_run_id", "ALTER TABLE tasks ADD COLUMN current_run_id TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "revision", "ALTER TABLE tasks ADD COLUMN revision TEXT NOT NULL DEFAULT ''"),
+    ("decisions", "version", "ALTER TABLE decisions ADD COLUMN version INTEGER NOT NULL DEFAULT 1"),
+    ("decisions", "delivery_state", "ALTER TABLE decisions ADD COLUMN delivery_state TEXT NOT NULL DEFAULT ''"),
+)
+
 SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: CORE_DDL_STATEMENTS,
     2: PLUGIN_DDL_STATEMENTS,
     3: INSTANCE_RULES_DDL_STATEMENTS,
+    4: HARD_KERNEL_DDL_STATEMENTS,
 }
-DDL_STATEMENTS: tuple[str, ...] = CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS
+DDL_STATEMENTS: tuple[str, ...] = CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS + HARD_KERNEL_DDL_STATEMENTS
+
+_TX_POST_COMMIT_LOCK = threading.Lock()
+_TX_POST_COMMIT: dict[int, dict[str, list[object]]] = {}
+
+
+def _get_post_commit_state(conn: sqlite3.Connection) -> dict[str, list[object]] | None:
+    with _TX_POST_COMMIT_LOCK:
+        return _TX_POST_COMMIT.get(id(conn))
+
+
+def schedule_post_commit(conn: sqlite3.Connection, callback: Callable[[], None]) -> None:
+    """Run `callback` strictly after the outermost SQLite write transaction commits."""
+    state = _get_post_commit_state(conn)
+    if state is not None:
+        state["callbacks"].append(callback)
+    else:
+        callback()
+
+
+def schedule_projection(conn: sqlite3.Connection, home: str | Path, lead_name: str) -> None:
+    """Defer `state.md` projection rendering until after SQLite `COMMIT` releases the write lock."""
+    home_path = resolve_home(home)
+    clean_lead = str(lead_name or "").strip()
+    if not clean_lead:
+        return
+    state = _get_post_commit_state(conn)
+    if state is not None:
+        state["projections"].append((home_path, clean_lead))
+        return
+    from .projection import render_state_md
+    render_state_md(conn, home_path, clean_lead)
+
+
+def _flush_post_commit(conn: sqlite3.Connection, state: dict[str, list[object]]) -> None:
+    """Execute deduplicated post-commit projections, `.rev` writes, and callbacks outside SQLite locks."""
+    seen_proj: set[tuple[Path, str]] = set()
+    projections: list[tuple[Path, str]] = []
+    for item in state["projections"]:
+        pair = (item[0], item[1])  # type: ignore[index]
+        if pair not in seen_proj:
+            seen_proj.add(pair)
+            projections.append(pair)
+    if projections:
+        from .projection import render_state_md
+        for home_path, lead_name in projections:
+            try:
+                render_state_md(conn, home_path, lead_name)
+            except FileNotFoundError:
+                pass
+
+    latest_revs: dict[Path, int] = {}
+    for item in state["revs"]:
+        rev_path, rev_val = item[0], int(item[1])  # type: ignore[index]
+        if rev_val >= latest_revs.get(rev_path, -1):
+            latest_revs[rev_path] = rev_val
+    for rev_path, rev_val in latest_revs.items():
+        atomic_write_text(rev_path, f"{rev_val}\n", mode=0o600)
+
+    for cb in state["callbacks"]:
+        cb()  # type: ignore[operator]
 
 
 @contextmanager
 def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Explicit write transaction using `BEGIN IMMEDIATE` (nested calls use SAVEPOINT)."""
+    """Explicit write transaction using `BEGIN IMMEDIATE` (nested calls use SAVEPOINT).
+
+    Post-commit projections (`state.md`) and `.rev` `fsync` writes are deferred until
+    immediately after outermost `COMMIT` so SQLite write locks never stall on disk sync.
+    """
     if conn.in_transaction:
+        state = _get_post_commit_state(conn)
+        marks = (
+            (len(state["projections"]), len(state["revs"]), len(state["callbacks"]))
+            if state is not None
+            else None
+        )
         sp = f"sp_{uuid.uuid4().hex[:8]}"
         conn.execute(f"SAVEPOINT {sp}")
         try:
@@ -270,16 +463,32 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         except Exception:
             conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
             conn.execute(f"RELEASE SAVEPOINT {sp}")
+            if state is not None and marks is not None:
+                del state["projections"][marks[0]:]
+                del state["revs"][marks[1]:]
+                del state["callbacks"][marks[2]:]
             raise
     else:
-        conn.execute("BEGIN IMMEDIATE")
+        state: dict[str, list[object]] = {"projections": [], "revs": [], "callbacks": []}
+        conn_key = id(conn)
+        with _TX_POST_COMMIT_LOCK:
+            _TX_POST_COMMIT[conn_key] = state
+        committed = False
         try:
-            yield conn
-            conn.execute("COMMIT")
-        except Exception:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.execute("COMMIT")
+                committed = True
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        finally:
+            with _TX_POST_COMMIT_LOCK:
+                _TX_POST_COMMIT.pop(conn_key, None)
+        if committed:
+            _flush_post_commit(conn, state)
 
 
 def _read_min_reader_schema_version(conn: sqlite3.Connection, default_version: int) -> int:
@@ -363,6 +572,24 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
                     for stmt in stmts:
                         conn.execute(stmt)
                 continue
+            if step_ver == 4:
+                for stmt in stmts:
+                    conn.execute(stmt)
+                added_lifecycle = False
+                for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
+                    if not _table_has_column(conn, tbl, col):
+                        conn.execute(alter_sql)
+                        if tbl == "tasks" and col == "lifecycle_state":
+                            added_lifecycle = True
+                if added_lifecycle:
+                    conn.execute(
+                        "UPDATE tasks SET lifecycle_state = CASE "
+                        "WHEN status = 'done' THEN 'delivered' "
+                        "WHEN status = 'cancelled' THEN 'cancelled' "
+                        "WHEN queued = 1 THEN 'queued' "
+                        "ELSE 'running' END"
+                    )
+                continue
             for stmt in stmts:
                 conn.execute(stmt)
         conn.execute(f"PRAGMA user_version={target_version}")
@@ -430,7 +657,7 @@ def open_db(home: str | Path, *, busy_timeout_ms: int = 5000, kernel_schema_vers
 
 
 def bump_rev(conn: sqlite3.Connection, home: str | Path) -> int:
-    """Atomically increment `meta_kv['rev']` and atomically write 0600 `<home>/.rev`."""
+    """Atomically increment `meta_kv['rev']` and write 0600 `<home>/.rev` strictly AFTER commit."""
     ts = now_ms()
     rev_path = rev_path_for(home)
     with tx(conn):
@@ -442,5 +669,9 @@ def bump_rev(conn: sqlite3.Connection, home: str | Path) -> int:
         )
         row = conn.execute("SELECT value FROM meta_kv WHERE key = 'rev'").fetchone()
         rev = int(row["value"]) if row else 1
-        atomic_write_text(rev_path, f"{rev}\n", mode=0o600)
+        state = _get_post_commit_state(conn)
+        if state is not None:
+            state["revs"].append((rev_path, rev))
+        else:
+            atomic_write_text(rev_path, f"{rev}\n", mode=0o600)
     return rev

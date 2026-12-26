@@ -35,9 +35,10 @@ MAX_REGEX_INPUT_CHARS = 8192
 MAX_STDOUT_BYTES = 1024 * 1024  # 1 MiB default stdout cap
 MAX_SYNC_STDOUT_BYTES = 4 * 1024 * 1024  # 4 MiB stdout cap for sync.v1 snapshots
 CORE_RESERVED_COMMANDS: frozenset[str] = frozenset({
-    "decisions-snapshot", "overview-snapshot", "decision-submit",
+    "decisions-snapshot", "overview-snapshot", "decision-submit", "decision-undo",
     "decision-snooze", "pending-ack-clear", "instance", "task", "decision",
-    "intake", "handoff", "dispatch", "inbox-drain", "events", "gate", "plugin", "sync", "x",
+    "delivery", "run", "lease", "intake", "handoff", "dispatch", "inbox-drain",
+    "events", "gate", "plugin", "sync", "x",
 })
 RESERVED_CLI_COMMANDS = CORE_RESERVED_COMMANDS
 

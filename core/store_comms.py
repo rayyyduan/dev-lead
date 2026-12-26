@@ -192,6 +192,7 @@ def drain_inbox(
     lead_name: str,
     *,
     now_ms_val: int | None = None,
+    exclude_delivery_backed: bool = False,
 ) -> list[dict[str, Any]]:
     """Atomically fetch and mark unread inbox entries consumed inside `BEGIN IMMEDIATE`."""
     clean_lead = lead_name.strip()
@@ -208,6 +209,11 @@ def drain_inbox(
             "SELECT * FROM inbox WHERE lead_name = ? AND consumed_at_ms IS NULL ORDER BY created_at_ms ASC, rowid ASC",
             (clean_lead,),
         ).fetchall()
+        if exclude_delivery_backed:
+            rows = [
+                r for r in rows
+                if not (isinstance(jloads(r["meta_json"], {}), dict) and jloads(r["meta_json"], {}).get("deliveryId"))
+            ]
         if not rows:
             return []
         ids = [r["id"] for r in rows]

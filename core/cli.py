@@ -20,7 +20,18 @@ from .cli_handlers import dispatch_cli_command
 from .cli_plugin_handlers import register_plugin_subparser
 from .cli_sync_handlers import register_sync_subparser
 from .errors import classify_error_code
-from .utils import DEFAULT_HARNESS, configure_utf8_stdio, resolve_home
+from .utils import (
+    DEFAULT_DELIVERY_CLAIM_TTL_MS,
+    DEFAULT_HARNESS,
+    DEFAULT_LEASE_TTL_MS,
+    DEFAULT_UNDO_WINDOW_MS,
+    EVIDENCE_KINDS,
+    LEASE_RESOURCE_TYPES,
+    TASK_LIFECYCLE_STATES,
+    TASK_TYPES,
+    configure_utf8_stdio,
+    resolve_home,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -57,8 +68,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--delivery", default="")
     p.add_argument("--owner", default="")
     p.add_argument("--harness", default="")
+    p.add_argument("--request-id", default="")
+    p.add_argument("--expected-version", type=int, default=None)
+    p.add_argument("--undo-window-ms", type=int, default=DEFAULT_UNDO_WINDOW_MS)
     p.add_argument("--enqueue-inbox", action="store_true")
     p.add_argument("--resolve", action="store_true")
+
+    p = sub.add_parser("decision-undo", parents=[home_parent])
+    p.add_argument("--delivery-id", default="")
+    p.add_argument("--lead", default="")
+    p.add_argument("--decision-id", default="")
+    p.add_argument("--key", default="")
+    p.add_argument("--reason", default="")
+
+    p = sub.add_parser("delivery", parents=[home_parent])
+    p.add_argument("action", choices=("claim", "ack", "finish", "retry", "list"))
+    p.add_argument("--lead", default="")
+    p.add_argument("--delivery-id", default="")
+    p.add_argument("--session-id", default="")
+    p.add_argument("--ttl-ms", type=int, default=DEFAULT_DELIVERY_CLAIM_TTL_MS)
+    p.add_argument("--state", default="applied")
+    p.add_argument("--error", default="")
+    p.add_argument("--resolve", action="store_true")
+    p.add_argument("--limit", type=int, default=50)
 
     p = sub.add_parser("decision-snooze", parents=[home_parent])
     p.add_argument("--lead", default="")
@@ -96,12 +128,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cwd", default="")
 
     p = sub.add_parser("task", parents=[home_parent])
-    p.add_argument("action", choices=("create", "update", "complete", "delete", "get", "list"))
+    p.add_argument("action", choices=("create", "update", "complete", "deliver", "archive", "delete", "get", "list", "receipt"))
     p.add_argument("--task-id", default="")
     p.add_argument("--lead", default="")
     p.add_argument("--code", default=None)
     p.add_argument("--title", default=None)
     p.add_argument("--status", default=None)
+    p.add_argument("--type", dest="task_type", choices=TASK_TYPES, default=None)
+    p.add_argument("--lifecycle-state", choices=TASK_LIFECYCLE_STATES, default=None)
+    p.add_argument("--revision", default=None)
+    p.add_argument("--cwd", default="")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--lease-epoch", type=int, default=None)
     p.add_argument("--ext-ref", default=None)
     p.add_argument("--agent-id", default=None)
     p.add_argument("--model-tier", default=None)
@@ -110,6 +148,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subline", action="append", default=None)
     p.add_argument("--started-at", default=None)
     p.add_argument("--queued", action=argparse.BooleanOptionalAction, default=None)
+
+    p = sub.add_parser("run", parents=[home_parent])
+    p.add_argument("--lead", required=True)
+    p.add_argument("--task-id", default="")
+    p.add_argument("--run-id", default="")
+    p.add_argument("--kind", choices=EVIDENCE_KINDS, default="check")
+    p.add_argument("--cwd", default="")
+    p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("cmd", nargs=argparse.REMAINDER)
+
+    p = sub.add_parser("lease", parents=[home_parent])
+    p.add_argument("action", choices=("acquire", "renew", "release", "verify", "list"))
+    p.add_argument("--resource-type", choices=LEASE_RESOURCE_TYPES, default=None)
+    p.add_argument("--resource-id", default="")
+    p.add_argument("--owner-host", default="")
+    p.add_argument("--owner-session", default="")
+    p.add_argument("--owner-lead", default="")
+    p.add_argument("--ttl-ms", type=int, default=DEFAULT_LEASE_TTL_MS)
+    p.add_argument("--epoch", type=int, default=None)
+    p.add_argument("--expected-epoch", type=int, default=None)
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--all", action="store_true")
 
     p = sub.add_parser("decision", parents=[home_parent])
     p.add_argument("action", choices=("create", "update", "resolve", "delete", "list"))

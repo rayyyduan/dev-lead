@@ -13,14 +13,18 @@ from .router import dispatch_to_lead, handoff, intake
 from .schema import open_db
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
 from .store import (
-    append_event, bind_session, claim_owner, clear_pending_ack, complete_task,
-    create_decision, create_task, delete_decision, delete_instance, delete_task,
-    drain_inbox, enqueue_inbox, get_decision, get_instance, get_owner, get_task,
-    list_decisions, list_events, list_instances, list_tasks, mark_session_renamed,
-    resolve_decision, set_pending_ack, snooze_decision, unsnooze_decision,
-    update_decision, update_task, upsert_instance,
+    ack_delivery, acquire_lease, append_event, archive_task, bind_session, claim_deliveries,
+    claim_owner, clear_pending_ack, complete_task, create_decision, create_task,
+    delete_decision, delete_instance, delete_task, drain_inbox, enqueue_inbox,
+    finish_delivery, get_decision, get_instance, get_owner, get_task, list_decisions,
+    list_deliveries, list_events, list_instances, list_leases, list_tasks,
+    mark_session_renamed, release_lease, renew_lease, resolve_decision,
+    retry_expired_deliveries, set_pending_ack, snooze_decision, submit_decision_delivery,
+    undo_decision_delivery, unsnooze_decision, update_decision, update_task,
+    upsert_instance, verify_lease,
 )
-from .utils import DEFAULT_HARNESS, format_decision_message, parse_timestamp_ms
+from .utils import DEFAULT_HARNESS, DEFAULT_UNDO_WINDOW_MS, format_decision_message, parse_timestamp_ms
+from .verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
 
 
 def _jparse(raw: str | None, default: Any) -> Any:
@@ -56,16 +60,45 @@ def _cmd_decision_submit(home: Path, args: argparse.Namespace) -> dict[str, Any]
         owner_sid = args.owner or (owner_info["owner_session"] if owner_info else "")
         harness = args.harness or (owner_info["owner_harness"] if owner_info else DEFAULT_HARNESS)
         delivery = args.delivery or ("inbox_queued" if args.enqueue_inbox else "direct")
+        want_inbox = bool(args.enqueue_inbox or delivery == "inbox_queued")
+
+        if dec is not None:
+            res = submit_decision_delivery(
+                conn,
+                home,
+                dec["id"],
+                option_id=args.option or "",
+                note=args.note or "",
+                request_id=getattr(args, "request_id", "") or None,
+                expected_version=getattr(args, "expected_version", None),
+                undo_window_ms=int(getattr(args, "undo_window_ms", DEFAULT_UNDO_WINDOW_MS)),
+                delivery=delivery,
+                owner=owner_sid,
+                harness=harness,
+                message=msg,
+                enqueue_inbox_compat=want_inbox,
+                resolve=bool(args.resolve),
+            )
+            del_rec = res["delivery"]
+            dec_rec = res["decision"] or dec
+            return {
+                "ok": True,
+                "idempotent": bool(res.get("idempotent")),
+                "leadName": lead_name or None,
+                "decisionId": dec_id or None,
+                "key": f"{lead_name}::{dec_id}" if (lead_name and dec_id) else (ref or None),
+                "message": res.get("message") or msg,
+                "delivery": delivery,
+                "deliveryId": del_rec["delivery_id"],
+                "requestId": del_rec["request_id"],
+                "version": int(dec_rec.get("version") or 1),
+                "deliveryState": del_rec["state"],
+                "undoUntilMs": int(del_rec.get("undo_until_ms") or 0),
+                "inboxId": res.get("inbox_id"),
+            }
 
         inbox_id = None
-        if args.resolve and dec:
-            resolve_decision(conn, home, dec["id"], selected_option=args.option or "", note=args.note or "")
-        elif dec:
-            set_pending_ack(
-                conn, home, dec["id"], delivery=delivery, selected_option=args.option or "",
-                note=args.note or "", owner=owner_sid, harness=harness,
-            )
-        if (args.enqueue_inbox or delivery == "inbox_queued") and lead_name:
+        if want_inbox and lead_name:
             item = enqueue_inbox(
                 conn, home, lead_name, msg, source="panel", title=title, decision_id=dec_id,
                 meta={"selectedOption": args.option or "", "note": args.note or "", "delivery": delivery},
@@ -84,6 +117,127 @@ def _cmd_decision_submit(home: Path, args: argparse.Namespace) -> dict[str, Any]
             "key": f"{lead_name}::{dec_id}" if (lead_name and dec_id) else (ref or None),
             "message": msg, "delivery": delivery, "inboxId": inbox_id,
         }
+    finally:
+        conn.close()
+
+
+def _cmd_decision_undo(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        ref = args.key or args.decision_id or ""
+        res = undo_decision_delivery(
+            conn,
+            home,
+            delivery_id=args.delivery_id or "",
+            decision_ref=ref,
+            lead_name=args.lead or None,
+            reason=args.reason or "",
+        )
+        return {
+            "ok": True,
+            "alreadyUndone": bool(res.get("alreadyUndone")),
+            "delivery": res["delivery"],
+            "decision": res["decision"],
+        }
+    finally:
+        conn.close()
+
+
+def _cmd_delivery(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        act = args.action
+        if act == "list":
+            items = list_deliveries(
+                conn,
+                lead_name=args.lead or None,
+                state=args.state if args.state and args.state != "applied" else None,
+                limit=args.limit,
+            )
+            return {"ok": True, "deliveries": items}
+        if act == "claim":
+            items = claim_deliveries(
+                conn, home, args.lead, claimed_by=args.session_id or "cli", ttl_ms=args.ttl_ms, limit=args.limit,
+            )
+            return {"ok": True, "count": len(items), "deliveries": items}
+        if act == "ack":
+            item = ack_delivery(conn, home, args.delivery_id, claimed_by=args.session_id or None)
+            return {"ok": True, "delivery": item}
+        if act == "finish":
+            item = finish_delivery(
+                conn, home, args.delivery_id, state=args.state or "applied", error=args.error or "", resolve=bool(args.resolve),
+            )
+            return {"ok": True, "delivery": item}
+        requeued = retry_expired_deliveries(conn, home, lead_name=args.lead or None)
+        return {"ok": True, "requeuedCount": len(requeued), "deliveries": requeued}
+    finally:
+        conn.close()
+
+
+def _cmd_run(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    raw_cmd = list(args.cmd or [])
+    if raw_cmd and raw_cmd[0] == "--":
+        raw_cmd = raw_cmd[1:]
+    conn = open_db(home)
+    try:
+        return run_and_record_evidence(
+            conn,
+            home,
+            lead_name=args.lead,
+            command=raw_cmd,
+            task_id=args.task_id or "",
+            run_id=args.run_id or "",
+            kind=args.kind or "check",
+            cwd=args.cwd or None,
+            timeout_sec=args.timeout,
+        )
+    finally:
+        conn.close()
+
+
+def _cmd_lease(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    conn = open_db(home)
+    try:
+        act = args.action
+        if act == "list":
+            items = list_leases(
+                conn,
+                resource_type=args.resource_type,
+                owner_lead=args.owner_lead or None,
+                active_only=not bool(args.all),
+            )
+            return {"ok": True, "leases": items}
+        if not args.resource_type or not args.resource_id:
+            raise ValueError("--resource-type and --resource-id are required")
+        if act == "acquire":
+            lease = acquire_lease(
+                conn, home, args.resource_type, args.resource_id,
+                owner_host=args.owner_host, owner_session=args.owner_session, owner_lead=args.owner_lead,
+                ttl_ms=args.ttl_ms, expected_epoch=args.expected_epoch, force=bool(args.force),
+            )
+            return {"ok": True, "lease": lease}
+        if act == "renew":
+            if args.epoch is None:
+                raise ValueError("--epoch is required for lease renew")
+            lease = renew_lease(
+                conn, home, args.resource_type, args.resource_id,
+                epoch=args.epoch, owner_session=args.owner_session or None,
+                owner_host=args.owner_host or None, ttl_ms=args.ttl_ms,
+            )
+            return {"ok": True, "lease": lease}
+        if act == "verify":
+            if args.epoch is None:
+                raise ValueError("--epoch is required for lease verify")
+            lease = verify_lease(
+                conn, args.resource_type, args.resource_id,
+                epoch=args.epoch, owner_session=args.owner_session or None, owner_host=args.owner_host or None,
+            )
+            return {"ok": True, "lease": lease}
+        released = release_lease(
+            conn, home, args.resource_type, args.resource_id,
+            epoch=args.epoch, owner_session=args.owner_session or None, force=bool(args.force),
+        )
+        return {"ok": True, "released": released}
     finally:
         conn.close()
 
@@ -194,20 +348,32 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             return {"ok": task is not None, "task": task}
         if act == "delete":
             return {"ok": True, "deleted": delete_task(conn, home, args.task_id)}
-        if act == "complete":
-            task = complete_task(conn, home, args.task_id, status=args.status or "done")
+        if act == "receipt":
+            cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
+            return build_task_receipt(conn, args.task_id, current_revision=cur_rev)
+        if act == "archive":
+            task = archive_task(conn, home, args.task_id)
+            return {"ok": task is not None, "task": task}
+        if act in ("complete", "deliver"):
+            cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
+            task = complete_task(
+                conn, home, args.task_id, status=args.status or "done",
+                current_revision=cur_rev, force=bool(args.force), lease_epoch=args.lease_epoch,
+            )
             return {"ok": task is not None, "task": task}
         started_ms = parse_timestamp_ms(args.started_at) if args.started_at else None
         if act == "create":
             task = create_task(
                 conn, home, args.lead, args.title, task_id=args.task_id or None, code=args.code or "",
+                task_type=args.task_type or "general", lifecycle_state=args.lifecycle_state,
+                revision=(args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else ""),
                 ext_ref=args.ext_ref or None, agent_id=args.agent_id or "", model_tier=args.model_tier or "",
                 summary_path=args.summary_path or "", depends_on=_split_csv(args.depends_on),
                 sublines=args.subline or [], queued=bool(args.queued), started_at_ms=started_ms,
             )
             return {"ok": True, "task": task}
         fields: dict[str, Any] = {}
-        for k in ("code", "title", "status", "agent_id", "model_tier", "summary_path", "ext_ref"):
+        for k in ("code", "title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref"):
             v = getattr(args, k, None)
             if v is not None:
                 fields[k] = v
@@ -219,7 +385,7 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             fields["queued"] = bool(args.queued)
         if started_ms is not None:
             fields["started_at_ms"] = started_ms
-        task = update_task(conn, home, args.task_id, **fields)
+        task = update_task(conn, home, args.task_id, lease_epoch=args.lease_epoch, **fields)
         return {"ok": task is not None, "task": task}
     finally:
         conn.close()
@@ -362,6 +528,14 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
         )
     if cmd == "decision-submit":
         return _cmd_decision_submit(home, args)
+    if cmd == "decision-undo":
+        return _cmd_decision_undo(home, args)
+    if cmd == "delivery":
+        return _cmd_delivery(home, args)
+    if cmd == "run":
+        return _cmd_run(home, args)
+    if cmd == "lease":
+        return _cmd_lease(home, args)
     if cmd == "decision-snooze":
         return _cmd_decision_snooze(home, args)
     if cmd == "pending-ack-clear":

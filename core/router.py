@@ -18,8 +18,7 @@ from .directory import (
     match_leads,
 )
 from .errors import ERROR_DUPLICATE
-from .projection import render_state_md
-from .schema import bump_rev, open_db, tx
+from .schema import bump_rev, open_db, schedule_projection, tx
 from .store import (
     append_event,
     create_task,
@@ -143,7 +142,7 @@ def intake_in_tx(
         if bump:
             bump_rev(conn, home_path)
         if project:
-            render_state_md(conn, home_path, chosen)
+            schedule_projection(conn, home_path, chosen)
         return {
             "ok": True,
             "deduped": False,
@@ -226,8 +225,8 @@ def handoff(
             append_event(conn, home_path, src, "task_handed_off_out", ev_payload, ts_ms=ts, bump=False)
             append_event(conn, home_path, dst, "task_handed_off_in", ev_payload, ts_ms=ts, bump=False)
             bump_rev(conn, home_path)
-            render_state_md(conn, home_path, src)
-            render_state_md(conn, home_path, dst)
+            schedule_projection(conn, home_path, src)
+            schedule_projection(conn, home_path, dst)
             return {
                 "ok": True,
                 "ext_ref": norm_ref,
@@ -327,7 +326,7 @@ def dispatch_to_lead(
                 bump=False,
             )
             bump_rev(conn, home_path)
-            render_state_md(conn, home_path, dst)
+            schedule_projection(conn, home_path, dst)
             return {
                 "ok": True,
                 "deduped": False,
