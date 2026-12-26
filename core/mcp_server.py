@@ -33,6 +33,7 @@ from .cli_handlers import _cmd_doctor
 from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
 from .mcp_message_tools import MESSAGE_TOOL_NAMES, handle_message_tool
+from .mcp_recall_tools import RECALL_TOOL_NAMES, handle_recall_tool
 from .mcp_tools import (
     LEAD_CONTEXT_URI_TEMPLATE,
     OVERVIEW_URI,
@@ -588,6 +589,8 @@ class DevLeadMCPServer:
         validated = validate_args_against_schema(arguments, tool_def["inputSchema"])
         if name in MESSAGE_TOOL_NAMES:
             return handle_message_tool(self, name, validated)
+        if name in RECALL_TOOL_NAMES:
+            return handle_recall_tool(self, name, validated)
         dispatch: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "devlead_overview": self._tool_overview,
             "devlead_task_capture": self._tool_task_capture,

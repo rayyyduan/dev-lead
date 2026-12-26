@@ -22,6 +22,7 @@ from .errors import GateSecurityError
 from .projection import is_readonly_projection_file
 from .schema import open_db
 from .store import get_instance, get_owner, get_session_binding, list_tasks
+from .turn_guard import TurnBudgetTracker, _DEFAULT_TRACKER
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
@@ -213,8 +214,12 @@ def evaluate_pre_tool_use(
     *,
     conn: sqlite3.Connection | None = None,
     cwd: str = "",
+    turn_tracker: TurnBudgetTracker | None = None,
+    turn_key: str | None = None,
+    is_review_turn: bool | None = None,
+    turn_guard_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Evaluate 4 core hard gates, plugin gates, and hard policy/lease rules."""
+    """Evaluate 4 core hard gates, plugin gates, hard policy/lease rules, and in-memory turn guard."""
     home_path = resolve_home(home)
     sid = str(session_id or "").strip()
     norm_harness = normalize_harness(harness, DEFAULT_HARNESS, home=home_path)
@@ -412,16 +417,38 @@ def evaluate_pre_tool_use(
                 matched_rules=policy_res.get("matchedRules") or [],
             )
 
-        if plugin_warnings:
-            return {
-                "decision": "ALLOW",
-                "rule": None,
-                "reason": "",
-                "lead_name": bound_lead,
-                "warnings": plugin_warnings,
-            }
+        # Pure in-memory turn budget & first-lookup guard (zero DB writes, <0.1ms, Fail-Open).
+        turn_guard_res: dict[str, Any] | None = None
+        if bound_lead and sid:
+            try:
+                tracker = turn_tracker if turn_tracker is not None else _DEFAULT_TRACKER
+                turn_guard_res = tracker.check_pre_tool(
+                    bound_lead,
+                    sid,
+                    tool_name,
+                    tool_input,
+                    turn_key=turn_key,
+                    is_review_turn=is_review_turn,
+                    turn_guard_mode=turn_guard_mode,
+                )
+            except Exception:
+                turn_guard_res = None
+            if turn_guard_res and turn_guard_res.get("action") == "deny":
+                return _deny(
+                    str(turn_guard_res.get("rule") or "turn_budget_hard_block"),
+                    str(turn_guard_res.get("reason") or ""),
+                    bound_lead,
+                    turn_guard=turn_guard_res,
+                )
 
-        return {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": bound_lead}
+        allow_out: dict[str, Any] = {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": bound_lead}
+        if plugin_warnings:
+            allow_out["warnings"] = plugin_warnings
+        if turn_guard_res is not None:
+            allow_out["turn_guard"] = turn_guard_res
+            if turn_guard_res.get("action") == "warn" and turn_guard_res.get("reason"):
+                allow_out["soft_hint"] = str(turn_guard_res["reason"])
+        return allow_out
     finally:
         if owns_conn and conn is not None:
             conn.close()

@@ -749,6 +749,9 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
     if cmd == "sync":
         from .cli_sync_handlers import handle_sync_command
         return handle_sync_command(home, args)
+    if cmd in ("transcript", "library", "read-state"):
+        from .cli_recall_handlers import handle_recall_command
+        return handle_recall_command(home, args)
     if cmd == "comm":
         from .message_center.rpc import handle_comm_cli_command
         return handle_comm_cli_command(home, args)

@@ -222,6 +222,7 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
                     title=f"大规模超长预算测试记忆 #{idx}",
                     content=("这是一段用于测试硬控 500 Token 召回预算的超长复盘正文内容，包含关键字超长预算。" * 18),
                     source_ref=f"report:budget-{idx}",
+                    max_tokens=1000,
                 )
             budget_res = search_memories(conn, "超长预算", lead_name="core-lead", limit=8, token_budget=500)
             self.assertGreaterEqual(budget_res["count"], 1)

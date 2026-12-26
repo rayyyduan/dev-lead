@@ -34,6 +34,7 @@ from .errors import classify_error_code
 from .gate import evaluate_pre_tool_use
 from .policy import evaluate_policy
 from .schema import open_db
+from .turn_guard import TurnBudgetTracker
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
@@ -341,6 +342,7 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         self._count_lock = threading.Lock()
         self._env_lock = threading.Lock()
         self.db_pool = _SQLiteConnPool()
+        self.turn_tracker = TurnBudgetTracker()
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dev-lead-rpc")
 
         if self.socket_path.exists():
@@ -441,8 +443,12 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             return {"ok": True, "stopping": True}
         if op == "hook":
             return self._op_hook(req)
-        if op == "gate":
+        if op in ("gate", "pre_tool_use"):
             return self._op_gate(req)
+        if op == "turn_guard_reset":
+            return self._op_turn_guard_reset(req)
+        if op == "turn_guard_status":
+            return self._op_turn_guard_status(req)
         if op == "context_build":
             return self._op_context_build(req)
         if op == "policy_eval":
@@ -480,20 +486,37 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             if not isinstance(payload, dict):
                 return {"ok": True, "output": {}, "exitCode": 0}
 
+            turn_guard_mode = str(req.get("turn_guard_mode") or env_map.get("DEV_LEAD_TURN_GUARD") or "").strip() or None
             is_pre_tool = self.hook_mod._is_pre_tool_payload(payload)
             if is_pre_tool:
                 with self.db_pool.acquire(req_home, create_if_missing=False) as conn:
                     if not env_map.get("CODEX_THREAD_ID"):
-                        out = self.hook_mod.process_hook_payload(payload, home=req_home, harness=explicit, conn=conn)
+                        out = self.hook_mod.process_hook_payload(
+                            payload,
+                            home=req_home,
+                            harness=explicit,
+                            conn=conn,
+                            turn_tracker=self.turn_tracker,
+                            turn_guard_mode=turn_guard_mode,
+                        )
                     else:
                         out = self._run_with_env(
                             env_map,
-                            lambda: self.hook_mod.process_hook_payload(payload, home=req_home, harness=explicit, conn=conn),
+                            lambda: self.hook_mod.process_hook_payload(
+                                payload,
+                                home=req_home,
+                                harness=explicit,
+                                conn=conn,
+                                turn_tracker=self.turn_tracker,
+                                turn_guard_mode=turn_guard_mode,
+                            ),
                         )
             else:
                 out = self._run_with_env(
                     env_map,
-                    lambda: self.hook_mod.process_hook_payload(payload, home=req_home, harness=explicit, conn=None),
+                    lambda: self.hook_mod.process_hook_payload(
+                        payload, home=req_home, harness=explicit, conn=None, turn_tracker=self.turn_tracker,
+                    ),
                 )
             return {"ok": True, "output": out if isinstance(out, dict) else {}, "exitCode": 0}
         except Exception as exc:
@@ -512,7 +535,15 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         overlay = {
             str(k): str(v)
             for k, v in env_map.items()
-            if k in ("DEV_LEAD_STYLE", "DEV_LEAD_TOKEN_WARN", "DEV_LEAD_SKILL_DIR", "DEV_LEAD_GATE_STRICT", "DEV_LEAD_CONTEXT_BUDGET", "DEV_LEAD_HOST_ID", "CODEX_THREAD_ID")
+            if k in (
+                "DEV_LEAD_STYLE",
+                "DEV_LEAD_TOKEN_WARN",
+                "DEV_LEAD_SKILL_DIR",
+                "DEV_LEAD_GATE_STRICT",
+                "DEV_LEAD_CONTEXT_BUDGET",
+                "DEV_LEAD_HOST_ID",
+                "CODEX_THREAD_ID",
+            )
             and v is not None
         }
         if not overlay:
@@ -531,6 +562,11 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
 
     def _op_gate(self, req: dict[str, Any]) -> dict[str, Any]:
         req_home = self._resolve_req_home(req)
+        env_map = req.get("env") if isinstance(req.get("env"), dict) else {}
+        turn_key = str(req["turn_key"]) if req.get("turn_key") is not None else None
+        is_review = bool(req["is_review_turn"]) if "is_review_turn" in req and req["is_review_turn"] is not None else None
+        turn_guard_mode = str(req.get("turn_guard_mode") or env_map.get("DEV_LEAD_TURN_GUARD") or "").strip() or None
+
         with self.db_pool.acquire(req_home, create_if_missing=False) as conn:
             res = evaluate_pre_tool_use(
                 req_home,
@@ -540,8 +576,33 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 req.get("tool_input"),
                 conn=conn,
                 cwd=str(req.get("cwd") or ""),
+                turn_tracker=self.turn_tracker,
+                turn_key=turn_key,
+                is_review_turn=is_review,
+                turn_guard_mode=turn_guard_mode,
             )
         return {"ok": True, "result": res}
+
+    def _op_turn_guard_reset(self, req: dict[str, Any]) -> dict[str, Any]:
+        lead_name = str(req.get("lead_name") or req.get("lead") or "").strip()
+        session_id = str(req.get("session_id") or "").strip()
+        if not session_id:
+            return {"ok": False, "errorCode": "INVALID_ARGS", "error": "session_id is required"}
+        turn_key = str(req.get("turn_key") or "")
+        is_review_turn = bool(req.get("is_review_turn", False))
+        snap = self.turn_tracker.reset_turn(lead_name, session_id, turn_key, is_review_turn=is_review_turn)
+        return {"ok": True, "result": snap}
+
+    def _op_turn_guard_status(self, req: dict[str, Any]) -> dict[str, Any]:
+        lead_name = str(req.get("lead_name") or req.get("lead") or "").strip()
+        session_id = str(req.get("session_id") or "").strip()
+        if not session_id:
+            return {
+                "ok": True,
+                "result": {"trackedSessions": len(self.turn_tracker), "mode": self.turn_tracker._mode()},
+            }
+        snap = self.turn_tracker.snapshot(lead_name, session_id)
+        return {"ok": True, "result": snap}
 
     def _op_context_build(self, req: dict[str, Any]) -> dict[str, Any]:
         req_home = self._resolve_req_home(req)

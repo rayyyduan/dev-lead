@@ -13,19 +13,15 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ERROR_INVALID_ARGS, ERROR_INVALID_STATE_TRANSITION, ERROR_NOT_FOUND, KernelError
+from .memory_guard import (
+    DEFAULT_CONSOLIDATION_INTERVAL_MS, DEFAULT_CONSOLIDATION_MIN_CANDIDATES, MAX_MEMORY_TOKENS,
+    evaluate_consolidation_gate, mark_consolidated, record_tombstone, validate_memory_write,
+)
 from .outbox_sync import get_hub_domain_config, resolve_effective_domain
 from .schema import bump_rev, tx
 from .store import get_task
 from .store_runs import append_outbox_event
-from .utils import (
-    MEMORY_KINDS,
-    MEMORY_SCOPES,
-    MEMORY_STATUSES,
-    OUTBOX_DOMAINS,
-    jdumps,
-    jloads,
-    now_ms,
-)
+from .utils import MEMORY_KINDS, MEMORY_SCOPES, MEMORY_STATUSES, OUTBOX_DOMAINS, jdumps, jloads, now_ms
 
 DEFAULT_MEMORY_TOKEN_BUDGET = 500
 DEFAULT_MEMORY_LIMIT = 5
@@ -243,8 +239,10 @@ def add_memory(
     domain: str | None = None,
     now_ms_val: int | None = None,
     emit_outbox: bool = True,
+    skip_tombstone: bool = False,
+    max_tokens: int = MAX_MEMORY_TOKENS,
 ) -> dict[str, Any]:
-    """Create a structured memory entry with mandatory `source_ref` and synced FTS5 index."""
+    """Create a structured memory entry with mandatory `source_ref`, guard checks, and synced FTS5 index."""
     clean_source = str(source_ref or "").strip()
     if not clean_source:
         raise KernelError(
@@ -269,10 +267,21 @@ def add_memory(
 
     clean_proj = str(project_id or "").strip()
     clean_lead = str(lead_name or "").strip()
+    ts = now_ms() if now_ms_val is None else int(now_ms_val)
+    guard = validate_memory_write(
+        conn, content=clean_content, scope=clean_scope, project_id=clean_proj, lead_name=clean_lead,
+        source_ref=clean_source, kind=clean_kind, title=clean_title,
+        skip_tombstone=skip_tombstone, max_tokens=max_tokens, now_ms=ts,
+    )
+    if not guard["ok"]:
+        details: dict[str, Any] = {"estimatedTokens": guard["estimated_tokens"], "maxTokens": int(max_tokens)}
+        if guard.get("tombstone"):
+            details["tombstone"] = guard["tombstone"]
+        raise KernelError(str(guard["error_code"] or ERROR_INVALID_ARGS), str(guard["error"]), details=details)
+
     norm_tags = _normalize_tags(tags)
     tags_text = " ".join(norm_tags)
     search_tokens = tokenize_for_fts(f"{clean_title}\n{clean_content}\n{tags_text}", include_unigrams=True)
-    ts = now_ms() if now_ms_val is None else int(now_ms_val)
     mid = str(memory_id or "").strip() or f"mem-{ts}-{uuid.uuid4().hex[:8]}"
     exp_ms = int(valid_until_ms) if valid_until_ms is not None else None
 
@@ -282,57 +291,24 @@ def add_memory(
 
     with tx(conn):
         cur = conn.execute(
-            """
-            INSERT INTO memories (
-                id, scope, project_id, lead_name, kind, title, content, source_ref,
-                tags_json, valid_until_ms, superseded_by, status, search_tokens,
-                created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
-            """,
-            (
-                mid,
-                clean_scope,
-                clean_proj,
-                clean_lead,
-                clean_kind,
-                clean_title,
-                clean_content,
-                clean_source,
-                jdumps(norm_tags),
-                exp_ms,
-                clean_status,
-                search_tokens,
-                ts,
-                ts,
-            ),
+            "INSERT INTO memories (id, scope, project_id, lead_name, kind, title, content, source_ref, "
+            "tags_json, valid_until_ms, superseded_by, status, search_tokens, created_at_ms, updated_at_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)",
+            (mid, clean_scope, clean_proj, clean_lead, clean_kind, clean_title, clean_content, clean_source,
+             jdumps(norm_tags), exp_ms, clean_status, search_tokens, ts, ts),
         )
         mem_rowid = cur.lastrowid
         conn.execute(
-            """
-            INSERT INTO memories_fts (rowid, memory_id, title, content, search_tokens, tags_text)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
+            "INSERT INTO memories_fts (rowid, memory_id, title, content, search_tokens, tags_text) VALUES (?, ?, ?, ?, ?, ?)",
             (mem_rowid, mid, clean_title, clean_content, search_tokens, tags_text),
         )
         if emit_outbox:
             append_outbox_event(
-                conn,
-                entity_type="memory",
-                entity_id=mid,
-                op="created",
-                domain=eff_domain,
+                conn, entity_type="memory", entity_id=mid, op="created", domain=eff_domain,
                 payload={
-                    "memoryId": mid,
-                    "scope": clean_scope,
-                    "projectId": clean_proj,
-                    "leadName": clean_lead,
-                    "kind": clean_kind,
-                    "title": clean_title,
-                    "content": clean_content,
-                    "sourceRef": clean_source,
-                    "tags": norm_tags,
-                    "status": clean_status,
-                    "validUntilMs": exp_ms,
+                    "memoryId": mid, "scope": clean_scope, "projectId": clean_proj, "leadName": clean_lead,
+                    "kind": clean_kind, "title": clean_title, "content": clean_content, "sourceRef": clean_source,
+                    "tags": norm_tags, "status": clean_status, "validUntilMs": exp_ms,
                 },
                 created_at_ms=ts,
             )
@@ -472,25 +448,13 @@ def _transition_memory_status(
 
 
 def promote_memory(
-    conn: sqlite3.Connection,
-    memory_id: str,
-    *,
-    home: str | Path | None = None,
-    domain: str | None = None,
-    now_ms_val: int | None = None,
-    emit_outbox: bool = True,
+    conn: sqlite3.Connection, memory_id: str, *, home: str | Path | None = None,
+    domain: str | None = None, now_ms_val: int | None = None, emit_outbox: bool = True,
 ) -> dict[str, Any]:
     """Promote a `candidate` memory to `active` so FTS5 recall can surface it."""
     return _transition_memory_status(
-        conn,
-        memory_id,
-        expected_from="candidate",
-        target_status="active",
-        op_name="promoted",
-        home=home,
-        domain=domain,
-        now_ms_val=now_ms_val,
-        emit_outbox=emit_outbox,
+        conn, memory_id, expected_from="candidate", target_status="active",
+        op_name="promoted", home=home, domain=domain, now_ms_val=now_ms_val, emit_outbox=emit_outbox,
     )
 
 
@@ -499,22 +463,95 @@ def reject_memory(
     memory_id: str,
     *,
     home: str | Path | None = None,
+    reason: str = "rejected",
     domain: str | None = None,
     now_ms_val: int | None = None,
     emit_outbox: bool = True,
 ) -> dict[str, Any]:
-    """Reject a `candidate` memory by archiving it (`candidate` -> `archived`)."""
-    return _transition_memory_status(
-        conn,
-        memory_id,
-        expected_from="candidate",
-        target_status="archived",
-        op_name="rejected",
-        home=home,
-        domain=domain,
-        now_ms_val=now_ms_val,
-        emit_outbox=emit_outbox,
+    """Reject a `candidate` memory by archiving it (`candidate` -> `archived`) and writing a tombstone."""
+    ts = now_ms() if now_ms_val is None else int(now_ms_val)
+    with tx(conn):
+        mem = _transition_memory_status(
+            conn, memory_id, expected_from="candidate", target_status="archived",
+            op_name="rejected", home=home, domain=domain, now_ms_val=ts, emit_outbox=emit_outbox,
+        )
+        # Shared `task:<id>` containers can yield multiple independent distilled memories; block content hash without poisoning the task ref.
+        tomb_src = "" if str(mem["source_ref"] or "").startswith("task:") else str(mem["source_ref"] or "")
+        record_tombstone(
+            conn, original_memory_id=mem["id"], scope=mem["scope"], project_id=mem["project_id"],
+            lead_name=mem["lead_name"], content=mem["content"], source_ref=tomb_src,
+            reason=reason or "rejected", now_ms=ts,
+        )
+    return mem
+
+
+def forget_memory(
+    conn: sqlite3.Connection,
+    memory_id: str,
+    *,
+    home: str | Path | None = None,
+    reason: str = "forgotten",
+    domain: str | None = None,
+    now_ms_val: int | None = None,
+    emit_outbox: bool = True,
+) -> dict[str, Any]:
+    """Mark any existing memory forgotten (`archived`) and record a resurrection-blocking tombstone."""
+    clean_id = str(memory_id or "").strip()
+    if not clean_id:
+        raise KernelError(ERROR_INVALID_ARGS, "memory_id is required")
+    ts = now_ms() if now_ms_val is None else int(now_ms_val)
+    clean_reason = str(reason or "forgotten").strip() or "forgotten"
+    with tx(conn):
+        row = conn.execute("SELECT * FROM memories WHERE id = ?", (clean_id,)).fetchone()
+        if row is None:
+            raise KernelError(ERROR_NOT_FOUND, f"Memory not found: {clean_id}")
+        if str(row["status"] or "") != "archived":
+            conn.execute("UPDATE memories SET status = 'archived', updated_at_ms = ? WHERE id = ?", (ts, clean_id))
+            if emit_outbox:
+                eff_domain = _resolve_memory_outbox_domain(
+                    conn, lead_name=str(row["lead_name"] or ""), project_id=str(row["project_id"] or ""), explicit_domain=domain,
+                )
+                append_outbox_event(
+                    conn, entity_type="memory", entity_id=clean_id, op="forgotten", domain=eff_domain,
+                    payload={"memoryId": clean_id, "leadName": str(row["lead_name"] or ""), "projectId": str(row["project_id"] or ""), "status": "archived", "reason": clean_reason},
+                    created_at_ms=ts,
+                )
+            if home is not None:
+                bump_rev(conn, home)
+        updated = conn.execute("SELECT * FROM memories WHERE id = ?", (clean_id,)).fetchone()
+        assert updated is not None
+        mem = _row_to_memory(updated)
+        tomb = record_tombstone(
+            conn, original_memory_id=mem["id"], scope=mem["scope"], project_id=mem["project_id"],
+            lead_name=mem["lead_name"], content=mem["content"], source_ref=mem["source_ref"],
+            reason=clean_reason, now_ms=ts,
+        )
+    return {"memory": mem, "tombstone": tomb}
+
+
+def audit_memories(
+    conn: sqlite3.Connection,
+    *,
+    now_ms_val: int | None = None,
+    min_interval_ms: int = DEFAULT_CONSOLIDATION_INTERVAL_MS,
+    min_candidates: int = DEFAULT_CONSOLIDATION_MIN_CANDIDATES,
+    mark_done: bool = False,
+) -> dict[str, Any]:
+    """Return daily consolidation gate status alongside active memory and tombstone counts."""
+    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
+    if mark_done:
+        mark_consolidated(conn, now_ms=ref_ms)
+    gate = evaluate_consolidation_gate(
+        conn, now_ms=ref_ms, min_interval_ms=min_interval_ms, min_candidates=min_candidates,
     )
+    tombstones = int(conn.execute("SELECT COUNT(*) FROM memory_tombstones").fetchone()[0])
+    active_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE status = 'active' AND (valid_until_ms IS NULL OR valid_until_ms > ?)",
+            (ref_ms,),
+        ).fetchone()[0]
+    )
+    return {"ok": True, "marked_consolidated": bool(mark_done), "active_count": active_cnt, "tombstone_count": tombstones, **gate}
 
 
 def supersede_memory(
@@ -835,7 +872,9 @@ __all__ = [
     "DEFAULT_MEMORY_LIMIT",
     "DEFAULT_MEMORY_TOKEN_BUDGET",
     "add_memory",
+    "audit_memories",
     "distill_task_memory",
+    "forget_memory",
     "get_memory",
     "list_memories",
     "promote_memory",

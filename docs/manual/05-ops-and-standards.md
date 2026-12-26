@@ -50,6 +50,8 @@
 | `DEV_LEAD_HOME` | `~/.local/share/dev-lead` | 自定义状态数据与用户私有插件根目录 |
 | `DEV_LEAD_STYLE` | `local.md` → `preferences.md` | 强制覆写回复风格（`cat-latex` / `cat-plain` / `minimal`） |
 | `DEV_LEAD_TOKEN_WARN` | `150000` | 单周期上下文 Token 提醒阈值，达到时零模型开销提醒 `/compact`（设为 `0` 可关闭） |
+| `DEV_LEAD_TURN_GUARD` | `soft` | 主对话纯内存回合预算与首轮重活提醒模式：`soft`（默认仅软提示）、`hard`（达上限硬拦并引导派发子代理）、`off`（关闭） |
+| `DEV_LEAD_NO_RELOAD_SIDECAR` | `0` | 设为 `1` 时跳过 `./install.sh` 收尾的面板 Sidecar 安全热重载（等价 `--no-reload-sidecar`） |
 | `DEV_LEAD_STALL_MINUTES` | `25` | Watchdog 与 Hook 判定在途任务「疑似停滞」的分钟阈值 |
 | `DEV_LEAD_AUTO_UPDATE` | `local.md` → `preferences.md`（默认 `notify`） | 覆写自动更新模式（`notify` / `auto` / `off`） |
 | `DEV_LEAD_MAX_LAYER_CHARS` | 4000 / 6000（按层） | 覆写单层规则注入的按行安全截断字符上限 |
@@ -94,6 +96,17 @@
 - **企微兼容入站与 `builtin.wecom-notifier`（`channel.v1`）**：
   - **入站兼容（`dev-lead-service` 回环 HTTP `POST /v1/channels/wecom/inbound`）**：启用后在 `127.0.0.1:0` 监听并原子写入 `0600` 权限 `~/.local/share/dev-lead/wecom-bridge.json`（含独立随机 Bearer Token，退出时校验 `pid + token` 后才删除防误删）；`wb-wecom` 携带 Bearer Token 转发入站后立即返回 `202 Accepted` 并进入 Message Center 路由分发；
   - **双向出站与异步通知（`builtin.wecom-notifier` v1.1.0）**：完整保留原 `notifier.deliver`（订阅 `decision_created` / `task_completed` / `task_stalled` / `patrol_alert`，缺失配置礼貌返回 `skipped` 不触发熔断）与面板「在途总览」`wecom-notifier-health` 状态卡及 `test_ping`，同时新增 `channel.describe` 与 Fail-Closed 的 `channel.deliver`；运行时按需读取 `~/.config/workbuddy-app-tools/wecom.json`，仅放行回环地址（`127.0.0.1`、`localhost`、`::1`），使用标准库 `urllib.request.ProxyHandler({})` 绕过系统代理直连 `/v1/send/report`（`format: "markdown"`），自动清洗 KaTeX 并按 UTF-8 字节安全截断至 ≤ 4000 字节，全路径异常文案自动脱敏抹除 `ipc_token`。
+
+### 跨会话召回、回合预算守卫、记忆墓碑、交付物索引与 Sidecar 安全热重载（Schema v7）
+
+Schema v7 在保持零外部依赖与零内置模型调用的前提下，将 5 项高频运维与上下文治理能力合入内核（DDL 统一拆分至 `core/schema_extensions.py`，升级前自动热备 `dev-lead.db.bak-v6`）：
+
+- **记忆墓碑与写前守卫（`core/memory_guard.py`）**：写库前执行 Fail-Closed 校验，涵盖遗忘墓碑防火墙（`memory_tombstones`，阻断已拒绝或已遗忘条目按内容哈希或 `source_ref` 复活）、单条 240 Token 上限、敏感凭据检测拒录以及重复/矛盾提示；CLI 同步扩展 `core/cli.py memory forget|audit`；Hook 在 `PreTurn` 仅于明确用户纠偏/红线信号命中时附 1 行轻量候选建议（严格 Fail-Open）。
+- **零模型跨会话转录检索与召回预检（`core/transcript_search.py`）**：绑定会话收到新用户输入时，Hook 以 ≤15 ms 时间预算增量同步当前 `transcript_path`（过滤工具大输出与 base64），通过实体优先遮罩抽词与稀缺度过滤（≤5/≤2 会话，自动排除当前会话防自匹配）执行 `precheck_recall()`，命中后 Fail-Open 注入 ≤400 Token `[dev-lead 历史线索]` 指针（截断片段必附 `(原文 N 字)` 防幻觉），并配套 MCP 工具 `devlead_transcript_search` / `devlead_transcript_read` 两段式按需读取原文。
+- **纯内存回合预算与首轮重活提醒（`core/turn_guard.py`、`core/gate.py`、`core/service.py`）**：`dev-lead-service` 托管单例有界 LRU `TurnBudgetTracker` 并开放 `turn_guard_reset` / `turn_guard_status` RPC；`PreToolUse` 在全部核心硬闸门、插件门禁与策略放行后以 <0.1 ms、零 DB 写锁运行检查，默认 `soft` 模式只返软提示，设 `DEV_LEAD_TURN_GUARD=hard` 可在达到上限时硬拦并引导派发子代理。
+- **交付物索引、7 天只读诊断打包与安全清理（`core/library.py`）**：经 MCP `devlead_library`（`action=list|bundle|tidy`）统一索引 `reports/` 与 `evidences` 录屏日志、在硬时间预算内按优先级打包只读诊断（`lstat()` 防符号链接逃逸，超时未采条目记入 `pending[]`），并支持默认 `dry_run=True` 且硬保护活跃任务与租约的清理。
+- **多端已读状态乐观锁（`core/read_state.py`）**：经 MCP `devlead_read_state`（`action=get|save|list`）与 `core/cli.py read-state get|save|list` 维护 `read_states` 表，写入校验 `base_revision` CAS（冲突零覆盖）并限制单行 ≤256 KiB，读取附带 `MAX(observed_through_ms)` 跨端全局高水位。
+- **`./install.sh` 面板 Sidecar 安全热重载（`reload_panel_sidecar()`）**：安装或刷新收尾时自动扫描进程列表，仅对同时满足命令为 `Antigravity Helper` / `node server.mjs` 且 `lsof -a -p <pid> -d cwd` 精确匹配面板目录（`<repo>/plugins/dev-lead-panel/sidecars/panel` 或当前安装副本目录）的进程发送 `SIGTERM`，借 Antigravity `restart_policy: always` 自动拉起新探针代码，绝不误杀无关进程；如需跳过可传 `--no-reload-sidecar` 或设 `DEV_LEAD_NO_RELOAD_SIDECAR=1`。
 
 ### 私有共享协调服务（`core/hub.py`）与增量 Outbox 同步
 

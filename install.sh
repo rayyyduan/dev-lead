@@ -5,6 +5,7 @@ LINK_ALL_CLIENTS="${DEV_LEAD_LINK_ALL_CLIENTS:-0}"
 LINK_PLUGIN="${DEV_LEAD_LINK_PLUGIN:-0}"
 NATIVE_HOOK="${DEV_LEAD_NATIVE_HOOK:-0}"
 NO_MCP="${DEV_LEAD_NO_MCP:-0}"
+NO_RELOAD_SIDECAR="${DEV_LEAD_NO_RELOAD_SIDECAR:-0}"
 HARNESS_SPEC="${DEV_LEAD_HARNESS:-auto}"
 
 usage() {
@@ -22,6 +23,8 @@ Options:
   --native-hook     Build and register the Go native hook binary ($DEV_LEAD_HOME/bin/dev-lead-hook)
                     for <=10ms UDS hot-path dispatch (falls back to Python when service is stopped)
   --no-mcp          Skip registering the local stdio MCP server ("dev-lead") in client MCP configs
+  --no-reload-sidecar
+                    Skip sending SIGTERM to reload an active dev-lead-panel sidecar process
   -h, --help        Show this help message
 EOF
 }
@@ -57,6 +60,9 @@ while [ "$#" -gt 0 ]; do
     --no-mcp)
       NO_MCP=1
       ;;
+    --no-reload-sidecar)
+      NO_RELOAD_SIDECAR=1
+      ;;
     -h|--help)
       usage
       exit 0
@@ -89,8 +95,87 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+reload_panel_sidecar() {
+  if [ "${NO_RELOAD_SIDECAR}" = "1" ]; then
+    return 0
+  fi
+  if ! command -v lsof >/dev/null 2>&1 || ! command -v ps >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local repo_panel_dir="${SCRIPT_DIR}/plugins/dev-lead-panel/sidecars/panel"
+  local installed_panel_dir="${PLUGIN_DST}/sidecars/panel"
+  local repo_panel_cwd=""
+  local installed_panel_cwd=""
+  local default_config_dir="${HOME}/.gemini/config"
+
+  if [ -d "${repo_panel_dir}" ]; then
+    repo_panel_cwd="$(cd "${repo_panel_dir}" 2>/dev/null && pwd -P || true)"
+  fi
+  if [ -d "${installed_panel_dir}" ]; then
+    installed_panel_cwd="$(cd "${installed_panel_dir}" 2>/dev/null && pwd -P || true)"
+  fi
+
+  local -a target_cwds=()
+  if [ -n "${installed_panel_cwd}" ]; then
+    target_cwds+=("${installed_panel_cwd}")
+  fi
+  if [ -n "${repo_panel_cwd}" ]; then
+    if [ "${CONFIG_DIR}" = "${default_config_dir}" ] || [ "${installed_panel_cwd}" = "${repo_panel_cwd}" ] || [ "${LINK_PLUGIN}" = "1" ]; then
+      if [ "${installed_panel_cwd}" != "${repo_panel_cwd}" ]; then
+        target_cwds+=("${repo_panel_cwd}")
+      fi
+    fi
+  fi
+
+  if [ "${#target_cwds[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  local line pid args proc_cwd matched target reloaded=0
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [ -z "${line}" ] && continue
+    pid="${line%%[[:space:]]*}"
+    args="${line#*"${pid}"}"
+    args="${args#"${args%%[![:space:]]*}"}"
+    case "${pid}" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    if [ "${pid}" = "$$" ] || [ "${pid}" = "${PPID:-0}" ]; then
+      continue
+    fi
+    case "${args}" in
+      *server.mjs*) ;;
+      *) continue ;;
+    esac
+    if ! printf '%s\n' "${args}" | grep -Eq '(Antigravity Helper|(^|[[:space:]/])node)[[:space:]]+([^[:space:]]+[[:space:]]+)*([^[:space:]]*/)?server\.mjs([[:space:]]|$)'; then
+      continue
+    fi
+    proc_cwd="$(lsof -a -p "${pid}" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true)"
+    [ -z "${proc_cwd}" ] && continue
+    matched=0
+    for target in "${target_cwds[@]}"; do
+      if [ "${proc_cwd}" = "${target}" ]; then
+        matched=1
+        break
+      fi
+    done
+    if [ "${matched}" = "1" ]; then
+      if kill -TERM "${pid}" 2>/dev/null; then
+        reloaded=$((reloaded + 1))
+      fi
+    fi
+  done < <(ps -eww -o pid=,args= 2>/dev/null || true)
+
+  if [ "${reloaded}" -gt 0 ]; then
+    echo "Reloaded dev-lead-panel sidecar (${reloaded} process(es) signaled via SIGTERM)."
+  fi
+  return 0
+}
+
 if [ -f "${INSTALLER_PY}" ]; then
-  exec python3 "${INSTALLER_PY}" install \
+  python3 "${INSTALLER_PY}" install \
     --repo-dir "${SCRIPT_DIR}" \
     --home-dir "${HOME}" \
     --dev-lead-home "${DEV_LEAD_HOME_DIR}" \
@@ -103,6 +188,8 @@ if [ -f "${INSTALLER_PY}" ]; then
     --custom-skill-dir "${CUSTOM_SKILL_DIR}" \
     --native-hook "${NATIVE_HOOK}" \
     --no-mcp "${NO_MCP}"
+  reload_panel_sidecar
+  exit 0
 fi
 
 # Minimal fallback when install.sh runs inside a stripped test sandbox without plugins/harnesses/.
@@ -171,3 +258,5 @@ except Exception:
     Path(tmp).unlink(missing_ok=True)
     raise
 PY
+
+reload_panel_sidecar

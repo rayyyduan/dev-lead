@@ -13,13 +13,16 @@ from .memory import (
     DEFAULT_MEMORY_LIMIT,
     DEFAULT_MEMORY_TOKEN_BUDGET,
     add_memory,
+    audit_memories,
     distill_task_memory,
+    forget_memory,
     list_memories,
     promote_memory,
     reject_memory,
     search_memories,
     supersede_memory,
 )
+from .memory_guard import DEFAULT_CONSOLIDATION_INTERVAL_MS, DEFAULT_CONSOLIDATION_MIN_CANDIDATES
 from .schema import open_db
 from .utils import MEMORY_KINDS, MEMORY_SCOPES, OUTBOX_DOMAINS, parse_timestamp_ms
 
@@ -39,7 +42,10 @@ def register_memory_subparser(
     home_parent: argparse.ArgumentParser,
 ) -> None:
     p = subparsers.add_parser("memory", parents=[home_parent], help="Structured long-term memory & FTS5 search")
-    p.add_argument("action", choices=("add", "search", "supersede", "list", "distill", "promote", "reject", "candidates"))
+    p.add_argument(
+        "action",
+        choices=("add", "search", "supersede", "list", "distill", "promote", "reject", "candidates", "forget", "audit"),
+    )
     p.add_argument("--id", dest="memory_id", default="")
     p.add_argument("--old-id", default="")
     p.add_argument("--task-id", default="")
@@ -61,6 +67,10 @@ def register_memory_subparser(
     p.add_argument("--include-candidates", action="store_true")
     p.add_argument("--include-expired", action="store_true")
     p.add_argument("--auto-promote", action="store_true")
+    p.add_argument("--reason", default="")
+    p.add_argument("--min-interval-ms", type=int, default=DEFAULT_CONSOLIDATION_INTERVAL_MS)
+    p.add_argument("--min-candidates", type=int, default=DEFAULT_CONSOLIDATION_MIN_CANDIDATES)
+    p.add_argument("--mark-consolidated", action="store_true")
 
 
 def handle_memory_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -151,9 +161,28 @@ def handle_memory_command(home: Path, args: argparse.Namespace) -> dict[str, Any
                 conn,
                 args.memory_id or args.old_id or "",
                 home=home,
+                reason=args.reason or "rejected",
                 domain=args.domain,
             )
             return {"ok": True, "memory": mem}
+
+        if act == "forget":
+            res = forget_memory(
+                conn,
+                args.memory_id or args.old_id or "",
+                home=home,
+                reason=args.reason or "forgotten",
+                domain=args.domain,
+            )
+            return {"ok": True, "memory": res["memory"], "tombstone": res["tombstone"]}
+
+        if act == "audit":
+            return audit_memories(
+                conn,
+                min_interval_ms=args.min_interval_ms,
+                min_candidates=args.min_candidates,
+                mark_done=bool(args.mark_consolidated),
+            )
 
         target_status = "candidate" if act == "candidates" else (args.status or "active")
         items = list_memories(

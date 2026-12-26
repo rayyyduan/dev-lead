@@ -10,6 +10,7 @@ from typing import Any
 from .context_builder import DEFAULT_TOKEN_BUDGET
 from .errors import ERROR_INVALID_ARGS, KernelError
 from .mcp_message_tools import build_message_tool_definitions
+from .mcp_recall_tools import build_recall_tool_definitions
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET
 from .sessions_pa import DEFAULT_IDLE_MINUTES
 from .utils import (
@@ -253,6 +254,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
             },
         },
         *build_message_tool_definitions(),
+        *build_recall_tool_definitions(),
     ]
 
 

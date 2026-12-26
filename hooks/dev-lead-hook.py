@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,27 @@ if TYPE_CHECKING:
     from plugins.harnesses import HarnessPlugin, NormalizedEvent
 
 DEFAULT_TOKEN_WARN_THRESHOLD = 150_000
+PRE_TURN_SYNC_MAX_BYTES = 262_144
+
+_HOOK_PLACEHOLDER_SECRETS: frozenset[str] = frozenset({
+    "redacted", "placeholder", "changeme", "example", "example_key", "your_token",
+    "your_api_key", "your_secret", "required", "optional", "disabled", "undefined", "localhost",
+})
+_HOOK_DIRECT_SECRET_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key", re.compile(r"-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END\s+[A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*)")),
+    ("api_key", re.compile(r"\bsk-(?:proj-|live-|test-|ant-api\d+-)?[A-Za-z0-9_-]{16,}\b")),
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")),
+    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("bearer_token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b")),
+    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+)
+_HOOK_KV_SECRET_RE = re.compile(
+    r"""(?i)(['"]?\b(?:ipc_token|api_key|apikey|api_secret|access_token|refresh_token|secret_key|"""
+    r"""client_secret|auth_token|private_token|webhook_secret|password|passwd)\b['"]?\s*[:=]\s*['"]?)"""
+    r"""([A-Za-z0-9._~+/=-]{6,})(['"]?)"""
+)
 
 # Lazy re-exports from `hooks.messages` to avoid pulling in `plugins.harnesses` on cold/empty invocations.
 _LAZY_HM_EXPORTS: frozenset[str] = frozenset({
@@ -208,12 +230,138 @@ def _run_compact(
     )
 
 
+def _notify_turn_guard_reset(
+    home: Path,
+    lead: str,
+    session_id: str,
+    *,
+    turn_key: str = "",
+    turn_tracker: Any = None,
+) -> None:
+    """Fail-Open per-turn budget reset (in-process tracker or short-timeout UDS RPC)."""
+    if not lead or not session_id:
+        return
+    try:
+        if turn_tracker is not None:
+            turn_tracker.reset_turn(lead, session_id, turn_key)
+            return
+        from core.turn_guard import _DEFAULT_TRACKER
+        _DEFAULT_TRACKER.reset_turn(lead, session_id, turn_key)
+        sock_path = home / "dev-lead.sock"
+        if sock_path.exists():
+            from core.service import send_service_request
+            send_service_request(
+                home,
+                {"op": "turn_guard_reset", "lead_name": lead, "session_id": session_id, "turn_key": turn_key},
+                timeout=0.05,
+            )
+    except Exception:
+        pass
+
+
+def _sanitize_injected_context(text: str) -> str:
+    """Defense-in-depth secret redaction for Hook-injected recall pointers and candidate hints."""
+    sanitized = str(text or "")
+    if not sanitized:
+        return ""
+    try:
+        from core.memory_guard import redact_sensitive_text
+        sanitized = redact_sensitive_text(sanitized)
+    except Exception:
+        pass
+    for label, pattern in _HOOK_DIRECT_SECRET_RES:
+        sanitized = pattern.sub(f"[REDACTED:{label}]", sanitized)
+
+    def _mask_kv(match: re.Match[str]) -> str:
+        val = (match.group(2) or "").strip().rstrip(".,;:").lower()
+        if not val or val in _HOOK_PLACEHOLDER_SECRETS or len(set(val)) <= 1:
+            return match.group(0)
+        return f"{match.group(1)}[REDACTED:secret]{match.group(3)}"
+
+    return _HOOK_KV_SECRET_RE.sub(_mask_kv, sanitized)
+
+
+def _run_pre_turn_recall_and_guards(
+    conn: sqlite3.Connection,
+    home: Path,
+    ev: NormalizedEvent,
+    lead: str,
+    scan: dict[str, Any],
+    msgs: list[str],
+    *,
+    is_cmd: bool = False,
+    turn_tracker: Any = None,
+) -> None:
+    """Bounded <=15ms transcript sync, <=400-token recall pointers, turn reset, and correction hints (100% Fail-Open)."""
+    step = scan.get("latest_user_step", -1)
+    turn_key = f"step:{step}" if isinstance(step, int) and step >= 0 else ""
+    _notify_turn_guard_reset(home, lead, ev.session_id, turn_key=turn_key, turn_tracker=turn_tracker)
+
+    if ev.transcript_path:
+        try:
+            from core.transcript_search import sync_transcript_file
+            sync_transcript_file(
+                conn,
+                harness=ev.harness,
+                session_id=ev.session_id,
+                file_path=ev.transcript_path,
+                lead_name=lead,
+                max_bytes=PRE_TURN_SYNC_MAX_BYTES,
+                time_budget_ms=15,
+            )
+        except Exception:
+            pass
+
+    query_text = (ev.user_input or str(scan.get("latest_user_text") or "")).strip()
+    if not query_text or is_cmd:
+        return
+
+    try:
+        from core.transcript_search import POINTER_TOKEN_BUDGET, precheck_recall
+        recall = precheck_recall(
+            conn,
+            query_text,
+            current_session_id=ev.session_id,
+            lead_name=lead,
+            token_budget=POINTER_TOKEN_BUDGET,
+            exclude_current=True,
+        )
+        rendered = _sanitize_injected_context(str(recall.get("rendered") or "").strip())
+        if recall.get("triggered") and rendered:
+            msgs.append(rendered)
+    except Exception:
+        pass
+
+    try:
+        from core.memory_guard import detect_memory_candidates
+        candidates = detect_memory_candidates(
+            query_text,
+            lead_name=lead,
+            source_ref=f"session:{ev.session_id}",
+            max_candidates=1,
+        )
+        if candidates:
+            cand = candidates[0]
+            raw_title = str(cand.get("title") or "")
+            safe_title = _sanitize_injected_context(raw_title)
+            if safe_title and safe_title == raw_title:
+                hint_line = (
+                    f"[dev-lead 记忆候选提示 | 实例={lead}] 检测到明确偏好/红线（{cand['kind']}）：「{safe_title}」；"
+                    f"如需记入长期记忆，可调 `devlead_memory_add`（附 `source_ref: session:{ev.session_id}`）。"
+                )
+                msgs.append(_sanitize_injected_context(hint_line))
+    except Exception:
+        pass
+
+
 def _handle_pre_tool(
     plugin: HarnessPlugin,
     ev: NormalizedEvent,
     home: Path,
     *,
     conn: sqlite3.Connection | None = None,
+    turn_tracker: Any = None,
+    turn_guard_mode: str | None = None,
 ) -> dict[str, Any]:
     if not ev.session_id or not _has_existing_state(home):
         return {}
@@ -227,7 +375,15 @@ def _handle_pre_tool(
             finally:
                 c.close()
     res = core.evaluate_pre_tool_use(
-        home, ev.session_id, ev.harness, ev.tool_name, ev.tool_input, conn=conn, cwd=ev.cwd,
+        home,
+        ev.session_id,
+        ev.harness,
+        ev.tool_name,
+        ev.tool_input,
+        conn=conn,
+        cwd=ev.cwd,
+        turn_tracker=turn_tracker,
+        turn_guard_mode=turn_guard_mode,
     )
     if res.get("decision") == "DENY":
         try:
@@ -275,7 +431,13 @@ def _handle_post_compact(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path)
         conn.close()
 
 
-def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> dict[str, Any]:
+def _handle_pre_turn(
+    plugin: HarnessPlugin,
+    ev: NormalizedEvent,
+    home: Path,
+    *,
+    turn_tracker: Any = None,
+) -> dict[str, Any]:
     hm, hls = _hm(), _hls()
     empty_out = plugin.format_pre_invocation_output([], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
     if ev.invocation_num != 0 or not ev.session_id:
@@ -340,6 +502,11 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             if title_synced:
                 core.mark_session_renamed(conn, home, ev.session_id, target, harness=ev.harness)
             core.append_event(conn, home, target, f"instance_{reason}", {"sessionId": ev.session_id, "harness": ev.harness, "cwd": ev.cwd}, bump=False)
+            _notify_turn_guard_reset(
+                home, target, ev.session_id,
+                turn_key=f"step:{scan['latest_user_step']}" if scan["latest_user_step"] >= 0 else "",
+                turn_tracker=turn_tracker,
+            )
             msgs.append(hm.build_recovery_message(
                 conn, home, plugin, ev, target, reason=reason, created=created, health=health,
                 needs_rename=needs_rename, prefs_path=prefs_path, prefs_text=prefs_text,
@@ -378,6 +545,10 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             if not confirmed and hs.get("rename_prompted_for") != bound:
                 hs["rename_prompted_for"] = bound
                 msgs.append(f"[dev-lead 会话名牌 | 实例={bound} | 会话={ev.session_id[:8]}]\n" + plugin.format_rename_hint(title, session_id=ev.session_id, confirm_cmd=hm.build_rename_confirm_cmd(home, bound, ev)))
+            if has_new_user_input:
+                _run_pre_turn_recall_and_guards(
+                    conn, home, ev, bound, scan, msgs, is_cmd=is_cmd, turn_tracker=turn_tracker,
+                )
             if inb := _drain_inbox_msg(conn, home, bound, session_id=ev.session_id):
                 msgs.append(inb)
             core.bind_session(conn, home, ev.session_id, bound, harness=ev.harness, hook_state=hs)
@@ -411,6 +582,10 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
                         msgs.append(f"[dev-lead 插件巡检提醒 | 实例={bound}] {items_txt}"[:780])
                 except Exception:
                     pass
+        if has_new_user_input:
+            _run_pre_turn_recall_and_guards(
+                conn, home, ev, bound, scan, msgs, is_cmd=is_cmd, turn_tracker=turn_tracker,
+            )
         if inb := _drain_inbox_msg(conn, home, bound, session_id=ev.session_id):
             msgs.append(inb)
         raw_th = os.environ.get("DEV_LEAD_TOKEN_WARN", "").strip()
@@ -456,6 +631,8 @@ def process_hook_payload(
     harness: str | None = None,
     *,
     conn: sqlite3.Connection | None = None,
+    turn_tracker: Any = None,
+    turn_guard_mode: str | None = None,
 ) -> dict[str, Any]:
     from plugins.harnesses import detect_plugin
 
@@ -463,11 +640,13 @@ def process_hook_payload(
     plugin = detect_plugin(payload, cli_hint=harness, home=resolved_home)
     ev = plugin.parse_event(payload)
     if ev.kind == "pre_tool":
-        return _handle_pre_tool(plugin, ev, resolved_home, conn=conn)
+        return _handle_pre_tool(
+            plugin, ev, resolved_home, conn=conn, turn_tracker=turn_tracker, turn_guard_mode=turn_guard_mode,
+        )
     if ev.kind == "post_compact":
         return _handle_post_compact(plugin, ev, resolved_home)
     if ev.kind == "pre_turn":
-        return _handle_pre_turn(plugin, ev, resolved_home)
+        return _handle_pre_turn(plugin, ev, resolved_home, turn_tracker=turn_tracker)
     return {}
 
 

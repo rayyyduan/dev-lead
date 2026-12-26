@@ -15,6 +15,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
+from .schema_extensions import (
+    MESSAGE_CENTER_DDL_STATEMENTS,
+    V6_COLUMN_EXTENSIONS as _V6_COLUMN_EXTENSIONS,
+    V7_CORE_DDL_STATEMENTS,
+    V7_DDL_STATEMENTS,
+    V7_FTS_DDL_STATEMENTS,
+    apply_v7_ddl,
+)
 from .utils import (
     DB_FILENAME, DEFAULT_HARNESS, KERNEL_VERSION, MIN_READER_SCHEMA_VERSION,
     PENDING_ACK_TTL_MS, PROJECTION_MARKER, REV_FILENAME, ROLE_LEAD, ROLE_META,
@@ -31,7 +39,8 @@ __all__ = [
     "MEMORY_DDL_STATEMENTS", "MESSAGE_CENTER_DDL_STATEMENTS", "MIN_READER_SCHEMA_VERSION",
     "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
     "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD", "ROLE_META", "SCHEMA_MIGRATIONS",
-    "SCHEMA_VERSION", "SchemaVersionError", "VALID_HARNESSES", "VALID_ROLES",
+    "SCHEMA_VERSION", "SchemaVersionError", "V7_CORE_DDL_STATEMENTS", "V7_DDL_STATEMENTS",
+    "V7_FTS_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
     "atomic_write_text", "bump_rev", "chmod_private", "compute_snooze_until_ms",
     "db_path_for", "ext_refs_match", "extract_ext_refs", "format_decision_message",
     "is_valid_conv_id", "is_valid_instance_name", "ms_to_iso", "ms_to_local_minute",
@@ -413,196 +422,6 @@ MEMORY_DDL_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
-# Schema v6: Message Center tables (`mc_channels`, `mc_bindings`, `mc_threads`, `mc_messages`,
-# `mc_deliveries`, `mc_invocations`, `mc_budgets`, `mc_runtimes`) + `session_bindings` worker grants.
-MESSAGE_CENTER_DDL_STATEMENTS: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS mc_channels (
-        channel_id TEXT PRIMARY KEY,
-        plugin_id TEXT NOT NULL,
-        account_ref TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
-        config_json TEXT NOT NULL DEFAULT '{}',
-        revision INTEGER NOT NULL DEFAULT 1,
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL,
-        UNIQUE(plugin_id, account_ref)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS mc_bindings (
-        binding_id TEXT PRIMARY KEY,
-        channel_id TEXT NOT NULL REFERENCES mc_channels(channel_id) ON DELETE CASCADE,
-        lead_name TEXT NOT NULL REFERENCES instances(name) ON DELETE CASCADE,
-        direction TEXT NOT NULL CHECK(direction IN ('inbound', 'outbound', 'both')),
-        priority INTEGER NOT NULL DEFAULT 100,
-        match_json TEXT NOT NULL DEFAULT '{}',
-        policy_json TEXT NOT NULL DEFAULT '{}',
-        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
-        revision INTEGER NOT NULL DEFAULT 1,
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_mc_bindings_channel ON mc_bindings(channel_id, enabled, priority DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_mc_bindings_lead ON mc_bindings(lead_name, enabled)",
-    """
-    CREATE TABLE IF NOT EXISTS mc_threads (
-        thread_id TEXT PRIMARY KEY,
-        lead_name TEXT NOT NULL,
-        origin_endpoint TEXT NOT NULL,
-        channel_id TEXT,
-        conversation_key TEXT NOT NULL,
-        participant_key TEXT NOT NULL,
-        harness TEXT,
-        session_id TEXT,
-        state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'closed', 'archived')),
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL
-    )
-    """,
-    (
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_mc_thread_open "
-        "ON mc_threads(lead_name, origin_endpoint, conversation_key, participant_key) "
-        "WHERE state = 'open'"
-    ),
-    "CREATE INDEX IF NOT EXISTS idx_mc_thread_channel_conv ON mc_threads(channel_id, conversation_key, updated_at_ms DESC)",
-    """
-    CREATE TABLE IF NOT EXISTS mc_messages (
-        message_id TEXT PRIMARY KEY,
-        thread_id TEXT NOT NULL REFERENCES mc_threads(thread_id),
-        root_id TEXT NOT NULL,
-        correlation_id TEXT NOT NULL,
-        causation_id TEXT,
-        in_reply_to TEXT,
-        kind TEXT NOT NULL,
-        sender_endpoint TEXT NOT NULL,
-        target_endpoint TEXT NOT NULL,
-        content_json TEXT NOT NULL,
-        origin_json TEXT NOT NULL DEFAULT '{}',
-        reply_route_json TEXT NOT NULL DEFAULT '{}',
-        source_namespace TEXT NOT NULL,
-        idempotency_key TEXT NOT NULL,
-        payload_hash TEXT NOT NULL,
-        reply_policy TEXT NOT NULL CHECK(reply_policy IN ('no_reply', 'reply_expected')),
-        hop INTEGER NOT NULL DEFAULT 0 CHECK(hop >= 0),
-        task_id TEXT,
-        decision_id TEXT,
-        created_at_ms INTEGER NOT NULL,
-        expires_at_ms INTEGER,
-        UNIQUE(source_namespace, idempotency_key)
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_mc_messages_thread ON mc_messages(thread_id, created_at_ms, message_id)",
-    "CREATE INDEX IF NOT EXISTS idx_mc_messages_correlation ON mc_messages(correlation_id)",
-    "CREATE INDEX IF NOT EXISTS idx_mc_messages_root ON mc_messages(root_id)",
-    """
-    CREATE TABLE IF NOT EXISTS mc_deliveries (
-        delivery_id TEXT PRIMARY KEY,
-        message_id TEXT NOT NULL REFERENCES mc_messages(message_id),
-        target_endpoint TEXT NOT NULL,
-        destination_key TEXT NOT NULL,
-        binding_id TEXT,
-        binding_revision INTEGER,
-        route_json TEXT NOT NULL,
-        state TEXT NOT NULL CHECK(state IN (
-            'queued', 'claimed', 'submitted', 'accepted', 'completed',
-            'retry_wait', 'unknown', 'failed', 'expired', 'cancelled'
-        )),
-        attempt_count INTEGER NOT NULL DEFAULT 0,
-        next_attempt_at_ms INTEGER NOT NULL,
-        claimed_by TEXT,
-        claim_epoch INTEGER NOT NULL DEFAULT 0,
-        claim_expires_at_ms INTEGER,
-        provider_message_id TEXT,
-        last_error_code TEXT,
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL,
-        UNIQUE(message_id, destination_key)
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_mc_delivery_due ON mc_deliveries(state, next_attempt_at_ms)",
-    "CREATE INDEX IF NOT EXISTS idx_mc_delivery_claim ON mc_deliveries(state, claim_expires_at_ms)",
-    "CREATE INDEX IF NOT EXISTS idx_mc_delivery_target ON mc_deliveries(target_endpoint, state, created_at_ms)",
-    (
-        "CREATE INDEX IF NOT EXISTS idx_mc_delivery_provider_msg "
-        "ON mc_deliveries(provider_message_id) "
-        "WHERE provider_message_id IS NOT NULL AND provider_message_id != ''"
-    ),
-    """
-    CREATE TABLE IF NOT EXISTS mc_invocations (
-        invocation_id TEXT PRIMARY KEY,
-        delivery_id TEXT NOT NULL REFERENCES mc_deliveries(delivery_id),
-        attempt INTEGER NOT NULL,
-        runtime_id TEXT NOT NULL,
-        runtime_epoch INTEGER NOT NULL,
-        lead_name TEXT NOT NULL,
-        harness TEXT NOT NULL,
-        session_id TEXT NOT NULL,
-        host_turn_id TEXT,
-        state TEXT NOT NULL CHECK(state IN (
-            'allocated', 'submitted', 'running', 'completed', 'failed', 'unknown', 'cancelled'
-        )),
-        result_message_id TEXT,
-        started_at_ms INTEGER NOT NULL,
-        heartbeat_at_ms INTEGER,
-        finished_at_ms INTEGER,
-        reply_token_hash TEXT NOT NULL DEFAULT '',
-        UNIQUE(delivery_id, attempt)
-    )
-    """,
-    (
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_mc_active_session "
-        "ON mc_invocations(harness, session_id) "
-        "WHERE state IN ('allocated', 'submitted', 'running', 'unknown')"
-    ),
-    (
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_mc_host_turn "
-        "ON mc_invocations(harness, session_id, host_turn_id) "
-        "WHERE host_turn_id IS NOT NULL"
-    ),
-    "CREATE INDEX IF NOT EXISTS idx_mc_invocations_delivery ON mc_invocations(delivery_id, attempt DESC)",
-    """
-    CREATE TABLE IF NOT EXISTS mc_budgets (
-        scope TEXT NOT NULL,
-        scope_key TEXT NOT NULL,
-        window_start_ms INTEGER NOT NULL,
-        message_count INTEGER NOT NULL DEFAULT 0,
-        invocation_count INTEGER NOT NULL DEFAULT 0,
-        token_count INTEGER NOT NULL DEFAULT 0,
-        updated_at_ms INTEGER NOT NULL,
-        PRIMARY KEY(scope, scope_key, window_start_ms)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS mc_runtimes (
-        runtime_id TEXT PRIMARY KEY,
-        harness TEXT NOT NULL,
-        boot_id TEXT NOT NULL DEFAULT '',
-        window_id TEXT NOT NULL DEFAULT '',
-        pid INTEGER NOT NULL DEFAULT 0,
-        runtime_epoch INTEGER NOT NULL DEFAULT 1,
-        project_ids_json TEXT NOT NULL DEFAULT '[]',
-        capabilities_json TEXT NOT NULL DEFAULT '[]',
-        sessions_json TEXT NOT NULL DEFAULT '[]',
-        max_concurrency INTEGER NOT NULL DEFAULT 1,
-        state TEXT NOT NULL DEFAULT 'online' CHECK(state IN ('online', 'offline', 'expired')),
-        last_heartbeat_ms INTEGER NOT NULL,
-        lease_expires_at_ms INTEGER NOT NULL,
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_mc_runtimes_harness_state ON mc_runtimes(harness, state, lease_expires_at_ms)",
-)
-
-_V6_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
-    ("session_bindings", "binding_kind", "ALTER TABLE session_bindings ADD COLUMN binding_kind TEXT NOT NULL DEFAULT 'owner'"),
-    ("session_bindings", "invocation_id", "ALTER TABLE session_bindings ADD COLUMN invocation_id TEXT"),
-    ("session_bindings", "grant_expires_at_ms", "ALTER TABLE session_bindings ADD COLUMN grant_expires_at_ms INTEGER"),
-    ("mc_invocations", "reply_token_hash", "ALTER TABLE mc_invocations ADD COLUMN reply_token_hash TEXT NOT NULL DEFAULT ''"),
-)
-
 SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: CORE_DDL_STATEMENTS,
     2: PLUGIN_DDL_STATEMENTS,
@@ -610,6 +429,7 @@ SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     4: HARD_KERNEL_DDL_STATEMENTS,
     5: MEMORY_DDL_STATEMENTS,
     6: MESSAGE_CENTER_DDL_STATEMENTS,
+    7: V7_DDL_STATEMENTS,
 }
 DDL_STATEMENTS: tuple[str, ...] = (
     CORE_DDL_STATEMENTS
@@ -617,6 +437,7 @@ DDL_STATEMENTS: tuple[str, ...] = (
     + HARD_KERNEL_DDL_STATEMENTS
     + MEMORY_DDL_STATEMENTS
     + MESSAGE_CENTER_DDL_STATEMENTS
+    + V7_DDL_STATEMENTS
 )
 
 _TX_POST_COMMIT_LOCK = threading.Lock()
@@ -835,6 +656,9 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
                 for tbl, col, alter_sql in _V6_COLUMN_EXTENSIONS:
                     if not _table_has_column(conn, tbl, col):
                         conn.execute(alter_sql)
+                continue
+            if step_ver == 7:
+                apply_v7_ddl(conn)
                 continue
             for stmt in stmts:
                 conn.execute(stmt)

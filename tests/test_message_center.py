@@ -121,12 +121,12 @@ class TestSchemaV6Migration(unittest.TestCase):
             raw.execute("PRAGMA user_version=5")
             raw.close()
 
-            self.assertEqual(SCHEMA_VERSION, 6)
+            self.assertGreaterEqual(SCHEMA_VERSION, 6)
             self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
 
             conn = open_db(home)
             try:
-                self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 6)
+                self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
                 bak = home / "dev-lead.db.bak-v5"
                 self.assertTrue(bak.is_file())
                 self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
@@ -163,7 +163,7 @@ class TestSchemaV6Migration(unittest.TestCase):
             raw2.close()
             conn2 = open_db(home)
             try:
-                self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 6)
+                self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             finally:
                 conn2.close()
 
