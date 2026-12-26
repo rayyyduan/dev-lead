@@ -24,6 +24,7 @@ from .cli_handlers import dispatch_cli_command
 from .cli_hub_handlers import register_hub_subparser
 from .cli_memory_handlers import register_memory_subparser
 from .cli_plugin_handlers import register_plugin_subparser
+from .cli_session_handlers import register_session_subparser
 from .cli_sync_handlers import register_sync_subparser
 from .errors import classify_error_code
 from .utils import (
@@ -268,6 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_hub_subparser(sub, home_parent)
     register_memory_subparser(sub, home_parent)
     register_plugin_subparser(sub, home_parent)
+    register_session_subparser(sub, home_parent)
     register_sync_subparser(sub, home_parent)
     return parser
 

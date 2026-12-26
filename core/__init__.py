@@ -60,6 +60,12 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "serve_forever": (".service", "serve_forever"),
     "socket_path_for": (".service", "socket_path_for"),
     "stop_service": (".service", "stop_service"),
+    # sessions_pa
+    "archive_done_sessions": (".sessions_pa", "archive_done_sessions"),
+    "call_conversation_service": (".sessions_pa", "call_conversation_service"),
+    "handoff_session": (".sessions_pa", "handoff_session"),
+    "list_host_conversations": (".sessions_pa", "list_host_conversations"),
+    "list_sessions_panorama": (".sessions_pa", "list_sessions_panorama"),
     # projection
     "is_readonly_projection_file": (".projection", "is_readonly_projection_file"),
     "render_state_markdown": (".projection", "render_state_markdown"),

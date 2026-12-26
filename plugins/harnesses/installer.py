@@ -31,6 +31,13 @@ from plugins.harnesses.hook_config import (  # noqa: E402
     uninstall_hook_for_harness,
 )
 from plugins.harnesses.loader import discover_harness_manifests  # noqa: E402
+from plugins.harnesses.mcp_config import (  # noqa: E402
+    MCP_MANAGED_HARNESSES,
+    install_claude_agents,
+    install_mcp_for_harness,
+    uninstall_claude_agents,
+    uninstall_mcp_for_harness,
+)
 
 EXTRA_SKILL_ONLY_DIRS: tuple[str, ...] = ("~/.codebuddy",)
 
@@ -223,7 +230,7 @@ def _build_native_hook(repo_dir: Path, dev_lead_home: Path) -> Path | None:
 def _write_install_meta(
     meta_path: Path, repo_dir: Path, config_dir: Path, skill_dst: Path,
     link_all: bool, link_plugin: bool, harnesses: list[str],
-    native_hook: bool = False, native_hook_bin: str = "",
+    native_hook: bool = False, native_hook_bin: str = "", mcp_enabled: bool = True,
 ) -> None:
     installed_version = ""
     pj = repo_dir / "plugins" / "dev-lead-panel" / "plugin.json"
@@ -243,6 +250,7 @@ def _write_install_meta(
         "harnesses": harnesses,
         "nativeHook": bool(native_hook),
         "nativeHookBin": str(native_hook_bin or ""),
+        "mcpEnabled": bool(mcp_enabled),
         "installedVersion": installed_version,
         "installedCommit": _read_git_head(repo_dir),
         "installedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -305,6 +313,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     hook_src = str(Path(args.hook_src).resolve())
     link_all, link_plugin, custom_skill = args.link_all_clients == "1", args.link_plugin == "1", args.custom_skill_dir == "1"
     want_native = getattr(args, "native_hook", "0") == "1"
+    skip_mcp = getattr(args, "no_mcp", "0") == "1"
     native_hook_active = False
     native_hook_bin = ""
     if want_native:
@@ -354,6 +363,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     _chmod_exec(panel_launcher)
     service_launcher = repo_dir / "scripts" / "dev-lead-service.sh"
     _chmod_exec(service_launcher)
+    mcp_launcher = repo_dir / "scripts" / "dev-lead-mcp.sh"
+    _chmod_exec(mcp_launcher)
 
     for c in selected:
         meta = c.get("installMeta") or {}
@@ -362,6 +373,14 @@ def cmd_install(args: argparse.Namespace) -> int:
             if str(legacy_hook) != hook_src and (legacy_hook.is_symlink() or legacy_hook.exists()):
                 _remove_path(legacy_hook)
         install_hook_for_harness(c, hook_src, resolve_config_path(c, home_dir, config_dir))
+        if not skip_mcp:
+            install_mcp_for_harness(c["harnessId"], repo_dir, dev_lead_home, home_dir, config_dir)
+
+    if skip_mcp:
+        print("  [skip] MCP    -> skipped by --no-mcp")
+
+    if "claude" in selected_set:
+        install_claude_agents(repo_dir, home_dir)
 
     plugin_src = repo_dir / "plugins" / "dev-lead-panel"
     plugin_dst = config_dir / "plugins" / "dev-lead-panel"
@@ -382,7 +401,7 @@ def cmd_install(args: argparse.Namespace) -> int:
 
     _write_install_meta(
         dev_lead_home / ".install-meta.json", repo_dir, config_dir, skill_dst, link_all, link_plugin, selected_ids,
-        native_hook=native_hook_active, native_hook_bin=native_hook_bin,
+        native_hook=native_hook_active, native_hook_bin=native_hook_bin, mcp_enabled=not skip_mcp,
     )
     _sync_builtin_plugins_after_install(repo_dir, dev_lead_home)
     print("\nInstallation complete!")
@@ -440,6 +459,11 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                 print(f"  [removed] Hook   {legacy_hook}")
         uninstall_hook_for_harness(c, resolve_config_path(c, home_dir, config_dir))
 
+    for hid in MCP_MANAGED_HARNESSES:
+        uninstall_mcp_for_harness(hid, home_dir, config_dir)
+
+    uninstall_claude_agents(home_dir)
+
     plugin_dst = config_dir / "plugins" / "dev-lead-panel"
     if plugin_dst.is_symlink() or plugin_dst.exists():
         _remove_path(plugin_dst)
@@ -466,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     p_in.add_argument("--link-plugin", default="0")
     p_in.add_argument("--custom-skill-dir", default="0")
     p_in.add_argument("--native-hook", default="0")
+    p_in.add_argument("--no-mcp", default="0")
 
     p_un = sub.add_parser("uninstall")
     for flag in ("--repo-dir", "--home-dir", "--dev-lead-home", "--config-dir", "--skill-dst"):

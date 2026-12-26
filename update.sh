@@ -122,6 +122,8 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
 
     link_all = bool(meta.get("linkAllClients"))
     link_plugin = bool(meta.get("linkPlugin"))
+    native_hook = bool(meta.get("nativeHook"))
+    mcp_enabled = meta.get("mcpEnabled", True)
     raw_harnesses = meta.get("harnesses")
     harnesses = (
         [str(h).strip() for h in raw_harnesses if isinstance(h, str) and str(h).strip()]
@@ -132,6 +134,10 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
         cmd.append("--all-clients")
     if link_plugin:
         cmd.append("--link-plugin")
+    if native_hook:
+        cmd.append("--native-hook")
+    if mcp_enabled is False:
+        cmd.append("--no-mcp")
     if harnesses and not link_all:
         cmd.extend(["--harness", ",".join(harnesses)])
 
@@ -139,6 +145,8 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
     env["DEV_LEAD_HOME"] = str(dev_lead_home)
     env["DEV_LEAD_LINK_ALL_CLIENTS"] = "1" if link_all else "0"
     env["DEV_LEAD_LINK_PLUGIN"] = "1" if link_plugin else "0"
+    env["DEV_LEAD_NATIVE_HOOK"] = "1" if native_hook else "0"
+    env["DEV_LEAD_NO_MCP"] = "1" if mcp_enabled is False else "0"
     if harnesses and not link_all:
         env["DEV_LEAD_HARNESS"] = ",".join(harnesses)
     elif link_all:
