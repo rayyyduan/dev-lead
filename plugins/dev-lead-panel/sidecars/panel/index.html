@@ -2,9 +2,12 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111214">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">
   <title>Dev Lead</title>
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles/tokens.css">
@@ -18,6 +21,7 @@
   <link rel="stylesheet" href="/styles/overview.css">
   <link rel="stylesheet" href="/styles/overview-details.css">
   <link rel="stylesheet" href="/styles/plugin-slots.css">
+  <link rel="stylesheet" href="/styles/mobile.css">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -289,6 +293,9 @@
           </div>
           <div id="overview-scroll" class="overview-scroll"></div>
         </div>
+
+        <!-- Mobile 4-Zone Minimal Decision Console (PWA, < 720px or ?view=mobile) -->
+        <section id="mobile-view" class="mobile-view hidden" aria-label="手机决策台"></section>
 
         <!-- Optional Collapsible Plugin Drawer Tabs Slot -->
         <div id="plugin-drawer-wrap" class="plugin-drawer-wrap hidden" aria-label="扩展抽屉面板"></div>

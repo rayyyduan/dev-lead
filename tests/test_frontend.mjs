@@ -23,6 +23,16 @@ import {
 } from '../plugins/dev-lead-panel/sidecars/panel/client/format.js';
 import { findPreviewableEvidenceIndex } from '../plugins/dev-lead-panel/sidecars/panel/client/quicklook.js';
 import {
+  MOBILE_BREAKPOINT_PX,
+  collectMobileFourZones,
+  extractMobileBriefLines,
+  findRecommendedOption,
+  formatDeliveryStateMeta,
+  formatVerificationBadge,
+  resolveLayoutMode,
+  submitWithIdempotentRetry,
+} from '../plugins/dev-lead-panel/sidecars/panel/client/render-mobile.js';
+import {
   UNKNOWN_KIND_FALLBACK_NOTE,
   getDecisionMetaCards,
   normalizePluginSlots,
@@ -845,6 +855,119 @@ describe('Phase 4 controlled SDUI plugin slots — 6 primitives, 4 slots, unknow
     assert.ok(futureHtml.includes(UNKNOWN_KIND_FALLBACK_NOTE));
     assert.ok(!futureHtml.includes('<img '));
     assert.ok(futureHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  });
+});
+
+describe('client/render-mobile.js — 4-zone mobile PWA layout, touch rules, and idempotent retry', () => {
+  test('auto-switches at <720px or ?view=mobile and allows desktop/mobile override', () => {
+    assert.equal(MOBILE_BREAKPOINT_PX, 720);
+    assert.equal(resolveLayoutMode({ viewportWidth: 390 }), 'mobile');
+    assert.equal(resolveLayoutMode({ viewportWidth: 719 }), 'mobile');
+    assert.equal(resolveLayoutMode({ viewportWidth: 720 }), 'desktop');
+    assert.equal(resolveLayoutMode({ viewportWidth: 1440 }), 'desktop');
+    assert.equal(resolveLayoutMode({ viewportWidth: 1440, queryView: 'mobile' }), 'mobile');
+    assert.equal(resolveLayoutMode({ viewportWidth: 390, queryView: 'desktop' }), 'desktop');
+    assert.equal(resolveLayoutMode({ viewportWidth: 1440, userPreference: 'mobile' }), 'mobile');
+    assert.equal(resolveLayoutMode({ viewportWidth: 390, isInHost: true }), 'desktop');
+  });
+
+  test('buckets all 4 mobile zones accurately with <=3 brief lines, recommended option, and evidence badges', () => {
+    const dec = {
+      key: 'app::P1',
+      leadName: 'app',
+      decisionId: 'P1',
+      title: '是否合并灰度 PR？',
+      body: '第一行背景\n第二行背景\n第三行背景\n第四行应截断',
+      options: [
+        { key: 'A', label: '立即合并', detail: '测试全绿', recommended: true },
+        { key: 'B', label: '推迟明天', detail: '', recommended: false },
+      ],
+      sinceMs: 1000,
+    };
+    assert.deepEqual(extractMobileBriefLines(dec, 3), ['第一行背景', '第二行背景', '第三行背景']);
+    assert.equal(findRecommendedOption(dec)?.key, 'A');
+
+    const zones = collectMobileFourZones({
+      decisions: [dec],
+      overviewData: {
+        instances: [
+          {
+            name: 'app',
+            inProgress: [
+              { id: 't1', code: 'T1', title: '构建失败', lifecycleState: 'failed', lastError: 'exit 1' },
+              { id: 't2', code: 'T2', title: '超期任务', lifecycleState: 'running', healthObservation: 'overdue' },
+              { id: 't3', code: 'T3', title: '待验收功能', lifecycleState: 'awaiting_review', verificationLevel: 'RUNTIME_VERIFIED', readySummaryFile: 'reports/T3.summary.md' },
+              { id: 't4', code: 'T4', title: '正常推进', lifecycleState: 'running', healthObservation: 'observed_running' },
+            ],
+          },
+        ],
+      },
+      receipts: [],
+      nowMs: 2000,
+    });
+
+    assert.equal(zones.decisionsWaiting.length, 1);
+    assert.equal(zones.exceptions.length, 2);
+    assert.equal(zones.awaitingReview.length, 1);
+    assert.equal(zones.awaitingReview[0].verificationBadge.level, 'RUNTIME_VERIFIED');
+    assert.equal(zones.awaitingReview[0].previewReportFile, 'reports/T3.md');
+    assert.equal(zones.totalActiveTasks, 4);
+    assert.equal(formatDeliveryStateMeta('queued').canUndo, true);
+    assert.equal(formatDeliveryStateMeta('applied').canUndo, false);
+    assert.equal(formatVerificationBadge('TEST_VERIFIED').cls, 'is-warn');
+  });
+
+  test('weak-network retry reuses the exact same requestId and stops immediately on 409 conflicts', async () => {
+    const seenRequestIds = [];
+    let calls = 0;
+    const out = await submitWithIdempotentRetry(
+      async (payload) => {
+        calls += 1;
+        seenRequestIds.push(payload.requestId);
+        if (calls < 3) {
+          const err = new Error('network timeout');
+          err.status = 503;
+          throw err;
+        }
+        return { ok: true, deliveryId: 'del-retry-1', deliveryState: 'queued' };
+      },
+      { key: 'app::P1', selectedOption: '立即合并', requestId: 'req-fixed-weaknet-1' },
+      { maxAttempts: 3, retryDelayMs: 1, sleepFn: async () => {} },
+    );
+    assert.equal(calls, 3);
+    assert.equal(out.requestId, 'req-fixed-weaknet-1');
+    assert.deepEqual(seenRequestIds, ['req-fixed-weaknet-1', 'req-fixed-weaknet-1', 'req-fixed-weaknet-1']);
+
+    let conflictCalls = 0;
+    await assert.rejects(
+      () =>
+        submitWithIdempotentRetry(
+          async () => {
+            conflictCalls += 1;
+            const err = new Error('version conflict');
+            err.status = 409;
+            throw err;
+          },
+          { key: 'app::P1', selectedOption: 'A', requestId: 'req-conflict-1' },
+          { maxAttempts: 3, retryDelayMs: 1, sleepFn: async () => {} },
+        ),
+      /version conflict/,
+    );
+    assert.equal(conflictCalls, 1);
+  });
+
+  test('mobile.css enforces >=44px touch buttons and render-mobile.js omits any chat/code input box', async () => {
+    const { readFileSync } = await import('node:fs');
+    const mobileCss = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/styles/mobile.css', import.meta.url), 'utf-8');
+    const mobileJs = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/client/render-mobile.js', import.meta.url), 'utf-8');
+
+    const optMatch = mobileCss.match(/\.mobile-opt-btn\s*\{[^}]*min-height:\s*(\d+)px/);
+    assert.ok(optMatch && Number(optMatch[1]) >= 44, 'mobile option button must be >= 44px');
+    const undoMatch = mobileCss.match(/\.mobile-undo-btn[\s\S]*?min-height:\s*(\d+)px/);
+    assert.ok(undoMatch && Number(undoMatch[1]) >= 44, 'mobile undo/action button must be >= 44px');
+    assert.ok(!/<textarea\b/i.test(mobileJs), 'mobile view must NOT render any chat/coding textarea');
+    assert.ok(!/<input\b/i.test(mobileJs), 'mobile view must NOT render any chat/coding input box');
+    assert.ok(mobileJs.includes('mobile-all-tasks-details'), 'mobile view must include collapsed <details> all tasks zone');
   });
 });
 

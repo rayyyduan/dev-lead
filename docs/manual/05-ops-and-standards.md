@@ -68,7 +68,19 @@
 | `DEV_LEAD_GITHUB_REPOS` / `DEV_LEAD_STALE_PR_HOURS` / `DEV_LEAD_GH_BIN` | 无 / `24` / `gh` | `builtin.github-intake` 同步目标仓库、滞留 PR 小时阈值与 `gh` 可执行路径 |
 | `DEV_LEAD_PATROL_REPO` | 当前工作区 | `builtin.repo-health-patrol` 巡检的目标仓库路径 |
 
-### 云端状态同步环境变量与配置键对照表
+### 私有共享协调服务（`core/hub.py`）与增量 Outbox 同步
+
+多台开发机（如本机 macOS + 云端 Linux）加手机端日常协作时，推荐使用轻量私有协调服务 `core/hub.py` 替代全量快照同步；原 `sync.v1`（GitHub / S3 / WebDAV 与 `sync export/import`）仍完整保留，专门用于离线备份与整库冷迁移。
+
+- **启动与托管**：执行 `./scripts/dev-lead-hub.sh start --port 8765` 启动服务（首次自动生成 `0600` 权限 Bearer Token 写入 `<data-dir>/.hub.token`），Linux 节点可通过 `./scripts/dev-lead-hub.sh install-systemd --load` 托管为常驻服务。所有 `/api/v1/*` 接口强制 Bearer Token 常量时间比对（`hmac.compare_digest`）。
+- **三级隐私分域与硬红线脱敏（`core/outbox_sync.py`）**：
+  - `local_only`：该实例/项目的事件永不推送出机；
+  - `metadata_only`（默认）：只推送脱敏标题、状态、计数与时间戳，不传正文和选项细节；
+  - `shared`：同步完整便携协作字段（精简背景、选项与相对路径证据索引）。
+  - **所有域强制剥离**：源码片段与 diff、完整对话 transcript、全量日志、本机绝对路径（`workspace`、`owner_cwd`）、`local.md` 以及本机受保护设备 UDID，绝不离开本机。
+- **跨机 `Lease(epoch)` 与合并通知**：多机操作同一任务/设备/worktree 时通过 `/api/v1/leases/acquire|renew|release` 抢占单调递增 `epoch`，任何旧 `epoch` 写入都会被 Hub 拒绝并返回 `409 LEASE_EXPIRED`。通知引擎（`core/notifications.py`）只针对「待我决定」「运行异常」「待我验收」三类事件去重折叠提醒，常规推进静默，问题自愈或拍板完成后自动撤回未读提醒。
+
+### 云端状态同步环境变量与配置键对照表（`sync.v1` 离线备份/迁移）
 
 云同步后端严格贯彻**凭据绝不落盘**铁律：`sync configure` 会直接拒绝包含 `token`、`secret`、`password`、`passwd`、`pwd`、`accessKey`/`access_key`、`secretKey`/`secret_key`、`apiKey`、`privateKey`、`authHeader`、`authorization`、`credential`、`bearer`、`cookie` 的配置键，所有凭据统一通过环境变量传入（三插件均额外透传代理变量 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`）：
 

@@ -1,0 +1,19 @@
+{
+  "name": "Dev Lead 决策台",
+  "short_name": "Dev Lead",
+  "description": "4 区极简手机决策台：待我决定、出现异常、待我验收与折叠全部任务。",
+  "start_url": "/?view=mobile",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

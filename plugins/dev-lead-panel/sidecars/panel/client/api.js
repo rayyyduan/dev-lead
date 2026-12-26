@@ -139,6 +139,9 @@ export function createPanelApi({ isInHost }) {
     if (typeof entry.item.version === 'number' && Number.isInteger(entry.item.version)) {
       payload.expectedVersion = entry.item.version;
     }
+    if (typeof entry.undoWindowMs === 'number' && Number.isFinite(entry.undoWindowMs)) {
+      payload.undoWindowMs = Math.max(0, Math.round(entry.undoWindowMs));
+    }
     const res = await sidecarFetch('/api/decide', {
       method: 'POST',
       keepalive,

@@ -251,6 +251,18 @@ export function createChromeRenderer({ $, store, isInHost, callbacks }) {
       menu.appendChild(themeBtn);
     }
 
+    if (typeof callbacks.onSwitchLayoutMode === 'function') {
+      const nextMode = state.layoutMode === 'mobile' ? 'desktop' : 'mobile';
+      const layoutBtn = document.createElement('button');
+      layoutBtn.type = 'button';
+      layoutBtn.id = 'btn-layout-mode-toggle';
+      layoutBtn.className = 'menu-item';
+      layoutBtn.setAttribute('role', 'menuitem');
+      layoutBtn.innerHTML = `<span class="menu-item-label">${nextMode === 'mobile' ? '切换手机决策台' : '切换桌面工作台'}</span><span class="menu-item-meta">${nextMode === 'mobile' ? '4区' : '三栏'}</span>`;
+      layoutBtn.addEventListener('click', () => callbacks.onSwitchLayoutMode(nextMode));
+      menu.appendChild(layoutBtn);
+    }
+
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'menu-item';

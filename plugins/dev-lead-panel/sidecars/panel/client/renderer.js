@@ -5,6 +5,7 @@
 
 import { createChromeRenderer } from './render-chrome.js';
 import { createDecisionRenderer } from './render-decision.js';
+import { createMobileRenderer } from './render-mobile.js';
 import { createOverviewRenderer } from './render-overview.js';
 import { createQueueRenderer } from './render-queue.js';
 import { autoGrowTextarea } from './render-shared.js';
@@ -17,9 +18,26 @@ export function createRenderer({ $, store, api, isInHost, callbacks }) {
   const queue = createQueueRenderer({ $, store, callbacks });
   const decision = createDecisionRenderer({ $, store, api, isInHost, callbacks });
   const overview = createOverviewRenderer({ $, store, isInHost, callbacks });
+  const mobile = createMobileRenderer({ $, store, api, callbacks });
 
   function renderAll() {
+    const isMobile = state.layoutMode === 'mobile';
+    $('app')?.classList.toggle('is-mobile-mode', isMobile);
     chrome.renderTopbar();
+
+    if (isMobile) {
+      $('queue-rail')?.classList.add('hidden');
+      $('triage-view')?.classList.add('hidden');
+      $('overview-view')?.classList.add('hidden');
+      $('empty-state')?.classList.add('hidden');
+      $('wide-quicklook')?.classList.add('hidden');
+      $('plugin-drawer-wrap')?.classList.add('hidden');
+      $('mobile-view')?.classList.remove('hidden');
+      mobile.renderMobileView();
+      return;
+    }
+
+    $('mobile-view')?.classList.add('hidden');
     chrome.renderPluginDrawer();
     chrome.renderUndoBar();
     queue.renderQueueRail();
@@ -55,6 +73,7 @@ export function createRenderer({ $, store, api, isInHost, callbacks }) {
     ...queue,
     ...decision,
     ...overview,
+    ...mobile,
     renderAll,
   };
 }

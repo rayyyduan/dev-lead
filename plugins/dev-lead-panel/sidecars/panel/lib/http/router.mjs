@@ -39,6 +39,7 @@ const STYLE_MODULES = [
   'overview.css',
   'overview-details.css',
   'plugin-slots.css',
+  'mobile.css',
 ];
 
 const CLIENT_MODULES = [
@@ -54,6 +55,9 @@ const CLIENT_MODULES = [
   'render-queue.js',
   'render-decision.js',
   'render-overview.js',
+  'mobile-model.js',
+  'mobile-controller.js',
+  'render-mobile.js',
   'renderer.js',
   'theme-sync.js',
   'popovers.js',
@@ -65,6 +69,7 @@ function buildStaticAssetMap(panelDir) {
   const assets = {
     '/': { path: join(panelDir, 'index.html'), type: 'text/html; charset=utf-8', isHtml: true },
     '/index.html': { path: join(panelDir, 'index.html'), type: 'text/html; charset=utf-8', isHtml: true },
+    '/manifest.webmanifest': { path: join(panelDir, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' },
     '/app.js': { path: join(panelDir, 'app.js'), type: 'application/javascript; charset=utf-8' },
   };
   for (const file of STYLE_MODULES) {

@@ -26,6 +26,11 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
 
   const state = {
     isInHost,
+    layoutMode: 'desktop', // 'desktop' | 'mobile'
+    layoutPreference: '', // '' | 'desktop' | 'mobile'
+    mobileReceipts: new Map(),
+    mobileAllTasksExpanded: false,
+    mobileReportPreview: null,
     viewMode: 'triage', // 'triage' | 'overview'
     scope: savedScope ? savedScope.scope : 'auto', // 'auto' | 'current' | 'all' | 'lead'
     selectedLead: savedScope ? savedScope.selectedLead : '',
@@ -83,6 +88,28 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
   function setViewMode(mode) {
     state.viewMode = mode === 'overview' ? 'overview' : 'triage';
     return state.viewMode;
+  }
+
+  function setLayoutMode(mode) {
+    state.layoutMode = mode === 'mobile' ? 'mobile' : 'desktop';
+    return state.layoutMode;
+  }
+
+  function setLayoutPreference(pref) {
+    state.layoutPreference = pref === 'mobile' || pref === 'desktop' ? pref : '';
+    return state.layoutPreference;
+  }
+
+  function upsertMobileReceipt(key, patch) {
+    if (!key) return null;
+    const prev = state.mobileReceipts.get(key) || { key };
+    const next = { ...prev, ...patch, key, updatedAtMs: Date.now() };
+    state.mobileReceipts.set(key, next);
+    return next;
+  }
+
+  function removeMobileReceipt(key) {
+    return state.mobileReceipts.delete(key);
   }
 
   function toggleSetKey(setRef, key) {
@@ -317,6 +344,10 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     state,
     setScope,
     setViewMode,
+    setLayoutMode,
+    setLayoutPreference,
+    upsertMobileReceipt,
+    removeMobileReceipt,
     toggleSummaryExpanded,
     toggleEventsExpanded,
     applyUpdateStatus,

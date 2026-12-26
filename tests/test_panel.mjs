@@ -1074,5 +1074,80 @@ finally:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('serves PWA manifest.webmanifest, mobile.css, render-mobile.js, and 5s server undo receipt state', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'dev-lead-pwa-'));
+    let srv;
+    try {
+      const cli = join(import.meta.dirname, '..', 'core', 'cli.py');
+      const runCli = (args) =>
+        execFileSync('python3', [cli, '--home', tmp, ...args], { encoding: 'utf-8' });
+      runCli(['instance', 'upsert', '--name', 'mobile-demo', '--scope', '移动决策台测试']);
+      runCli(['instance', 'claim-owner', '--name', 'mobile-demo', '--session-id', 'sess-mobile-1', '--harness', 'claude']);
+      runCli([
+        'decision', 'create', '--lead', 'mobile-demo', '--decision-id', 'P1',
+        '--title', '是否启用新版本？', '--body', '背景1\n背景2',
+        '--opt', 'A*: 立即启用 | 测试全绿', '--opt', 'B: 暂缓',
+      ]);
+
+      srv = startServer({ devLeadHome: tmp, uiToken: 'pwa-tok-123', port: 0, enableAutoUpdate: false, registerSignals: false, exitOnShutdown: false });
+      await new Promise((resolve) => srv.server.once('listening', resolve));
+      const base = `http://127.0.0.1:${srv.server.address().port}`;
+
+      const manifestRes = await fetch(`${base}/manifest.webmanifest`);
+      assert.equal(manifestRes.status, 200);
+      assert.match(manifestRes.headers.get('content-type') || '', /application\/manifest\+json/i);
+      const manifest = await manifestRes.json();
+      assert.equal(manifest.display, 'standalone');
+      assert.equal(manifest.start_url, '/?view=mobile');
+
+      const htmlRes = await fetch(`${base}/?view=mobile`);
+      assert.equal(htmlRes.status, 200);
+      const html = await htmlRes.text();
+      assert.ok(html.includes('rel="manifest"'));
+      assert.ok(html.includes('viewport-fit=cover'));
+      assert.ok(html.includes('/styles/mobile.css'));
+      assert.ok(html.includes('id="mobile-view"'));
+
+      const cssRes = await fetch(`${base}/styles/mobile.css`);
+      assert.equal(cssRes.status, 200);
+      const jsRes = await fetch(`${base}/client/render-mobile.js`);
+      assert.equal(jsRes.status, 200);
+
+      // Submit decision with idempotent requestId -> verify deliveryState + 5s undo -> undo -> re-select
+      const subRes = await fetch(`${base}/api/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'pwa-tok-123' },
+        body: JSON.stringify({
+          leadName: 'mobile-demo',
+          decisionId: 'P1',
+          selectedOption: '立即启用',
+          requestId: 'req-pwa-e2e-1',
+          expectedVersion: 1,
+          undoWindowMs: 5000,
+        }),
+      });
+      assert.equal(subRes.status, 200);
+      const subJson = await subRes.json();
+      assert.equal(subJson.ok, true);
+      assert.equal(subJson.deliveryState, 'queued');
+      assert.ok(subJson.deliveryId);
+      assert.ok(subJson.undoUntilMs > Date.now());
+
+      const undoRes = await fetch(`${base}/api/decisions/undo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'pwa-tok-123' },
+        body: JSON.stringify({ deliveryId: subJson.deliveryId, reason: 'mobile_undo_test' }),
+      });
+      assert.equal(undoRes.status, 200);
+      const undoJson = await undoRes.json();
+      assert.equal(undoJson.ok, true);
+      assert.equal(undoJson.delivery.state, 'undone');
+      assert.equal(undoJson.decision.status, 'pending');
+    } finally {
+      srv?.shutdown();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 

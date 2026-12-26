@@ -275,6 +275,7 @@ export function createApiHandlers({
         deliveryId: kernelMeta?.deliveryId || null,
         requestId: kernelMeta?.requestId || requestId || null,
         version: kernelMeta?.version ?? null,
+        deliveryState: kernelMeta?.deliveryState || (dispatched.delivery === 'inbox_queued' ? 'queued' : 'applied'),
         undoUntilMs: kernelMeta?.undoUntilMs ?? null,
         message: finalMessage,
         asUser,

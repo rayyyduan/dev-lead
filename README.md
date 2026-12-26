@@ -12,7 +12,13 @@ Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and cu
   - **L1 全局（`preferences.md`）→ L2 本机（`local.md`）→ L3 仓库（`.dev-lead.md` + `.dev-lead.local.md`）→ L4 实例（`instances.rules_md`）**：按生效范围与同步边界清晰拆分，后层覆盖前层并按行安全截断；`local.md` 与 `.dev-lead.local.md` 永不云同步，`.dev-lead.local.md` 同时受 `.gitignore` 与暂存门禁保护；
   - **git worktree 自动继承 + 4 键增量同步**：纯文件系统解析 `.git` 与 `commondir`，在子 worktree 自动继承主仓 `.dev-lead.local.md`（并支持子 worktree 局部覆写）；Hook 恢复锚点对 `state.md` 里的 `## 专属角色与规则` 自动去重，普通轮次改哪一层只推哪一层，无变化零注入；
   - **统一覆写与真机护栏**：回复风格与自动更新策略均遵循 `ENV > local.md > preferences.md`；`protected-device-guard` 优先读取 `local.md` 并叠加 `preferences.md`；单实例角色规则通过 `core/cli.py instance upsert --rules / --rules-file` 管理并随 `sync.v1` 双向兼容同步。
-- **多机云端状态同步（`sync.v1` 插件体系 + 离线导入导出，默认纯本地零网络）**：
+- **私有协调 Hub、增量 Outbox 同步与三级隐私分域（`core/hub.py`、`core/outbox_sync.py`、`core/notifications.py`）**：
+  - **私有协调服务（零外部依赖、零大模型）**：可在任意个人 VPS / Tailscale / 内网机器运行 `./scripts/dev-lead-hub.sh start`，强制 Bearer Token 常量时间鉴权，以增量事件流（按 `event_id` 幂等）替代全量快照实时协调，支持跨机 `Lease(epoch)` 独占抢占（旧 `epoch` 写操作一律返回 `409 LEASE_EXPIRED`）与高信噪比合并提醒（仅提醒待决定/运行异常/待验收三类，自愈后自动撤回）；
+  - **三级隐私分域 + 硬红线脱敏**：按项目/实例配置 `local_only`（永不出机）/ `metadata_only`（仅同步脱敏标题、状态、计数与时间）/ `shared`（便携协作字段）；无论哪个域，源码片段、完整对话 transcript、全量日志、本机绝对路径、`local.md` 与受保护设备 UDID 一律强制拦截绝不出机；
+  - 原 `sync.v1`（GitHub / S3 / WebDAV 与 `sync export/import`）完整保留，定位为离线备份与跨机冷迁移工具。
+- **手机端 4 区极简决策台 PWA（桌面三栏保持完整兼容）**：
+  - 视口 `< 720px` 或访问 `/?view=mobile` 自动进入手机 4 区极简首页（桌面与手机可一键互切，手机端不放聊天写码框），聚焦「待我决定（≥44px 触控选项、推荐项提示、服务端 5 秒撤回与弱网同 `requestId` 幂等重试）」「出现异常」「待我验收（证据级别徽章 + 详报预览）」「折叠全部任务」，支持安装为主屏 PWA（`/manifest.webmanifest`）。
+- **多机离线备份与迁移（`sync.v1` 插件体系 + 离线导入导出，默认纯本地零网络）**：
   - **内核独占写权 + 便携快照信封 v1**：未配置云同步时零网络请求；导出携带 `preferences`、`instances`（含 `rules_md`，兼容旧版快照不误擦本机规则）、`tasks`、`decisions`、`inbox` 与 90 天墓碑，彻底剥离 `local.md` / `.dev-lead.local.md`、本机路径（`workspace`/`owner_cwd`/绝对 `summary_path`）、会话归属（`owner_*`/`session_bindings`/`monitors_json`）、`agent_id`/`pending_ack` 与插件运行态；信封自带 `contentSha256` 校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫；
   - **无损确定性合并 + 防复活 + CAS 并发重试**：删除操作同事务写 90 天墓碑防多机复活；并发新增相同 `ext_ref` 活跃任务自动按规则去重并记录冲突，避免触发 `UNIQUE(ext_ref)` 报错；`preferences.md` 三方比对分叉时保留较新版并将被覆盖全文备份为 `preferences.conflict-<ts>.md`；写库前自动经 `conn.backup()` 生成 `0600` 热备 `dev-lead.db.bak-pre-sync`；推送遇版本冲突自动 `fetch → 合并 → 重试 put`（最多 3 次）；
   - **内置 3 个零依赖云同步后端 + 凭据绝不落盘**：自带 **GitHub**（Contents API Token 或本机 `gh` CLI 自动回退，公开库显式警告）、**S3 兼容存储**（纯标准库 AWS SigV4，兼容 AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS / 腾讯云 COS / Backblaze B2）、**WebDAV**（兼容坚果云 / Nextcloud / 群晖，支持 Bearer / Basic 与自动 `MKCOL` 建目录）；`sync configure` 硬拦截敏感键拒写明文配置、默认强制 HTTPS、报错自动 `[已脱敏]`；支持 `sync export/import` 离线迁移与面板在途总览 `cloud-sync` 卡片一键「**立即同步**」。
@@ -112,7 +118,15 @@ python3 core/cli.py plugin upgrade <id> <new-dir-or-zip>             # 带回滚
 python3 core/cli.py plugin uninstall <id> --purge-data               # 卸载并清空该插件 4 张隔离表与私有目录
 python3 core/cli.py x daily-brief                                    # 调用已启用插件提供的扩展子命令
 
-# 多机云端状态同步与离线导入导出（core/cli.py sync）
+# 私有协调 Hub 与增量 Outbox 同步（core/cli.py hub & scripts/dev-lead-hub.sh）
+./scripts/dev-lead-hub.sh start --port 8765          # 启动私有协调 Hub（自动生成 0600 Token）
+./scripts/dev-lead-hub.sh status                     # 查看 Hub 健康状态与事件游标
+./scripts/dev-lead-hub.sh install-systemd            # 生成 Linux systemd 用户服务
+python3 core/cli.py hub domain-set --lead app --domain shared   # 设置隐私分域（local_only / metadata_only / shared）
+python3 core/cli.py hub sync --hub-url http://127.0.0.1:8765 --token "$DEV_LEAD_HUB_TOKEN"
+python3 core/cli.py hub lease-acquire --hub-url http://127.0.0.1:8765 --token "$DEV_LEAD_HUB_TOKEN" --resource-type task --resource-id t-1
+
+# 离线快照备份与跨机迁移（core/cli.py sync）
 python3 core/cli.py sync backends                                    # 查看可用同步后端与环境变量就绪度（零网络）
 python3 core/cli.py sync configure --backend github --set repo=owner/dev-lead-state --set branch=main
 python3 core/cli.py sync probe                                       # 探测连通性、鉴权与安全告警（如公开库提示）

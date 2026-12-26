@@ -8,6 +8,7 @@ import { createPanelApi, detectIsInHost } from './client/api.js';
 import { escHtml } from './client/format.js';
 import { bindKeyboardAndDomEvents } from './client/keyboard.js';
 import { copyTextQuietly, createPopoverController, openExternalUrl } from './client/popovers.js';
+import { createMobileController } from './client/mobile-controller.js';
 import { createQuickLookController } from './client/quicklook.js';
 import { createRenderer } from './client/renderer.js';
 import { UNDO_WINDOW_MS, createPanelStore, createScopeStorage } from './client/store.js';
@@ -34,6 +35,10 @@ const store = createPanelStore({ isInHost, scopeStorage });
 const { state } = store;
 
 let overviewRequestSeq = 0;
+let renderer;
+const mobileCtrl = createMobileController({
+  store, api, getRenderer: () => renderer, popovers, isInHost, localStorageRef, fetchDecisions, fetchOverview,
+});
 
 function focusConversation(item) {
   if (!item) return;
@@ -104,7 +109,7 @@ const quickLook = createQuickLookController({
   },
 });
 
-const renderer = createRenderer({
+renderer = createRenderer({
   $,
   store,
   api,
@@ -153,6 +158,7 @@ const renderer = createRenderer({
     onRunPluginAction(opts) { runPluginSlotAction(opts); },
     onTogglePluginDrawer() { store.togglePluginDrawer(); renderer.renderPluginDrawer(); },
     onSelectPluginDrawerTab(idx) { store.selectPluginDrawerTab(idx); renderer.renderPluginDrawer(); },
+    ...mobileCtrl.callbacks,
   },
 });
 
@@ -194,7 +200,7 @@ const sse = api.createSseController({
       quickLook.refreshActiveReportIfOpen();
     }
     fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview') fetchOverview({ silent: true });
+    if (state.viewMode === 'overview' || state.layoutMode === 'mobile') fetchOverview({ silent: true });
   },
   onUpdateAvailable(payload) {
     updateCtrl.handleSseUpdateEvent(payload);
@@ -220,7 +226,8 @@ async function fetchOverview({ silent = false } = {}) {
     if (reqId !== overviewRequestSeq) return;
     store.applyServerOverview(data);
     renderer.renderTopbar();
-    if (state.viewMode === 'overview') renderer.renderOverview();
+    if (state.layoutMode === 'mobile') renderer.renderMobileView();
+    else if (state.viewMode === 'overview') renderer.renderOverview();
   } catch (err) {
     if (!silent) renderer.showErrorToast(`加载在途总览失败：${err.message || err}`, null);
   }
@@ -411,7 +418,8 @@ bindKeyboardAndDomEvents({
   },
 });
 
-setInterval(() => { if (state.pendingUndos.length > 0) renderer.renderUndoBar(); }, 250);
+mobileCtrl.bindViewportListeners();
+setInterval(() => { if (state.pendingUndos.length > 0) renderer.renderUndoBar(); mobileCtrl.tickReceipts(); }, 250);
 setInterval(() => {
   if (state.viewMode === 'overview') {
     renderer.refreshOverviewTimestamps();
@@ -428,8 +436,9 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview') fetchOverview({ silent: true });
+    if (state.viewMode === 'overview' || state.layoutMode === 'mobile') fetchOverview({ silent: true });
   }
 });
 
 fetchDecisions();
+if (state.layoutMode === 'mobile') fetchOverview({ silent: true });
