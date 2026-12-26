@@ -8,6 +8,10 @@ Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and cu
 
 ## 核心能力全景
 
+- **原生客户端扩展全景打通（本地零外依 MCP Server + 专职 Subagents + 会话 PA）**：
+  - **本地 stdio MCP Server（`core/mcp_server.py` + `scripts/dev-lead-mcp.sh`）**：纯 Python 标准库实现 JSON-RPC 2.0 over stdio（同时兼容 NDJSON 与 `Content-Length` 帧，支持 `2024-11-05` / `2025-03-26` / `2025-06-18` 协议协商），优先复用常驻 UDS `dev-lead-service`，停服无缝直连 `core/`；暴露 **10 个强 Schema 核心工具**（`devlead_overview`、`devlead_task_capture`、`devlead_task_update`、`devlead_task_complete`、`devlead_decision_open`、`devlead_decision_resolve`、`devlead_run_evidence`、`devlead_memory_search`、`devlead_memory_add`、`devlead_sessions`）与 **2 个原生资源**（`devlead://overview`、`devlead://lead/{lead}/context`）；
+  - **统一会话全景 PA（`core/sessions_pa.py` + `core/cli.py session`）**：直连 Antigravity `ConversationService` 与 SQLite `session_bindings` 交叉对齐，按 `running`/`waiting_decision`/`stalled`/`archivable`/`orphan` 5 类归档，支持 ≤2,500 Token 交接胶囊一键 `handoff` 与默认 `dry_run=true` 的 `archive-done`；无 `ANTIGRAVITY_LS_ADDRESS` 时自动降级纯 SQLite 视图并标注 `hostApiAvailable: false`；
+  - **2 个开箱即用原生专职 Subagents**：`plugins/dev-lead-panel/agents/devlead_scout.md`（只读检索与根因排查）与 `devlead_reviewer.md`（独立清白视角代码审查与验收复核），内置双文件交付协议与验证级别红线，Antigravity 与 Claude Code（软链至 `~/.claude/agents/`）双端生效。
 - **结构化长期记忆与中英文 FTS5 检索（Schema v5，`core/memory.py`）**：
   - 新增 `memories` 表与 `memories_fts` 虚拟表，强制每条记忆携带非空 `source_ref` 溯源，支持 `global`/`project`/`lead` 作用域、有效期过滤与单事务 `supersede_memory` 新旧替代（被替代记忆自动从默认召回退出）；
   - 通过 `search_tokens` 列实现英文标识符拆分 + 中文 CJK bigram 切词与单字回退，配合 BM25 排序与 **≤ 500 Token** 硬预算控制，接入 `context.build` 按需召回与 `core/cli.py memory add|search|supersede|list|distill`；10 万任务与 5 万记忆压测 P95 均低于 100 ms。
@@ -62,15 +66,16 @@ cd dev-lead
 - `./install.sh --all-clients`：强制为全部受支持客户端（含 `~/.codebuddy` Skill 软链）创建配置，即使对应目录尚未存在
 - `./install.sh --link-plugin`：以软链方式安装 Sidecar 插件，适合本地开发实时生效（默认复制安装，拉取代码后可用 `./update.sh --force-sync` 或重跑 `./install.sh` 同步）
 - `./install.sh --native-hook`：本机有 Go 编译器时，自动编译并注册原生 Hook 二进制 `$DEV_LEAD_HOME/bin/dev-lead-hook`（配合常驻 `dev-lead-service` 实现 `PreToolUse` P95 ≤ 10ms 热路径，服务未启动时自动回退 Python）
+- `./install.sh --no-mcp`：跳过向客户端配置文件写入 `"dev-lead"` 本地 MCP Server 条目
 
 | 组件 | 安装位置 |
 |---|---|
 | 规范 Skill | `~/.agents/skills/dev-lead`（软链至仓库 `skills/dev-lead`，并按需软链至已选客户端） |
-| Antigravity Hook | `~/.gemini/config/hooks.json`（仅写入 `"dev-lead"` 键：`PreInvocation` + 精确匹配写/Shell/子代理工具的 `PreToolUse`） |
-| Claude Code Hook | `~/.claude/settings.json`（无损追加 `UserPromptSubmit` / `SessionStart[compact]` / 写·Shell·派发精确匹配的 `PreToolUse`，附 `--harness claude`） |
-| Cursor Hook | `~/.cursor/hooks.json`（无损追加 `beforeSubmitPrompt` / `preToolUse`，附 `--harness cursor`） |
-| Codex Hook | `~/.codex/hooks.json`（无损追加 `hooks` 数组：`UserPromptSubmit` / `SessionStart[compact]` / 写·Shell·派发精确匹配的 `PreToolUse`，附 `--harness codex`） |
-| Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/`（选择 Antigravity 时安装） |
+| Antigravity Hook & MCP | `~/.gemini/config/hooks.json`（仅 `"dev-lead"` 键）+ `~/.gemini/config/mcp_config.json`（无损仅管理 `mcpServers["dev-lead"]`） |
+| Claude Code Hook、MCP & Agents | `~/.claude/settings.json` + `~/.claude.json`（无损仅管理 `mcpServers["dev-lead"]`）+ `~/.claude/agents/devlead_{scout,reviewer}.md` |
+| Cursor Hook & MCP | `~/.cursor/hooks.json` + `~/.cursor/mcp.json`（无损仅管理 `mcpServers["dev-lead"]`） |
+| Codex Hook | `~/.codex/hooks.json`（无损追加 `hooks` 数组；MCP 可按需 `codex mcp add dev-lead -- <repo>/scripts/dev-lead-mcp.sh`） |
+| Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/`（含 `agents/devlead_{scout,reviewer}.md`，选择 Antigravity 时安装） |
 | 安装元信息 | `~/.local/share/dev-lead/.install-meta.json`（`0600`，供 `./update.sh` 与面板热更新使用） |
 
 ## 命令速查
@@ -95,9 +100,13 @@ cd dev-lead
 ./scripts/dev-lead-service.sh install-launchd        # 生成 macOS LaunchAgent（Linux 用 install-systemd）
 ./scripts/build-native-hook.sh                       # 单独编译 Go 原生 Hook（或直接 ./install.sh --native-hook）
 
-# 系统体检、硬预算上下文、结构化记忆与权限评估
+# 系统体检、硬预算上下文、结构化记忆、会话 PA 与本地 MCP
 python3 core/cli.py doctor                           # 一键体检：四端能力台账、SQLite WAL、UDS 服务与插件健康
 python3 core/cli.py context build --lead frontend --budget 2500
+python3 core/cli.py session list                     # 全景会话分类（running/waiting_decision/stalled/archivable/orphan）
+python3 core/cli.py session handoff --lead frontend --dry-run   # 预览 ≤2,500 Token 换班胶囊（去 --dry-run 真正建新窗并归档旧窗）
+python3 core/cli.py session archive-done --idle-minutes 30      # 默认 dry-run 列出可归档旧会话（加 --apply 真正归档）
+./scripts/dev-lead-mcp.sh                            # 启动零外依 stdio MCP Server（10 工具 + 2 资源）
 python3 core/cli.py memory add --lead frontend --kind lesson --title "受保护设备铁律" --content "严禁触碰 local.md 受保护真机" --source-ref "doc:local-rules"
 python3 core/cli.py memory search --lead frontend --query "受保护设备" --budget 500
 python3 core/cli.py memory supersede --old-id <mem_id> --content "更新后的规则" --source-ref "adr:0007"

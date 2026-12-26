@@ -12,7 +12,7 @@ flowchart TB
         SKILL["skills/dev-lead/SKILL.md (SSOT Recovery Rules)"]
         DB["~/.local/share/dev-lead/dev-lead.db (Core + Hard Kernel + memories/FTS5 + 4 Plugin Tables, 0600) + .rev + dev-lead.sock"]
         PROJ["Readonly <name>/state.md + preferences.md + local.md + repo .dev-lead*.md + reports/*.md"]
-        CORE["core/ (schema, store*, verification, service, context_builder, policy, hub, outbox_sync, memory, gate, cli.py)"]
+        CORE["core/ (schema, store*, verification, service, mcp_server, sessions_pa, context_builder, policy, hub, outbox_sync, memory, gate, cli.py)"]
         PHOST["core/plugins/ (compat, manifest, store, registry, lifecycle, runner, effects, pump, ui_slots, sync_config, sync_runner, doctor)"]
     end
 
@@ -65,6 +65,10 @@ flowchart TB
 - **单一事务硬内核与 Schema v5 双向兼容（`~/.local/share/dev-lead/dev-lead.db`）**：
   - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）持久化核心 7 表、硬内核 5 表（`task_runs`/`evidences`/`leases`/`decision_deliveries`/`outbox_events`，支持 10 态任务生命周期、单调递增 `Lease(epoch)`、工作区指纹证据门禁与双态拍板投递）、结构化长期记忆与 FTS5 索引（`memories` 强制非空 `source_ref` + `memories_fts` CJK bigram/EN 混合检索）以及 4 张插件隔离表；`state.md` 与 `.rev` 投影统一移至 `COMMIT` 后执行。
   - Schema v1 → v5（`SCHEMA_VERSION = 5`、`MIN_READER_SCHEMA_VERSION = 1`）按顺序幂等迁移：升级前通过 SQLite `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`；`open_db()` 检查 `meta_kv['min_reader_schema_version']`，兼容时放行旧内核安全读写核心表且不篡改 `user_version`，不兼容时 Fail-Closed 抛出 `SchemaVersionError`。
+- **本地零外依 MCP Server 与统一会话全景 PA（`core/mcp_server.py`、`core/mcp_tools.py`、`core/sessions_pa.py`）**：
+  - `core/mcp_server.py` 实现纯标准库 JSON-RPC 2.0 over stdio（自适应 NDJSON 与 `Content-Length` 帧，协商 `2024-11-05` / `2025-03-26` / `2025-06-18`），暴露 10 个强 Schema 工具（`devlead_*`）与 2 个原生资源（`devlead://overview`、`devlead://lead/{lead}/context`）；DB 读写优先复用本地 UDS `dev-lead-service`，停服自动无缝直调 `core/`。
+  - `core/sessions_pa.py` 通过 `urllib.request` 直连 Antigravity Connect HTTP+JSON `product.v1.ConversationService`（绕过本地代理），与 SQLite `instances`/`tasks`/`decisions`/`session_bindings` 交叉对齐输出 5 类会话状态（`running`/`waiting_decision`/`stalled`/`archivable`/`orphan`），提供 ≤2,500 Token 胶囊换班 `handoff` 与默认 `dry_run=true` 的 `archive_done`；宿主 API 缺失或不可达时优雅降级为纯 SQLite 视角（`hostApiAvailable: false`）。
+  - `plugins/harnesses/mcp_config.py` 在 `./install.sh`（可用 `--no-mcp` 跳过）无损注册三端 `mcpServers["dev-lead"]`（Antigravity/Cursor/Claude Code），并将 `plugins/dev-lead-panel/agents/devlead_{scout,reviewer}.md` 同步软链至 `~/.claude/agents/`；卸载仅移除 `"dev-lead"` 与 `devlead_*.md`，不触碰既有用户配置。
 - **常驻 UDS 控制面、Go 原生 Hook、硬预算上下文与结构化记忆（`core/service.py`、`native/dev-lead-hook/`、`core/context_builder.py`、`core/memory.py`、`core/policy.py`）**：
   - `core/service.py` 监听 `0600` 权限 `<home>/dev-lead.sock`，预热模块与 SQLite 连接池；Go 原生 Hook `native/dev-lead-hook/` 同步直连 UDS 将 `PreToolUse` 压至 P95 ≤ 10 ms，服务未启动时自动回退 Python；同步热路径仅读 SQLite 已启用闸门记录，严禁扫描第三方工作区插件目录。
   - `core/context_builder.py` 硬控恢复上下文 ≤ 2,500 Token，并按需经 `core/memory.py` 召回 ≤ 500 Token 相关长期记忆；`core/policy.py` 按「允许取交集、禁止与人工确认取并集、限额取更严」合并硬权限并与 `leases` 联动拦截资源冲突。

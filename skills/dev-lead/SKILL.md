@@ -15,7 +15,7 @@ description: >-
 2. 主对话按上下文噪音与耗时分流：已有结论直接回答，查状态（分支/HEAD/工作区是否干净/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）主对话直接做；高噪音读取（跨文件检索/全仓摸底/翻大段日志/看视频/根因深挖）、耗时刷屏操作（构建/全量测试/打包/模拟器操控与录屏）、正式写码与多任务并行（多文件开发/重构/写测试与文档/并发多线）及独立审查与验收复核必须委托子代理，仍走 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 双文件交付并仅回传简报。
 3. 同一调查追问原因、证据、风险、影响范围，一律 `send_message` 续问原代理（不限次数）；仅独立任务、职责切换、独立复核或原代理不可用时新建。恢复后首次续问前用 `manage_subagents(list)` 确认。派发边界明确的轻量活（查状态/搜日志/按定稿小改/跑验证构建/代调 CLI）显式传 `Model: "flash"` 提速，其余默认 `inherit`（拿不准不降档）；每次派发独立定档，不沿用上次惯性，`[flash]` 代理不承接升级后的深度追问（遇深另起 `inherit`），`inherit` 代理改完可直接 `send_message` 顺手收尾（如发 MR），不必另起 `flash`。
 4. 主对话只读 ≤8 行简报；子代理写 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 并只回简短结论；状态变更立即更新 `state.md`，派发时记录 `agent=<ID>`（降档代理标 `agent=<ID> [flash]`）与可选 `started:YYYY-MM-DD HH:MM`，任务清理时删除；恢复/接管/长时间静默唤醒时先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）再派新活。
-5. 需要用户拍板时严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」先调 `core/cli.py decision create`（可用 `--opt` 且可省 `--decision-id` 自动分 `P#`）落盘拿到真实 `P#` 编号，再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）；收到 `[拍板 ...]` 消息时精准执行并调 `decision resolve` 结单。
+5. 需要用户拍板时严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」优先调 MCP `devlead_decision_open`（无 MCP 时回退 `core/cli.py decision create`，可用 `--opt` 且可省 `--decision-id` 自动分 `P#`）落盘拿到真实 `P#` 编号，再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）；收到 `[拍板 ...]` 消息时精准执行并调 `devlead_decision_resolve`（或 `decision resolve`）结单。
 <!-- dev-lead:recovery-rules:end -->
 
 > 以上 2–5 条为 Hook 压缩恢复锚点的单一数据源（Single Source of Truth），修改此处即可同步生效。
@@ -68,15 +68,15 @@ description: >-
 - **不带名进入（`/dev-lead` 或 `/compact /dev-lead` 或 `/dev-lead <自然语言任务>`）**：
   - 当前会话已绑定实例 → 直接原地恢复该实例，绝不反问“选哪个大管家”。
   - 当前会话未绑定 → Hook 直接基于内核 `core/router.py` 做零 Token 渐进式路由：按当前目录/仓库、关键词与职责范围输出 `[渐进式路由推荐]`，或简短列出已有实例的轻索引供选择（确认前不读取任何实例完整 `state.md`）。确认后请用 `/dev-lead <name>`（或 `python3 core/cli.py instance upsert` + `claim-owner`）完成绑定。
-- **统一写操作入口（`core/cli.py`）与 `state.md` 只读投影**：
-  - `<name>/state.md` 是 SQLite 内核单向渲染的**只读投影视图**，严禁直接用文本编辑工具手改（会被 `PreToolUse` 硬闸门拦截）；所有结构化状态变更统一通过 `python3 core/cli.py` 执行并自动刷新投影：
-    - **实例元数据、专属角色规则与改名确认**：`python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword k1,k2 [--rules "..." | --rules-file <path|->] ` / `python3 core/cli.py instance mark-renamed --name <lead> --session-id <sid> --harness <harness>`
-    - **在途任务维护**：`python3 core/cli.py task create|update|complete|delete|list --lead <lead> ...`（派发时记录 `--code`、`--agent-id`、`--model-tier flash`、`--started-at`、`--summary-path`、`--ext-ref`、`--depends-on`）
-    - **待拍板维护**：`python3 core/cli.py decision create --lead <lead> --title "..." --opt "A*: ..." --opt "B: ..."`（省略 `--decision-id` 自动分配 `P#`）/ `update|resolve|delete|list`
-    - **外部工单 Single Ingress 接入（幂等防撞单）**：`python3 core/cli.py intake --ext-ref <owner/repo#N|URL> --title "..." [--target-lead <lead>] [--body "..."]`
-    - **跨管家主责交接**：`python3 core/cli.py handoff --ext-ref <ref> --from <leadA> --to <leadB> [--note "..."]`
-    - **总管跨端派单**：`python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." [--body "..."] [--ext-ref <ref>] [--depends-on ...]`
-    - **长期记忆沉淀与检索（FTS5，≤ 500 Token）**：`python3 core/cli.py memory add|search|supersede|list|distill ...`（强制携带 `--source-ref`，`context build` 自动按需召回）
+- **原生 MCP 优先，无 MCP 无缝回退 `core/cli.py`**：
+  - `<name>/state.md` 是 SQLite 内核单向渲染的**只读投影视图**，严禁直接用文本编辑工具手改（会被 `PreToolUse` 硬闸门拦截）。
+  - 客户端已接入本地 `dev-lead` MCP Server（`scripts/dev-lead-mcp.sh`）时，优先直接调用强类型原生 MCP 工具与资源，消除手拼 Shell 参数与 JSON 转义阻力；未启用 MCP 时无缝回退等价 `python3 core/cli.py` 命令：
+    - **全局/单实例总览与体检**：MCP `devlead_overview` / Resource `devlead://overview`（回退 `overview-snapshot` + `doctor`）；精准 ≤2,500 Token 恢复上下文可直读 Resource `devlead://lead/{lead}/context`（回退 `context build`）
+    - **在途任务维护与证据验收**：MCP `devlead_task_capture` / `devlead_task_update`（严格状态机，禁直接改 `done`）/ `devlead_run_evidence`（SHA-256 全量日志存证，仅返 ≤10 行摘要）/ `devlead_task_complete`（走证据门禁并返 `receipt`），回退 `core/cli.py task create|update|complete` 与 `core/cli.py run`
+    - **待拍板发起与结案**：MCP `devlead_decision_open`（省略 `decision_id` 自动递增 `P#` 并返回真实编号）/ `devlead_decision_resolve`，回退 `core/cli.py decision create --opt ...` / `decision resolve`
+    - **长期记忆沉淀与召回（FTS5，≤ 500 Token）**：MCP `devlead_memory_add`（强制 `source_ref`，支持 `supersede_id`）/ `devlead_memory_search`，回退 `core/cli.py memory add|search|supersede|list|distill`
+    - **统一会话全景 PA**：MCP `devlead_sessions`（`action: "list" | "handoff" | "archive_done"`，默认 `dry_run: true`），回退 `core/cli.py session list|handoff|archive-done`
+    - **实例元数据、专属规则、接入与总管派单**：`core/cli.py instance upsert|mark-renamed`、`intake`、`handoff`、`dispatch`
   - `preferences.md`、`local.md`、仓库根 `.dev-lead.md` / `.dev-lead.local.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写；四维规则按 `L1 preferences.md → L2 local.md → L3 仓库规则（worktree 自动继承主仓 .dev-lead.local.md）→ L4 实例 rules_md` 依次生效，普通轮次仅在某层变更或跨仓切换目录时增量同步。
 - **`PreToolUse` 4 类不可绕过硬闸门（`core/gate.py`）**：
   1. **主控权校验（`owner_mismatch`）**：旧会话失去 SQLite `owner_session` 控制权后，同步拦截所有写/派发工具调用。
@@ -89,7 +89,7 @@ description: >-
   - **L1 统筹与派单纪律**：总管恢复锚点自动注入 `[总管全局名录（L1 渐进式注册表）]`（实时源自 SQLite + Watchdog）；总管**严禁通读各领域大管家的 `state.md` 全文**（`PreToolUse` 硬拦截），跨端拆单统一通过 `python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." --body "..." [--ext-ref ...]` 原子写入 SQLite `inbox` 并记入 `events` 审计表，由目标领域大管家唤醒时原子消费推进。
 - **自动会话名牌（确认后再落盘）**：首次初始化或换窗接管后，Hook 按各端真实能力输出改名提示（默认 `🐱 <name>`，支持自定义 emoji，无自定义前缀的 `minimal` 用 `[dev-lead] <name>`）。Hook **绝不在首次提示时过早写死已改名标记**；仅在真正改名生效并执行 `python3 core/cli.py instance mark-renamed ...`（或客户端回传匹配会话标题实现状态同步）后才写入 `session_bindings.renamed_for`。普通轮次与自动压缩不重复刷屏。
 - **已交接旧窗口**：若 Hook 提示本实例已被新窗口接管，立刻停止操作并简短告知用户；如需夺回控制权，让用户在本窗口发 `/dev-lead <name>`。
-- **按需一键换班**：当用户要求“换个新窗口接班”时，读取 `conversations` skill，调 `CreateConversation` 创建全新干净会话（标题含 `🐱 <name>`，初始 prompt `/dev-lead <name>`），再把当前旧会话标为 `archived: true`。
+- **按需一键换班与会话 PA**：优先调用 MCP `devlead_sessions`（或 `python3 core/cli.py session list|handoff|archive-done`）：`list` 交叉对齐 Antigravity `ConversationService` 与 SQLite 标出 `running`/`waiting_decision`/`stalled`/`archivable`/`orphan` 五类会话；`handoff` 自动生成 ≤2,500 Token 交接胶囊开全新 `🐱 <name>` 会话并归档旧窗；`archive_done` 默认 `dry_run: true` 预览待归档已完成会话。
 
 ## 3. 活状态维护纪律（事件发生即落盘）
 
@@ -110,6 +110,9 @@ description: >-
 - **守住主对话小上下文（只读简报 + 点状速查）**：核收子代理交付时只读 ≤ 8 行 `reports/<id>.summary.md` 或精炼结论，`reports/<id>.md` 完整报告、跨文件检索、全仓摸底、翻大段日志、看视频与根因深挖均由子代理查阅；主对话仅直接处理已知精确路径的 1–2 个小文件速查、状态查询与输出极短的单条 CLI，不让大段源码、diff 或构建日志刷屏。
 - **同一调查优先续问，职责变化再新建**：补充证据、追问原因/设计动机、确认风险与影响范围，一律 `send_message` 续问原子代理，不设次数上限；仅独立新任务、执行职责切换（查完转改码；功能开发与合入/解冲突必须分开）、独立复核或原子代理不可用时才 `invoke_subagent` 新建；`/compact` 或换窗口后首次续问前调一次 `manage_subagents(list)` 确认可用性。
 - **按轻重选模型提速**：边界明确的轻量活（查状态/Issue/PR/MR/CI、搜文件或日志定位、按定稿改小配置/文档/单测、跑构建/打包/验证、代调外部 CLI）派 `invoke_subagent` 时显式传 `Model: "flash"`；其余涉及根因深挖、改核心业务逻辑、架构方案、独立复核或解复杂冲突一律走 `inherit`（拿不准直接走 `inherit`，宁稳勿返工）。每次 `invoke_subagent` 按当前任务独立定档，不沿用上一次调用的模型惯性；`[flash]` 代理仅承接同档轻量追问，一旦追问升级为根因深挖、风险评估或方案推理，立即断开续问，另起 `inherit` 代理并附上已有报告路径。`inherit` 代理可直接 `send_message` 顺手承接同任务收尾动作（如改完代码顺手发 PR/MR、补评论、按评审小修），不必为切 `flash` 或所谓“职责切换”另起代理；仅只读调查转改码、独立复核、解主干冲突合入，或 `[flash]` 遇深升级时才新建。
+- **原生专职子代理（零手写重复提示词）**：插件内置两份专职子代理定义（`plugins/dev-lead-panel/agents/`，安装 Claude Code 时同步软链至 `~/.claude/agents/`），已固化双文件交付协议与权限边界：
+  - `devlead_scout`：只读全仓检索、日志排查、根因分析与架构摸底（仅授权只读工具 + 写报告权限）；
+  - `devlead_reviewer`：清白视角独立代码评审、测试缺口与验收复核（禁改业务代码、严禁虚报验证级别）。
 - **子代理交付协议（派发 prompt 必含）**：
   - 任务目标、完成标准、执行编号（如 `T17-1`）、工作目录/分支与需遵守的全局红线（含受保护设备名单）。
   - 要求子代理把完整证据写入 `~/.local/share/dev-lead/<name>/reports/<id>.md`，收尾前写入 ≤ 8 行简报 `reports/<id>.summary.md`（结论、根因/改动、影响、验证级别、报告路径），并只向主对话回传这份 ≤ 8 行简报。

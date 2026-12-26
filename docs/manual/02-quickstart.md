@@ -47,6 +47,9 @@ cd dev-lead
 
 # 编译并注册 Go 原生同步 Hook（配合 ./scripts/dev-lead-service.sh start 实现 <=10ms 热路径）
 ./install.sh --native-hook
+
+# 如需跳过自动写入各客户端 MCP 配置（默认无损仅管理 mcpServers["dev-lead"]）
+./install.sh --no-mcp
 ```
 
 > 默认情况下，Antigravity Sidecar 插件采用**复制安装**到 `~/.gemini/config/plugins/dev-lead-panel/`。后续拉取新代码后，执行 `./update.sh`、`./update.sh --force-sync` 或重跑 `./install.sh` 即可同步副本并自动刷新插件索引；本地开发者可直接使用 `--link-plugin`。
@@ -56,9 +59,9 @@ cd dev-lead
 | 组件 | 默认安装位置 | 写入方式 |
 |---|---|---|
 | 规范 Skill | `~/.agents/skills/dev-lead`（并按选定/检测结果软链至 `~/.claude`、`~/.cursor`、`~/.codex`、`~/.codebuddy` 的 `skills/dev-lead`） | 软链至仓库 `skills/dev-lead` |
-| Antigravity Hook | `~/.gemini/config/hooks.json` | 仅写入 `"dev-lead"` 键（`PreInvocation` + 精确匹配写/Shell/子代理工具的 `PreToolUse` matcher） |
-| Claude Code Hook | `~/.claude/settings.json`（支持 `CLAUDE_CONFIG_DIR` 覆写） | 无损追加 `UserPromptSubmit` / `SessionStart[compact]` / 仅匹配写/Shell/子代理工具的 `PreToolUse`（附 `--harness claude`） |
-| Cursor Hook | `~/.cursor/hooks.json` | 无损追加 `beforeSubmitPrompt` / `sessionStart` / `preToolUse`（附 `--harness cursor`） |
+| Antigravity Hook & MCP | `~/.gemini/config/hooks.json` + `~/.gemini/config/mcp_config.json` | 仅写入 `"dev-lead"` 键（Hook + `mcpServers["dev-lead"]`），原有机型与其他 MCP 服务器原封不动 |
+| Claude Code Hook、MCP & Agents | `~/.claude/settings.json` + `~/.claude.json` + `~/.claude/agents/devlead_*.md` | 无损追加 Hook、仅管理 `mcpServers["dev-lead"]` 并软链 `devlead_scout.md`/`devlead_reviewer.md`（卸载仅删 `devlead_*`） |
+| Cursor Hook & MCP | `~/.cursor/hooks.json` + `~/.cursor/mcp.json` | 无损追加 Hook 并仅管理 `mcpServers["dev-lead"]` |
 | Codex Hook | `~/.codex/hooks.json`（支持 `CODEX_HOME` 覆写） | 无损追加 `hooks` 数组（`UserPromptSubmit` / `SessionStart[compact]` / 仅匹配写/Shell/子代理工具的 `PreToolUse`，附 `--harness codex`；自动清理旧版 `"dev-lead"` 遗留键；交互端首次触发需确认信任 Hook，无头自动化 `codex exec` 可按需传 `--dangerously-bypass-hook-trust`） |
 | Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/` | 选择 Antigravity 时复制（或 `--link-plugin` 软链） |
 | 安装元信息 | `~/.local/share/dev-lead/.install-meta.json` | 原子写入（`0600` 权限），供 `./update.sh` 与面板热更新复用 |

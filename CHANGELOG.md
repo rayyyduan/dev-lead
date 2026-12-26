@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **原生客户端扩展全景打通：零外依本地 MCP Server、统一会话 PA 与专职 Subagents（`core/mcp_server.py`、`core/mcp_tools.py`、`core/sessions_pa.py`、`plugins/harnesses/mcp_config.py`、`plugins/dev-lead-panel/agents/`）**：
+  - 新增零外部依赖本地 MCP Server `core/mcp_server.py`（JSON Schema 拆分至 `core/mcp_tools.py`）与启动脚本 `scripts/dev-lead-mcp.sh`：支持 NDJSON 与 `Content-Length` 双帧及 `2024-11-05` / `2025-03-26` / `2025-06-18` 协议版本协商，优先复用常驻 UDS `dev-lead-service`、停服自动回退直连 `core/`；提供 10 个强 Schema 工具（`devlead_overview`、`devlead_task_capture`、`devlead_task_update`、`devlead_task_complete`、`devlead_decision_open`、`devlead_decision_resolve`、`devlead_run_evidence`、`devlead_memory_search`、`devlead_memory_add`、`devlead_sessions`）与 2 个原生资源（`devlead://overview`、`devlead://lead/{lead}/context`）。
+  - 新增统一会话全景 PA `core/sessions_pa.py` 与 CLI `core/cli.py session list|handoff|archive-done`（`"session"` 纳入内核保留命令）：基于 `urllib.request` 对接 Antigravity Connect HTTP+JSON `ConversationService`，与 SQLite `instances`/`tasks`/`decisions`/`session_bindings` 交叉对齐输出 5 类会话状态（`running`/`waiting_decision`/`stalled`/`archivable`/`orphan`），支持 ≤2,500 Token 胶囊一键 `handoff` 及默认 `dry_run=true` 的 `archive-done`；缺少 `ANTIGRAVITY_LS_ADDRESS` 或服务不可达时优雅降级纯 SQLite 视角（`hostApiAvailable: false`）。
+  - 在 `plugins/dev-lead-panel/agents/` 固化 2 份原生专职 Subagent 定义（`devlead_scout.md` 只读检索与根因排查、`devlead_reviewer.md` 独立代码审查与验收复核），内置双文件交付协议与诚实验证红线。
+  - 新增无损安装注册模块 `plugins/harnesses/mcp_config.py` 并接入 `install.sh`（新增 `--no-mcp` 开关）、`uninstall.sh` 与 `update.sh`：仅为 Antigravity（`~/.gemini/config/mcp_config.json`）、Cursor（`~/.cursor/mcp.json`）与 Claude Code（`~/.claude.json`）管理 `mcpServers["dev-lead"]` 单一键，安装 Claude Code 时同步软链 `devlead_{scout,reviewer}.md` 至 `~/.claude/agents/`，卸载干净仅移除 `"dev-lead"` 与 `devlead_*.md`，不改动用户既有配置。
+  - 新增全覆盖集成测试 `tests/test_native_extensions.py`（真实 stdio 子进程双帧握手 + 10 工具与 2 资源 + UDS 复用 + Mock `ConversationService` 5 类分类/换班/归档/降级 + Frontmatter 与三端无损安装卸载）。
+
 - **结构化长期记忆 `memories`、中英文高召回 SQLite FTS5 与工业级规模验证（Schema v5，`core/memory.py`、`core/cli_memory_handlers.py`）**：
   - 数据库幂等升至 `SCHEMA_VERSION = 5`（保持 `MIN_READER_SCHEMA_VERSION = 1`，升级前经 `conn.backup()` 自动落盘 `0600` 热备 `dev-lead.db.bak-v4`），新增 `memories` 表（`scope`/`project_id`/`lead_name`/`kind`/`source_ref` 强校验非空/`valid_until_ms`/`superseded_by`/`status`/`search_tokens`）与 FTS5 虚拟表 `memories_fts`，并为 `tasks(lead_name, status, created_at_ms, id)` 补齐热查询复合索引。
   - 新增零依赖中英文混合检索模块 `core/memory.py`：`tokenize_for_fts` 保留英文标识符拆分并为连续中文生成 CJK bigram 与单字回退；`add_memory` 强制校验非空 `source_ref` 并按隐私分域写入 `outbox_events`；`supersede_memory` 单事务创建新记忆并替代旧记忆；`search_memories` 按作用域、有效期与非替代态过滤后经 BM25 排序，硬控单次召回总预算 **≤ 500 Token**；`distill_task_memory` 支持验收归档时显式沉淀带 `task:<id>` 来源的长期经验。

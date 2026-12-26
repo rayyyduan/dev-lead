@@ -118,6 +118,30 @@ python3 core/cli.py task receipt --task-id <task_id> --cwd /path/to/repo
 python3 core/cli.py task archive --task-id <task_id>
 
 # 4. 独占租约 Lease(epoch)（task / device / worktree；接管递增 epoch，旧 epoch 写入直接拒）
+
+## 原生 MCP Server、专职 Subagents 与统一会话 PA
+
+安装 `./install.sh` 后（除非传 `--no-mcp`），Antigravity（`~/.gemini/config/mcp_config.json`）、Cursor（`~/.cursor/mcp.json`）与 Claude Code（`~/.claude.json`）会自动注册本地零外依 `dev-lead` stdio MCP Server（`scripts/dev-lead-mcp.sh`），高频结构化读写可直接调用强类型原生工具：
+
+| MCP 工具 / 资源 | 对应能力与约束 |
+|---|---|
+| `devlead_overview` / `devlead://overview` | 查看全局或指定大管家的实例、活跃任务、待拍板、Watchdog 告警与 `doctor` 体检 |
+| `devlead://lead/{lead}/context` | 调用 `context.build()` 返回硬控 ≤ 2,500 Token 的精准恢复上下文 |
+| `devlead_task_capture` / `devlead_task_update` / `devlead_task_complete` | 建单、走状态机更新（禁直接改 `done`）、过 `verification.py` 证据门禁结单并返 `receipt` |
+| `devlead_decision_open` / `devlead_decision_resolve` | 强类型发起待拍板（省 `decision_id` 自动递增 `P#`）与结案 |
+| `devlead_run_evidence` | 确定性执行命令，全量日志 SHA-256 落盘 `0600`，仅返 ≤ 10 行摘要 + `evidence_id` |
+| `devlead_memory_add` / `devlead_memory_search` | 沉淀带 `source_ref` 溯源记忆（支持 `supersede_id`）与 ≤ 500 Token FTS5 召回 |
+| `devlead_sessions` | 统一会话全景 PA（`list` / `handoff` / `archive_done`，默认 `dry_run: true`） |
+
+CLI 侧等价会话 PA 命令：
+
+```bash
+python3 core/cli.py session list --idle-minutes 30
+python3 core/cli.py session handoff --lead work --dry-run   # 确认后去掉 --dry-run 建新窗并归档旧窗
+python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 --apply 真正归档
+```
+
+同时，`plugins/dev-lead-panel/agents/` 内置了两份原生专职子代理定义（安装 Claude Code 时同步软链至 `~/.claude/agents/`）：`devlead_scout` 专职只读检索、日志排查与根因定位；`devlead_reviewer` 专职独立代码审查、测试缺口核查与诚实验证复核，均已固化 `reports/<id>.md` + ≤ 8 行 `reports/<id>.summary.md` 双文件交付协议。
 python3 core/cli.py lease acquire --resource-type task --resource-id <task_id> --owner-session <sid> --owner-lead work
 python3 core/cli.py lease renew --resource-type task --resource-id <task_id> --epoch 1
 python3 core/cli.py lease release --resource-type task --resource-id <task_id> --epoch 1
