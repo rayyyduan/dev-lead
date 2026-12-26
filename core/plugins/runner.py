@@ -270,7 +270,10 @@ def evaluate_plugin_gates(conn: sqlite3.Connection, home: str | Path, event: dic
     home_path, ref_ms = resolve_home(home), now_ms()
     try:
         active_rows = conn.execute(
-            "SELECT * FROM plugins WHERE status IN ('enabled', 'enabled_degraded', 'tripped') ORDER BY source_layer, id"
+            "SELECT * FROM plugins "
+            "WHERE status IN ('enabled', 'enabled_degraded', 'tripped') "
+            "AND (manifest_json LIKE '%\"gateRules\"%' OR manifest_json LIKE '%\"rules\"%') "
+            "ORDER BY source_layer, id"
         ).fetchall()
     except sqlite3.OperationalError:
         return {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": event.get("lead_name"), "warnings": []}
