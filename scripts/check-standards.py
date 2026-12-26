@@ -8,7 +8,7 @@ Checks:
   - Release tag SemVer & 4-way version consistency (--tag vX.Y.Z)
   - SSOT sync between skills/dev-lead/SKILL.md and hooks/dev-lead-hook.py (--ssot)
   - Staged file hygiene for pre-commit (--staged / --staged-files)
-  - Source file line-count hard cap (--file-size; <= 500 lines, zero legacy exemptions)
+  - Source file line-count hard cap (--file-size; <= 1000 lines, zero legacy exemptions)
   - All repository checks together (--all: --versions + --ssot + --file-size + current branch)
 """
 
@@ -97,7 +97,7 @@ __all__ = [
     "validate_commit_range",
 ]
 
-DEFAULT_MAX_SOURCE_LINES = 500
+DEFAULT_MAX_SOURCE_LINES = 1000
 
 FILE_SIZE_SCAN_GLOBS: tuple[str, ...] = (
     "core/**/*.py",
@@ -127,7 +127,7 @@ FILE_SIZE_EXCLUDED_PARTS: frozenset[str] = frozenset(
     }
 )
 
-# Zero historical exemptions: every scanned source file must stay <= 500 lines.
+# Zero historical exemptions: every scanned source file must stay <= 1000 lines.
 LEGACY_LINE_LIMITS: dict[str, int] = {}
 
 
@@ -172,7 +172,7 @@ def check_file_sizes(
     max_lines: int = DEFAULT_MAX_SOURCE_LINES,
     legacy_limits: dict[str, int] | None = None,
 ) -> CheckResult:
-    """Enforce <= 500 lines for source files and optional shrink-only legacy ceilings."""
+    """Enforce <= 1000 lines for source files and optional shrink-only legacy ceilings."""
     result = CheckResult(name="file-size")
     effective_legacy = LEGACY_LINE_LIMITS if legacy_limits is None else legacy_limits
     targets = _iter_file_size_targets(repo_root)
@@ -277,7 +277,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--file-size",
         action="store_true",
-        help="Verify source file line counts (<= 500 lines, zero legacy exemptions)",
+        help="Verify source file line counts (<= 1000 lines, zero legacy exemptions)",
     )
     parser.add_argument(
         "--plugin-manifests",

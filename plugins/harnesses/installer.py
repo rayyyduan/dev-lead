@@ -214,6 +214,51 @@ def _write_install_meta(
     print(f"  [ok] Meta   -> {meta_path}")
 
 
+def _sync_builtin_plugins_after_install(repo_dir: Path, dev_lead_home: Path) -> None:
+    """Fail-open invoke `core/cli.py plugin sync` so builtin safety gates activate on fresh installs."""
+    cli_path = repo_dir / "core" / "cli.py"
+    if not cli_path.is_file():
+        print(f"  [skip] Plugins -> {cli_path} not found (sandbox/minimal layout)")
+        return
+    env = {
+        **os.environ,
+        "DEV_LEAD_HOME": str(dev_lead_home),
+        "DEV_LEAD_DISABLE_ASYNC_PUMP": "1",
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+    }
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(cli_path), "--home", str(dev_lead_home), "plugin", "sync"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0:
+            enabled_count: int | None = None
+            try:
+                parsed = json.loads((proc.stdout or "").strip() or "{}")
+                if isinstance(parsed, dict):
+                    plugins_list = parsed.get("plugins")
+                    if isinstance(plugins_list, list):
+                        enabled_count = sum(1 for p in plugins_list if isinstance(p, dict) and p.get("status") == "enabled")
+                    elif isinstance(parsed.get("enabledCount"), int):
+                        enabled_count = parsed["enabledCount"]
+            except json.JSONDecodeError:
+                pass
+            suffix = f" ({enabled_count} enabled)" if enabled_count is not None else ""
+            print(f"  [ok] Plugins -> synced builtin plugins{suffix}")
+        else:
+            detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[0][:200]
+            print(f"  [warn] Plugins -> plugin sync skipped (fail-open): {detail}", file=sys.stderr)
+    except Exception as exc:
+        print(f"  [warn] Plugins -> plugin sync skipped (fail-open): {exc}", file=sys.stderr)
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo_dir).resolve()
     home_dir = Path(os.path.abspath(os.path.expanduser(args.home_dir)))
@@ -290,6 +335,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     _write_install_meta(
         dev_lead_home / ".install-meta.json", repo_dir, config_dir, skill_dst, link_all, link_plugin, selected_ids,
     )
+    _sync_builtin_plugins_after_install(repo_dir, dev_lead_home)
     print("\nInstallation complete!")
     print("  - Start a Dev Lead instance in chat: /dev-lead <name>  (or /dev-lead --name <中文名>)")
     if has_sidecar_host:

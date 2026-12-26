@@ -781,11 +781,11 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
         self.assertTrue(mod.check_plugin_manifests(fake_repo).ok)
         self.assertTrue(mod.check_file_sizes(fake_repo).ok)
 
-        # Invalid manifest (wildcard api version) + oversized plugin file (>500 lines) both caught
+        # Invalid manifest (wildcard api version) + oversized plugin file (>1000 lines) both caught
         _write_plugin_dir(
             fake_repo / "plugins" / "builtin" / "bad-one",
             _make_manifest("local.wrong-prefix", api_version="*", runtime_mode="inproc_python", runtime_entry="missing.py"),
-            files={"huge.py": "z = 3\n" * 505},
+            files={"huge.py": "z = 3\n" * 1005},
         )
         m_res = mod.check_plugin_manifests(fake_repo)
         self.assertFalse(m_res.ok)

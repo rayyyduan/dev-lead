@@ -2,17 +2,20 @@
 """Thin Layer 2 lifecycle hook for dev-lead (delegates state/gate/router/watchdog to `core/`).
 
 Pure Python 3.12 stdlib, zero external dependencies.
-100% Fail-Open except explicit `core/gate` policy `DENY`.
+Security-tiered exception handling:
+  - PreInvocation / auxiliary hooks remain Fail-Open.
+  - PreToolUse is Fail-Closed on explicit security gate errors (`GateSecurityError` /
+    `WorkspaceTrustError`), logs diagnostics on unexpected outer errors, and switches
+    unexpected PreToolUse errors to Fail-Closed when `DEV_LEAD_GATE_STRICT=1`.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -20,21 +23,25 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core import utils as cu  # noqa: E402
-from hooks import layer_sync as hls  # noqa: E402
-from hooks import messages as hm  # noqa: E402
-from plugins.harnesses import HarnessPlugin, NormalizedEvent, detect_plugin  # noqa: E402
 
-# Re-export formatting & command helpers for callers/tests.
-STYLE_CAT_LATEX = hm.STYLE_CAT_LATEX
-STYLE_CAT_PLAIN = hm.STYLE_CAT_PLAIN
-STYLE_MINIMAL = hm.STYLE_MINIMAL
-DEFAULT_GREETING_LINE = hm.DEFAULT_GREETING_LINE
-PLAIN_GREETING_LINE = hm.PLAIN_GREETING_LINE
+if TYPE_CHECKING:
+    import sqlite3
+    from plugins.harnesses import HarnessPlugin, NormalizedEvent
+
 DEFAULT_TOKEN_WARN_THRESHOLD = 150_000
-resolve_reply_style = hm.resolve_reply_style
-read_instance_header = hm.read_instance_header
-format_session_title = hm.format_session_title
-parse_dev_lead_command_with_role = hm.parse_dev_lead_command_with_role
+
+# Lazy re-exports from `hooks.messages` to avoid pulling in `plugins.harnesses` on cold/empty invocations.
+_LAZY_HM_EXPORTS: frozenset[str] = frozenset({
+    "STYLE_CAT_LATEX",
+    "STYLE_CAT_PLAIN",
+    "STYLE_MINIMAL",
+    "DEFAULT_GREETING_LINE",
+    "PLAIN_GREETING_LINE",
+    "resolve_reply_style",
+    "read_instance_header",
+    "format_session_title",
+    "parse_dev_lead_command_with_role",
+})
 
 FALLBACK_RECOVERY_RULES: list[str] = [
     "2. 主对话按上下文噪音与耗时分流：已有结论直接回答，查状态（分支/HEAD/工作区是否干净/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）主对话直接做；高噪音读取（跨文件检索/全仓摸底/翻大段日志/看视频/根因深挖）、耗时刷屏操作（构建/全量测试/打包/模拟器操控与录屏）、正式写码与多任务并行（多文件开发/重构/写测试与文档/并发多线）及独立审查与验收复核必须委托子代理，仍走 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 双文件交付并仅回传简报。",
@@ -44,12 +51,38 @@ FALLBACK_RECOVERY_RULES: list[str] = [
 ]
 
 
+def _hm():
+    from hooks import messages as hm_mod
+    return hm_mod
+
+
+def _hls():
+    from hooks import layer_sync as hls_mod
+    return hls_mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "hm":
+        val = _hm()
+        globals()["hm"] = val
+        return val
+    if name == "hls":
+        val = _hls()
+        globals()["hls"] = val
+        return val
+    if name in _LAZY_HM_EXPORTS:
+        val = getattr(_hm(), name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def load_recovery_rules(skill_path: Path | None = None) -> list[str]:
-    return hm.load_recovery_rules(FALLBACK_RECOVERY_RULES, skill_path=skill_path)
+    return _hm().load_recovery_rules(FALLBACK_RECOVERY_RULES, skill_path=skill_path)
 
 
 def _has_existing_state(home: Path) -> bool:
-    return (home / core.DB_FILENAME).is_file()
+    return (home / cu.DB_FILENAME).is_file()
 
 
 def _is_new_command(user_input: str, scan: dict[str, Any], hs: dict[str, Any]) -> bool:
@@ -99,7 +132,7 @@ def _drain_inbox_msg(conn: sqlite3.Connection, home: Path, lead: str) -> str | N
     if not items:
         return None
     core.append_event(conn, home, lead, "inbox_delivered", {"count": len(items), "ids": [i["id"] for i in items]}, bump=False)
-    return hm.format_inbox_message(lead, items)
+    return _hm().format_inbox_message(lead, items)
 
 
 def _check_handoff(
@@ -121,13 +154,14 @@ def _run_compact(
     lead: str, binding: dict[str, Any], hs: dict[str, Any], scan: dict[str, Any], *,
     manual_bind: bool, pending_boundary_consume: bool = False,
 ) -> str:
-    health, inst = core.evaluate_instance_health(conn, home, lead), (core.get_instance(conn, lead) or {})
+    hm, hls = _hm(), _hls()
+    health, inst = core.evaluate_instance_health(conn, home, lead, emit_stalled_events=True), (core.get_instance(conn, lead) or {})
     prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
     layers = core.collect_rule_layers(
         home, cwd=ev.cwd, instance=inst, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
     )
-    style = resolve_reply_style(prefs_text, local_text=layers["local"]["text"], supports_katex=ev.supports_katex)
-    title = format_session_title(lead, inst.get("header", ""), style=style)
+    style = hm.resolve_reply_style(prefs_text, local_text=layers["local"]["text"], supports_katex=ev.supports_katex)
+    title = hm.format_session_title(lead, inst.get("header", ""), style=style)
     confirmed = _is_rename_confirmed(conn, home, ev, lead, title, binding)
     needs_rename = manual_bind and (not confirmed) and (hs.get("rename_prompted_for") != lead)
     hs.update({
@@ -198,17 +232,18 @@ def _handle_post_compact(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path)
 
 
 def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> dict[str, Any]:
+    hm, hls = _hm(), _hls()
     empty_out = plugin.format_pre_invocation_output([], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
     if ev.invocation_num != 0 or not ev.session_id:
         return empty_out
-    if not _has_existing_state(home) and not parse_dev_lead_command_with_role(ev.user_input)[0]:
+    if not _has_existing_state(home) and not hm.parse_dev_lead_command_with_role(ev.user_input)[0]:
         return empty_out
     conn = core.open_db(home)
     try:
         names = {i["name"] for i in core.list_instances(conn)}
         binding = _resolve_binding(conn, home, ev)
         bound = binding["lead_name"] if binding else ""
-        is_cmd, req_name, req_role = parse_dev_lead_command_with_role(ev.user_input, names)
+        is_cmd, req_name, req_role = hm.parse_dev_lead_command_with_role(ev.user_input, names)
         if not bound and not is_cmd:
             return empty_out
         hs = dict(binding["hook_state"]) if binding else {}
@@ -230,11 +265,11 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
                 return plugin.format_pre_invocation_output([hm.build_picker_message(conn, home, ev)], raw_event_name=ev.raw_event_name, event_kind=ev.kind)
             prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
             local_doc = core.load_local_rules(home)
-            style = resolve_reply_style(prefs_text, local_text=local_doc["text"], supports_katex=ev.supports_katex)
+            style = hm.resolve_reply_style(prefs_text, local_text=local_doc["text"], supports_katex=ev.supports_katex)
             existing = core.get_instance(conn, target)
             created = existing is None
             if created:
-                hdr = DEFAULT_GREETING_LINE if style == STYLE_CAT_LATEX else (PLAIN_GREETING_LINE if style == STYLE_CAT_PLAIN else "")
+                hdr = hm.DEFAULT_GREETING_LINE if style == hm.STYLE_CAT_LATEX else (hm.PLAIN_GREETING_LINE if style == hm.STYLE_CAT_PLAIN else "")
                 role = req_role or cu.ROLE_LEAD
                 scope = "全局总管（按注册表路由跨端大需求、监控各领域大管家健康度并统一收口）" if role == cu.ROLE_META else ""
                 existing = core.upsert_instance(conn, home, target, role=role, scope=scope, repos=[ev.cwd] if ev.cwd else [], header=hdr, workspace=ev.cwd)
@@ -242,11 +277,11 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
                 existing = core.upsert_instance(conn, home, target, role=req_role)
             core.claim_owner(conn, home, target, ev.session_id, harness=ev.harness, cwd=ev.cwd, bind=False)
             reason = "create" if created else ("reattach" if target == bound else "takeover")
-            title = format_session_title(target, existing.get("header", ""), style=style)
+            title = hm.format_session_title(target, existing.get("header", ""), style=style)
             already_confirmed = bool(binding and binding.get("renamed_for") == target)
             title_synced = (not already_confirmed) and bool(ev.session_title and ev.session_title == title)
             needs_rename = not (already_confirmed or title_synced)
-            health = core.evaluate_instance_health(conn, home, target)
+            health = core.evaluate_instance_health(conn, home, target, emit_stalled_events=True)
             layers = core.collect_rule_layers(
                 home, cwd=ev.cwd, instance=existing, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
             )
@@ -279,8 +314,8 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         layers = core.collect_rule_layers(
             home, cwd=ev.cwd, instance=inst, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
         )
-        style = resolve_reply_style(prefs_text, local_text=layers["local"]["text"], supports_katex=ev.supports_katex)
-        title = format_session_title(bound, inst.get("header", ""), style=style)
+        style = hm.resolve_reply_style(prefs_text, local_text=layers["local"]["text"], supports_katex=ev.supports_katex)
+        title = hm.format_session_title(bound, inst.get("header", ""), style=style)
         confirmed = _is_rename_confirmed(conn, home, ev, bound, title, binding)
         manual_bind, compacted = hs.get("initialized_lead") != bound, scan["max_checkpoint_step"] > int(hs.get("last_checkpoint_step", -1))
         if hs.get("pending_compact_boundary_consume"):
@@ -288,7 +323,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             if compacted:
                 hs["last_checkpoint_step"] = scan["max_checkpoint_step"]
                 compacted = False
-        health = core.evaluate_instance_health(conn, home, bound)
+        health = core.evaluate_instance_health(conn, home, bound, emit_stalled_events=True)
 
         if manual_bind and not compacted:
             hs.update({
@@ -347,7 +382,33 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
         conn.close()
 
 
+def _is_pre_tool_payload(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    for key in ("hookEventName", "hook_event_name", "event", "eventName"):
+        val = str(payload.get(key) or "").strip().lower().replace("_", "").replace("-", "")
+        if val in ("pretooluse", "pretool"):
+            return True
+    return False
+
+
+def _is_security_block_exception(exc: BaseException) -> bool:
+    return type(exc).__name__ in ("GateSecurityError", "WorkspaceTrustError")
+
+
+def _format_pre_tool_deny_fallback(reason: str, payload: Any = None, harness: str | None = None) -> dict[str, Any]:
+    try:
+        from plugins.harnesses import detect_plugin
+
+        plugin = detect_plugin(payload if isinstance(payload, dict) else None, cli_hint=harness)
+        return plugin.format_pre_tool_use_output("DENY", reason)
+    except Exception:
+        return {"decision": "deny", "permission": "deny", "continue": False, "reason": reason}
+
+
 def process_hook_payload(payload: dict[str, Any], home: Path | None = None, harness: str | None = None) -> dict[str, Any]:
+    from plugins.harnesses import detect_plugin
+
     resolved_home = cu.resolve_home(home)
     plugin = detect_plugin(payload, cli_hint=harness)
     ev = plugin.parse_event(payload)
@@ -376,13 +437,29 @@ def parse_cli_args(argv: list[str] | None = None) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     cu.configure_utf8_stdio()
+    explicit: str | None = None
+    payload: Any = None
     try:
         explicit = parse_cli_args(argv)
         raw = sys.stdin.read()
-        payload = json.loads(raw) if raw.strip() else None
+        if not raw.strip():
+            print("{}")
+            return 0
+        payload = json.loads(raw)
         out = process_hook_payload(payload, harness=explicit) if isinstance(payload, dict) else {}
         print(json.dumps(out, ensure_ascii=False))
-    except Exception:
+    except Exception as exc:
+        if _is_pre_tool_payload(payload):
+            print(f"[dev-lead-hook] PreToolUse error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            if _is_security_block_exception(exc):
+                deny_out = _format_pre_tool_deny_fallback(str(exc), payload=payload, harness=explicit)
+                print(json.dumps(deny_out, ensure_ascii=False))
+                return 0
+            if os.environ.get("DEV_LEAD_GATE_STRICT", "").strip() == "1":
+                deny_reason = f"PreToolUse 安全检查异常（DEV_LEAD_GATE_STRICT=1 严格模式已拦截）：{exc}"
+                deny_out = _format_pre_tool_deny_fallback(deny_reason, payload=payload, harness=explicit)
+                print(json.dumps(deny_out, ensure_ascii=False))
+                return 0
         print("{}")
     return 0
 
