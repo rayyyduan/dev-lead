@@ -546,6 +546,9 @@ class TestW2InstallSidecarReload(unittest.TestCase):
                 "ANTIGRAVITY_CONFIG_DIR": str(cfg_dir),
                 "DEV_LEAD_HOME": str(dl_home),
             }
+            env.pop("DEV_LEAD_NO_RELOAD_SIDECAR", None)
+            env.pop("DEV_LEAD_FORCE_RELOAD_SIDECAR", None)
+            force_env = {**env, "DEV_LEAD_FORCE_RELOAD_SIDECAR": "1"}
 
             p_target = subprocess.Popen(["node", "server.mjs"], cwd=str(panel_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             p_other = subprocess.Popen(["node", "server.mjs"], cwd=str(other_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -554,20 +557,33 @@ class TestW2InstallSidecarReload(unittest.TestCase):
                 self.assertIsNone(p_target.poll())
                 self.assertIsNone(p_other.poll())
 
-                # 1. With `--no-reload-sidecar`: neither process is signaled.
-                r_skip = subprocess.run(
-                    ["bash", str(fake_repo / "install.sh"), "--link-plugin", "--no-reload-sidecar"],
+                # 0. Sandboxed config/home WITHOUT DEV_LEAD_FORCE_RELOAD_SIDECAR=1: MUST skip reload!
+                r_sandbox = subprocess.run(
+                    ["bash", str(fake_repo / "install.sh"), "--link-plugin"],
                     env=env, capture_output=True, text=True, check=False,
                 )
+                self.assertEqual(r_sandbox.returncode, 0, r_sandbox.stderr + r_sandbox.stdout)
+                self.assertNotIn("Reloaded dev-lead-panel sidecar", r_sandbox.stdout)
+                time.sleep(0.15)
+                self.assertIsNone(p_target.poll(), "Sandboxed install must not signal sidecar processes by default!")
+                self.assertIsNone(p_other.poll())
+
+                # 1. With `--no-reload-sidecar` (even with DEV_LEAD_FORCE_RELOAD_SIDECAR=1): neither process is signaled.
+                r_skip = subprocess.run(
+                    ["bash", str(fake_repo / "install.sh"), "--link-plugin", "--no-reload-sidecar"],
+                    env=force_env, capture_output=True, text=True, check=False,
+                )
                 self.assertEqual(r_skip.returncode, 0, r_skip.stderr + r_skip.stdout)
+                self.assertNotIn("Reloaded dev-lead-panel sidecar", r_skip.stdout)
                 time.sleep(0.15)
                 self.assertIsNone(p_target.poll())
                 self.assertIsNone(p_other.poll())
 
-                # 2. Without `--no-reload-sidecar`: ONLY the matching panel cwd process gets SIGTERM; unrelated stays alive!
+                # 2. With DEV_LEAD_FORCE_RELOAD_SIDECAR=1 and without `--no-reload-sidecar`:
+                #    ONLY the matching panel cwd process gets SIGTERM; unrelated stays alive!
                 r_reload = subprocess.run(
                     ["bash", str(fake_repo / "install.sh"), "--link-plugin"],
-                    env=env, capture_output=True, text=True, check=False,
+                    env=force_env, capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(r_reload.returncode, 0, r_reload.stderr + r_reload.stdout)
                 self.assertIn("Reloaded dev-lead-panel sidecar", r_reload.stdout)

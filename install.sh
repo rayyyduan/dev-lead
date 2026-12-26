@@ -6,6 +6,7 @@ LINK_PLUGIN="${DEV_LEAD_LINK_PLUGIN:-0}"
 NATIVE_HOOK="${DEV_LEAD_NATIVE_HOOK:-0}"
 NO_MCP="${DEV_LEAD_NO_MCP:-0}"
 NO_RELOAD_SIDECAR="${DEV_LEAD_NO_RELOAD_SIDECAR:-0}"
+FORCE_RELOAD_SIDECAR="${DEV_LEAD_FORCE_RELOAD_SIDECAR:-0}"
 HARNESS_SPEC="${DEV_LEAD_HARNESS:-auto}"
 
 usage() {
@@ -95,9 +96,47 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+is_real_host_install_target() {
+  python3 - "${HOME:-}" "${CONFIG_DIR}" "${DEV_LEAD_HOME_DIR}" <<'PY'
+import os, pwd, sys
+
+home_env, config_dir, dev_lead_home = sys.argv[1], sys.argv[2], sys.argv[3]
+if not home_env or not config_dir or not dev_lead_home:
+    sys.exit(1)
+try:
+    real_home = pwd.getpwuid(os.getuid()).pw_dir
+except Exception:
+    sys.exit(1)
+if not real_home:
+    sys.exit(1)
+
+
+def norm(path: str) -> str:
+    return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
+
+
+real_home_norm = norm(real_home)
+expected_cfg = norm(os.path.join(real_home_norm, ".gemini", "config"))
+expected_dl = norm(os.path.join(real_home_norm, ".local", "share", "dev-lead"))
+ok = (
+    norm(home_env) == real_home_norm
+    and norm(config_dir) == expected_cfg
+    and norm(dev_lead_home) == expected_dl
+)
+sys.exit(0 if ok else 1)
+PY
+}
+
 reload_panel_sidecar() {
   if [ "${NO_RELOAD_SIDECAR}" = "1" ]; then
     return 0
+  fi
+  # Only signal the host Sidecar when installing into the real OS user's default
+  # Antigravity config and dev-lead home (unless explicitly forced for testing).
+  if [ "${FORCE_RELOAD_SIDECAR}" != "1" ]; then
+    if ! is_real_host_install_target; then
+      return 0
+    fi
   fi
   if ! command -v lsof >/dev/null 2>&1 || ! command -v ps >/dev/null 2>&1; then
     return 0

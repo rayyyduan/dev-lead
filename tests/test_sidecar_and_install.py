@@ -398,6 +398,8 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             "DEV_LEAD_LINK_PLUGIN",
             "DEV_LEAD_HARNESS",
             "DEV_LEAD_PANEL_PORT",
+            "DEV_LEAD_NO_RELOAD_SIDECAR",
+            "DEV_LEAD_FORCE_RELOAD_SIDECAR",
             "ANTIGRAVITY_SIDECAR_WEB_PORT",
             "ANTIGRAVITY_SIDECAR_UI_TOKEN",
         ):
@@ -1119,6 +1121,157 @@ class InstallUninstallSandboxTest(unittest.TestCase):
             self.assertNotIn("dev-lead-hook.py", codex_cfg.read_text(encoding="utf-8"))
             self.assertFalse(claude_skill.exists() or claude_skill.is_symlink())
             self.assertFalse(codex_skill.exists() or codex_skill.is_symlink())
+
+    @staticmethod
+    def _find_host_sidecar_pids() -> set[int]:
+        """Return PIDs of currently running real-repo dev-lead-panel sidecars (if any)."""
+        panel_cwd = str((REPO_ROOT / "plugins" / "dev-lead-panel" / "sidecars" / "panel").resolve())
+        ps_res = subprocess.run(
+            ["ps", "-eww", "-o", "pid=,args="],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ps_res.returncode != 0:
+            return set()
+        pids: set[int] = set()
+        for raw_line in ps_res.stdout.splitlines():
+            line = raw_line.strip()
+            if not line or "server.mjs" not in line:
+                continue
+            parts = line.split(None, 1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                continue
+            pid = int(parts[0])
+            args = parts[1]
+            if not re.search(
+                r"(Antigravity Helper|(^|[\s/])node)\s+(\S+\s+)*(\S*/)?server\.mjs(\s|$)",
+                args,
+            ):
+                continue
+            lsof_res = subprocess.run(
+                ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            cwd_lines = [ln[1:] for ln in lsof_res.stdout.splitlines() if ln.startswith("n")]
+            if cwd_lines and os.path.realpath(cwd_lines[0]) == panel_cwd:
+                pids.add(pid)
+        return pids
+
+    def test_sandboxed_install_link_plugin_never_reloads_host_sidecar(self) -> None:
+        import pwd
+
+        real_home = pwd.getpwuid(os.getuid()).pw_dir
+        pids_before = self._find_host_sidecar_pids()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sentinel_log = root / "sentinel-calls.log"
+            sentinel_bin = root / "sentinel-bin"
+            sentinel_bin.mkdir(parents=True)
+            for tool_name in ("lsof", "ps", "kill"):
+                wrapper = sentinel_bin / tool_name
+                wrapper.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'printf "%s %s\\n" {shlex.quote(tool_name)} "$*" >> {shlex.quote(str(sentinel_log))}\n'
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                wrapper.chmod(0o755)
+
+            # 1) End-to-end `install.sh --link-plugin` with fake HOME (default CONFIG_DIR/DEV_LEAD_HOME under fake HOME)
+            fake_home_1 = root / "fake-home-1"
+            fake_home_1.mkdir()
+            env_fake_home = self._clean_sandbox_env(fake_home_1)
+            env_fake_home_sentinel = {**env_fake_home, "PATH": f"{sentinel_bin}:{env_fake_home.get('PATH', '')}"}
+            res_1 = subprocess.run(
+                ["bash", str(INSTALL_SH), "--harness", "antigravity", "--link-plugin"],
+                env=env_fake_home_sentinel,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("Reloaded dev-lead-panel sidecar", res_1.stdout)
+            self.assertFalse(
+                sentinel_log.exists(),
+                f"Sandboxed fake-HOME install must not invoke ps/lsof/kill, got: "
+                f"{sentinel_log.read_text(encoding='utf-8') if sentinel_log.exists() else ''}",
+            )
+
+            # 2) End-to-end `install.sh --link-plugin` with custom ANTIGRAVITY_CONFIG_DIR + custom DEV_LEAD_HOME
+            fake_home_2 = root / "fake-home-2"
+            fake_home_2.mkdir()
+            custom_cfg = root / "custom-agy-cfg"
+            custom_dl = root / "custom-dl-home"
+            env_custom = self._clean_sandbox_env(fake_home_2)
+            env_custom["ANTIGRAVITY_CONFIG_DIR"] = str(custom_cfg)
+            env_custom["DEV_LEAD_HOME"] = str(custom_dl)
+            env_custom_sentinel = {**env_custom, "PATH": f"{sentinel_bin}:{env_custom.get('PATH', '')}"}
+            res_2 = subprocess.run(
+                ["bash", str(INSTALL_SH), "--harness", "antigravity", "--link-plugin"],
+                env=env_custom_sentinel,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("Reloaded dev-lead-panel sidecar", res_2.stdout)
+            self.assertFalse(sentinel_log.exists(), "Custom config/dev-lead-home install must not invoke ps/lsof/kill")
+
+            # Also run once with real PATH to verify real host Sidecar PID(s) remain untouched.
+            res_real_path = subprocess.run(
+                ["bash", str(INSTALL_SH), "--harness", "antigravity", "--link-plugin"],
+                env=env_custom,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("Reloaded dev-lead-panel sidecar", res_real_path.stdout)
+
+            # 3) Unit-check the gate directly when real OS HOME is kept, but EITHER CONFIG_DIR OR DEV_LEAD_HOME differs
+            #    (extracted read-only so real ~/.gemini/config and ~/.local/share/dev-lead are never modified).
+            install_src = INSTALL_SH.read_text(encoding="utf-8")
+            fn_start = install_src.index("is_real_host_install_target()")
+            fn_end = install_src.index("\nif [ -f \"${INSTALLER_PY}\" ]; then")
+            fn_block = install_src[fn_start:fn_end]
+
+            for label, cfg_val, dl_val in (
+                ("real-home + custom-config-dir", str(custom_cfg), str(Path(real_home) / ".local" / "share" / "dev-lead")),
+                ("real-home + custom-dev-lead-home", str(Path(real_home) / ".gemini" / "config"), str(custom_dl)),
+            ):
+                gate_script = (
+                    "set -euo pipefail\n"
+                    f"SCRIPT_DIR={shlex.quote(str(REPO_ROOT))}\n"
+                    f"CONFIG_DIR={shlex.quote(cfg_val)}\n"
+                    f"PLUGIN_DST={shlex.quote(str(Path(cfg_val) / 'plugins' / 'dev-lead-panel'))}\n"
+                    f"DEV_LEAD_HOME_DIR={shlex.quote(dl_val)}\n"
+                    "LINK_PLUGIN=1\n"
+                    "NO_RELOAD_SIDECAR=0\n"
+                    "FORCE_RELOAD_SIDECAR=0\n"
+                    f"{fn_block}\n"
+                    "reload_panel_sidecar\n"
+                )
+                gate_env = dict(os.environ)
+                gate_env["HOME"] = real_home
+                gate_env["PATH"] = f"{sentinel_bin}:{os.environ.get('PATH', '')}"
+                gate_res = subprocess.run(
+                    ["bash", "-c", gate_script],
+                    env=gate_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertNotIn("Reloaded dev-lead-panel sidecar", gate_res.stdout, label)
+                self.assertFalse(sentinel_log.exists(), f"{label} must skip before ps/lsof/kill")
+
+        pids_after = self._find_host_sidecar_pids()
+        self.assertEqual(
+            pids_before,
+            pids_after,
+            f"Real host dev-lead-panel Sidecar PIDs MUST NOT churn during sandboxed install tests: "
+            f"before={pids_before}, after={pids_after}",
+        )
 
 
 if __name__ == "__main__":
