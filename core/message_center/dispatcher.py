@@ -168,28 +168,12 @@ def _compute_backoff_ms(attempt_count: int, *, retry_after_ms: int | None = None
 
 def format_agent_prompt(envelope: Envelope, *, reply_token: str = "") -> str:
     text = str((envelope.content or {}).get("text") or "").strip()
-    meta_lines = [
-        "---",
-        "Message Center 通信元数据",
-        f"来源: {envelope.sender_endpoint}",
-        f"请求类型: {envelope.kind}",
-        f"requestId: {envelope.correlation_id}",
-        f"messageId: {envelope.message_id}",
-    ]
+    tail_lines = [f"[from={envelope.sender_endpoint} requestId: {envelope.correlation_id}]"]
     if envelope.reply_policy == "reply_expected" and reply_token:
-        meta_lines.append(f"replyToken: {reply_token}")
-    if envelope.reply_policy == "reply_expected":
-        if reply_token:
-            meta_lines.append(
-                f"处理完成后，请调用 devlead_message_reply，使用 requestId={envelope.correlation_id} 与 replyToken={reply_token} 提交面向请求者的最终回复。"
-            )
-        else:
-            meta_lines.append(
-                f"处理完成后，请调用 devlead_message_reply，使用 requestId={envelope.correlation_id} 提交面向请求者的最终回复。"
-            )
+        tail_lines.append(f"replyToken: {reply_token}")
     if text:
-        return "\n".join([text, "", *meta_lines])
-    return "\n".join(meta_lines)
+        return "\n".join([text, "", *tail_lines])
+    return "\n".join(tail_lines)
 
 
 class MessageDispatcher:
@@ -505,6 +489,27 @@ class MessageDispatcher:
         )
         return {"deliveryId": delivery.delivery_id, "dispatched": False, "state": next_st}
 
+    def _mark_reconciled_completed(
+        self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int,
+    ) -> None:
+        with tx(conn):
+            update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="completed", now_ms_val=ts)
+            revoke_worker_session(conn, inv.invocation_id)
+            if delivery.state in ("unknown", "submitted", "accepted"):
+                transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="completed", now_ms_val=ts)
+
+    def _mark_reconciled_failed(
+        self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, err_code: str, ts: int,
+    ) -> None:
+        with tx(conn):
+            update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="failed", now_ms_val=ts)
+            revoke_worker_session(conn, inv.invocation_id)
+            if delivery.state in ("unknown", "submitted", "accepted"):
+                transition_delivery(
+                    conn, delivery.delivery_id, expected_states=(delivery.state,),
+                    target_state="failed", last_error_code=err_code, now_ms_val=ts,
+                )
+
     def reconcile_stale(self, conn: sqlite3.Connection, *, now_ms_val: int | None = None) -> dict[str, int]:
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
         reclaimed = reconciled_running = reconciled_requeued = reconciled_completed = reconciled_failed = 0
@@ -561,25 +566,23 @@ class MessageDispatcher:
                     if env is not None and self._on_structured_completion is not None and st.reply_text:
                         self._on_structured_completion(conn, inv, delivery, env, SubmissionReceipt(ok=True, state="completed", reply_text=st.reply_text))
                     else:
-                        with tx(conn):
-                            update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="completed", now_ms_val=ts)
-                            revoke_worker_session(conn, inv.invocation_id)
-                            if delivery.state in ("unknown", "submitted", "accepted"):
-                                transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="completed", now_ms_val=ts)
+                        self._mark_reconciled_completed(conn, inv, delivery, ts)
                     reconciled_completed += 1
-                elif st.state == "failed" or st.state == "runtime_lost" or age_ms >= self.invocation_ttl_ms or (st.state == "idle" and age_ms >= self.idle_grace_ms):
+                elif st.state == "idle" and age_ms >= self.idle_grace_ms:
+                    env = get_message(conn, delivery.message_id)
+                    if env is not None and env.reply_policy == "no_reply":
+                        self._mark_reconciled_completed(conn, inv, delivery, ts)
+                        reconciled_completed += 1
+                    else:
+                        err_code = "INVOCATION_TIMEOUT" if age_ms >= self.invocation_ttl_ms else "INVOCATION_ORPHANED"
+                        self._mark_reconciled_failed(conn, inv, delivery, err_code, ts)
+                        reconciled_failed += 1
+                elif st.state == "failed" or st.state == "runtime_lost" or age_ms >= self.invocation_ttl_ms:
                     err_code = (
                         "INVOCATION_TIMEOUT" if age_ms >= self.invocation_ttl_ms
                         else ("RECONCILE_FAILED" if st.state == "failed" else "INVOCATION_ORPHANED")
                     )
-                    with tx(conn):
-                        update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="failed", now_ms_val=ts)
-                        revoke_worker_session(conn, inv.invocation_id)
-                        if delivery.state in ("unknown", "submitted", "accepted"):
-                            transition_delivery(
-                                conn, delivery.delivery_id, expected_states=(delivery.state,),
-                                target_state="failed", last_error_code=err_code, now_ms_val=ts,
-                            )
+                    self._mark_reconciled_failed(conn, inv, delivery, err_code, ts)
                     reconciled_failed += 1
             except KernelError:
                 # Concurrent reply()/complete() won the CAS race on this item; continue reconciling the rest.

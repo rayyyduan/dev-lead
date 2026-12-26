@@ -44,6 +44,7 @@ from core.message_center.store import (
     get_delivery,
     get_invocation,
     list_deliveries,
+    list_invocations,
     list_messages,
     list_runtime_records,
     transition_delivery,
@@ -1344,32 +1345,24 @@ class TestReviewFixRegressions(unittest.TestCase):
             reply_policy="reply_expected",
         )
         prompt = format_agent_prompt(env_reply, reply_token="tok-abc")
-        self.assertTrue(prompt.startswith("请帮忙排查 CI 失败\n\n---\nMessage Center 通信元数据\n"))
-        body_part, sep, meta_part = prompt.partition("\n\n---\n")
-        self.assertEqual(body_part, "请帮忙排查 CI 失败")
-        self.assertEqual(sep, "\n\n---\n")
         self.assertEqual(
-            meta_part.splitlines(),
-            [
-                "Message Center 通信元数据",
-                "来源: lead:大总管",
-                "请求类型: lead.consult",
-                "requestId: req-prompt-1",
-                "messageId: msg-prompt-1",
-                "replyToken: tok-abc",
-                "处理完成后，请调用 devlead_message_reply，使用 requestId=req-prompt-1 与 replyToken=tok-abc 提交面向请求者的最终回复。",
-            ],
+            prompt,
+            "请帮忙排查 CI 失败\n\n[from=lead:大总管 requestId: req-prompt-1]\nreplyToken: tok-abc",
         )
+        self.assertNotIn("调用", prompt)
+        self.assertNotIn("call", prompt.lower())
 
-        # reply_expected without token
+        # reply_expected without token stays 1 compact line with zero tool-call lecture
         prompt_no_tok = format_agent_prompt(env_reply)
-        self.assertNotIn("replyToken:", prompt_no_tok)
-        self.assertIn(
-            "处理完成后，请调用 devlead_message_reply，使用 requestId=req-prompt-1 提交面向请求者的最终回复。",
+        self.assertEqual(
             prompt_no_tok,
+            "请帮忙排查 CI 失败\n\n[from=lead:大总管 requestId: req-prompt-1]",
         )
+        self.assertNotIn("replyToken:", prompt_no_tok)
+        self.assertNotIn("调用", prompt_no_tok)
+        self.assertNotIn("call", prompt_no_tok.lower())
 
-        # no_reply omits reply instruction and token
+        # no_reply omits replyToken and keeps single-line footer
         env_no_reply = Envelope(
             message_id="msg-prompt-2",
             thread_id="thr-2",
@@ -1384,11 +1377,14 @@ class TestReviewFixRegressions(unittest.TestCase):
             reply_policy="no_reply",
         )
         prompt_nr = format_agent_prompt(env_no_reply, reply_token="ignored")
-        self.assertTrue(prompt_nr.startswith("构建已完成\n\n---\nMessage Center 通信元数据\n"))
+        self.assertEqual(
+            prompt_nr,
+            "构建已完成\n\n[from=system:watcher requestId: req-prompt-2]",
+        )
         self.assertNotIn("replyToken:", prompt_nr)
         self.assertNotIn("devlead_message_reply", prompt_nr)
 
-        # empty body starts directly with metadata divider
+        # empty body starts directly with compact metadata line
         env_empty = Envelope(
             message_id="msg-prompt-3",
             thread_id="thr-3",
@@ -1403,7 +1399,56 @@ class TestReviewFixRegressions(unittest.TestCase):
             reply_policy="no_reply",
         )
         prompt_empty = format_agent_prompt(env_empty)
-        self.assertTrue(prompt_empty.startswith("---\nMessage Center 通信元数据\n"))
+        self.assertEqual(prompt_empty, "[from=system:watcher requestId: req-prompt-3]")
+
+    def test_reconcile_stale_completes_idle_no_reply_without_orphaning(self) -> None:
+        mgr = RuntimeManager()
+        reg = mgr.registry.register(
+            harness="antigravity", boot_id="b-nr", window_id="w-nr", pid=401,
+            capabilities=["session.inspect", "session.inject"],
+            transport_invoke=lambda req: SubmissionReceipt(ok=True, state="accepted"),
+        )
+        mgr.registry.update_sessions(
+            reg.runtime_id, reg.runtime_epoch,
+            [{"sessionId": "sess-nr-1", "projectId": "p-nr", "state": "idle"}],
+        )
+        claim_owner(self.conn, self.home, "dev-lead-core", "sess-nr-1", harness="antigravity")
+
+        center = MessageCenter(self.home, runtime_manager=mgr, dispatch_on_write=True)
+        meta = ActorContext(actor_type="lead_session", authenticated=True, lead_name="大总管")
+        sent_nr = center.send(
+            meta,
+            SendRequest(to_lead="dev-lead-core", kind="lead.report", text="仅同步进度", reply_policy="no_reply"),
+            conn=self.conn,
+        )
+        self.assertEqual(sent_nr.state, "accepted")
+
+        # Past idle_grace_ms (with live runtime heartbeat), idle session means no_reply delivery finished cleanly -> completed (not INVOCATION_ORPHANED).
+        future_ts = now_ms() + 60_000
+        mgr.registry.heartbeat(reg.runtime_id, reg.runtime_epoch, now_ms_val=future_ts)
+        stats = center.reconcile_stale(conn=self.conn, now_ms_val=future_ts)
+        self.assertEqual(stats["reconciledCompleted"], 1)
+        self.assertEqual(stats["reconciledFailed"], 0)
+        del_row = get_delivery(self.conn, sent_nr.delivery_id)
+        self.assertEqual(del_row.state, "completed")
+        self.assertIsNone(del_row.last_error_code)
+        invs = list_invocations(self.conn, delivery_id=sent_nr.delivery_id)
+        self.assertEqual(invs[0].state, "completed")
+
+        # Verify reply_expected still transitions to failed / INVOCATION_ORPHANED when idle past grace.
+        sent_req = center.send(
+            meta,
+            SendRequest(to_lead="dev-lead-core", kind="lead.consult", text="需回复任务", reply_policy="reply_expected"),
+            conn=self.conn,
+        )
+        self.assertEqual(sent_req.state, "accepted")
+        future_ts2 = now_ms() + 60_000
+        mgr.registry.heartbeat(reg.runtime_id, reg.runtime_epoch, now_ms_val=future_ts2)
+        stats_req = center.reconcile_stale(conn=self.conn, now_ms_val=future_ts2)
+        self.assertEqual(stats_req["reconciledFailed"], 1)
+        req_row = get_delivery(self.conn, sent_req.delivery_id)
+        self.assertEqual(req_row.state, "failed")
+        self.assertEqual(req_row.last_error_code, "INVOCATION_ORPHANED")
 
 
 if __name__ == "__main__":
