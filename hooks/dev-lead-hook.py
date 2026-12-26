@@ -281,6 +281,12 @@ def _sanitize_injected_context(text: str) -> str:
     return _HOOK_KV_SECRET_RE.sub(_mask_kv, sanitized)
 
 
+def _is_message_center_injected(text: str) -> bool:
+    if not text:
+        return False
+    return ("[from=" in text and "requestId:" in text) or ("Message Center 通信" in text)
+
+
 def _run_pre_turn_recall_and_guards(
     conn: sqlite3.Connection,
     home: Path,
@@ -332,26 +338,24 @@ def _run_pre_turn_recall_and_guards(
     except Exception:
         pass
 
-    try:
-        from core.memory_guard import detect_memory_candidates
-        candidates = detect_memory_candidates(
-            query_text,
-            lead_name=lead,
-            source_ref=f"session:{ev.session_id}",
-            max_candidates=1,
-        )
-        if candidates:
-            cand = candidates[0]
-            raw_title = str(cand.get("title") or "")
-            safe_title = _sanitize_injected_context(raw_title)
-            if safe_title and safe_title == raw_title:
-                hint_line = (
-                    f"[dev-lead 记忆候选提示 | 实例={lead}] 检测到明确偏好/红线（{cand['kind']}）：「{safe_title}」；"
-                    f"如需记入长期记忆，可调 `devlead_memory_add`（附 `source_ref: session:{ev.session_id}`）。"
-                )
-                msgs.append(_sanitize_injected_context(hint_line))
-    except Exception:
-        pass
+    if not _is_message_center_injected(query_text):
+        try:
+            from core.memory_guard import detect_memory_candidates
+            candidates = detect_memory_candidates(
+                query_text,
+                lead_name=lead,
+                source_ref=f"session:{ev.session_id}",
+                max_candidates=1,
+            )
+            if candidates:
+                cand = candidates[0]
+                raw_title = str(cand.get("title") or "")
+                safe_title = _sanitize_injected_context(raw_title)
+                if safe_title and safe_title == raw_title:
+                    hint_line = f"[dev-lead 记忆候选] {lead}·{cand['kind']}: 「{safe_title}」 (source_ref: session:{ev.session_id})"
+                    msgs.append(_sanitize_injected_context(hint_line))
+        except Exception:
+            pass
 
 
 def _handle_pre_tool(

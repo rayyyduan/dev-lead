@@ -147,14 +147,18 @@ class TestW2PreTurnRecallAndMemoryHints(unittest.TestCase):
         # 2. Turn budget tracker was reset on this new user turn.
         self.assertEqual(tracker.snapshot("pay-ops", "sess-b")["counted_calls"], 0)
 
-        # 3. Single-line lightweight memory candidate hint emitted for explicit user correction.
+        # 3. Single-line lightweight memory candidate hint emitted for explicit user correction (without verbose tool lecture).
         hint_steps = [
             step["systemMessage"]["systemMessage"]
             for step in res_b.get("injectSteps", [])
-            if "[dev-lead 记忆候选提示 | 实例=pay-ops]" in step.get("systemMessage", {}).get("systemMessage", "")
+            if "[dev-lead 记忆候选]" in step.get("systemMessage", {}).get("systemMessage", "")
         ]
         self.assertEqual(len(hint_steps), 1)
         self.assertNotIn("\n", hint_steps[0])
+        self.assertIn("pay-ops", hint_steps[0])
+        self.assertIn("source_ref: session:sess-b", hint_steps[0])
+        self.assertNotIn("devlead_memory_add", hint_steps[0])
+        self.assertNotIn("如需记入", hint_steps[0])
 
         # 4. Ordinary follow-up chat produces zero recall/candidate noise.
         _append_jsonl(self.tr_b, {"step_index": 4, "type": "USER_INPUT", "content": "继续"})
@@ -231,7 +235,40 @@ class TestW2PreTurnRecallAndMemoryHints(unittest.TestCase):
         for secret in raw_secrets:
             self.assertNotIn(secret, injected, f"Secret leaked into Hook injection: {secret}")
         # Candidate hint containing a secret is suppressed completely.
-        self.assertNotIn("[dev-lead 记忆候选提示", injected)
+        self.assertNotIn("[dev-lead 记忆候选", injected)
+
+    def test_pre_turn_skips_memory_candidates_for_message_center_injected_inputs(self) -> None:
+        _append_jsonl(self.tr_a, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead mc-ops"})
+        self._pre_inv(conv_id="sess-mc", art_dir=self.art_a, transcript=self.tr_a, last_input="/dev-lead mc-ops")
+
+        mc_compact = (
+            "记住以后不要用旧脚本，统一改用新 CLI。\n\n"
+            "[from=lead:大总管 requestId: req-mc-1]\n"
+            "replyToken: tok-xyz"
+        )
+        _append_jsonl(self.tr_a, {"step_index": 2, "type": "USER_INPUT", "content": mc_compact})
+        with mock.patch("core.memory_guard.detect_memory_candidates") as mock_detect:
+            res_compact = self._pre_inv(conv_id="sess-mc", art_dir=self.art_a, transcript=self.tr_a, last_input=mc_compact)
+            mock_detect.assert_not_called()
+        self.assertNotIn("[dev-lead 记忆候选", _extract_injected_text(res_compact))
+
+        mc_legacy = "不要再这么干了，改用稳妥方案\n\n---\nMessage Center 通信元数据\nrequestId: req-mc-2"
+        _append_jsonl(self.tr_a, {"step_index": 4, "type": "USER_INPUT", "content": mc_legacy})
+        with mock.patch("core.memory_guard.detect_memory_candidates") as mock_detect:
+            res_legacy = self._pre_inv(conv_id="sess-mc", art_dir=self.art_a, transcript=self.tr_a, last_input=mc_legacy)
+            mock_detect.assert_not_called()
+        self.assertNotIn("[dev-lead 记忆候选", _extract_injected_text(res_legacy))
+
+        # Direct human input still triggers compact single-line hint without verbose lecture.
+        human_msg = "记住以后不要用旧工具，统一改用新方案。"
+        _append_jsonl(self.tr_a, {"step_index": 6, "type": "USER_INPUT", "content": human_msg})
+        res_human = self._pre_inv(conv_id="sess-mc", art_dir=self.art_a, transcript=self.tr_a, last_input=human_msg)
+        injected_human = _extract_injected_text(res_human)
+        self.assertIn("[dev-lead 记忆候选]", injected_human)
+        self.assertNotIn("\n", injected_human)
+        self.assertNotIn("devlead_memory_add", injected_human)
+        self.assertNotIn("如需记入", injected_human)
+        self.assertNotIn("可调", injected_human)
 
 
 class TestW2GateAndServiceTurnGuard(unittest.TestCase):
