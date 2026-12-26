@@ -35,6 +35,10 @@ class AntigravityPlugin(HarnessPlugin):
     aliases = tuple(_CONTRIB.get("aliases") or ("agy",))
     supports_katex = True
     supports_user_markdown = True
+    supports_token_count = True
+    supports_compact_event = False
+    supports_native_session_api = True
+    supports_pre_tool_use_matcher = True
     # Antigravity PreInvocation replays stale lastUserInput on background system-message wakeups.
     reuses_stale_user_input = True
     detect_priority = int(_CONTRIB.get("detectPriority", 10))

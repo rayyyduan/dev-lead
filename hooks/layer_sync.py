@@ -47,6 +47,11 @@ def format_recovery_layers(
     if local.get("text"):
         blocks.append(f"\n--- 本机规则与受保护设备 (local.md · 仅本机生效不同步) ---\n{local['text']}")
 
+    proj = layers.get("project") or {}
+    if proj.get("text"):
+        pid = proj.get("project_id") or "project"
+        blocks.append(f"\n--- 外置项目个人规则 (projects/{pid}/rules.md · {proj.get('path', '')}) ---\n{proj['text']}")
+
     repo = layers.get("repo") or {}
     for section in _format_repo_sections(repo):
         blocks.append("\n" + section)

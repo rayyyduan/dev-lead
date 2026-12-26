@@ -3,6 +3,7 @@ set -euo pipefail
 
 LINK_ALL_CLIENTS="${DEV_LEAD_LINK_ALL_CLIENTS:-0}"
 LINK_PLUGIN="${DEV_LEAD_LINK_PLUGIN:-0}"
+NATIVE_HOOK="${DEV_LEAD_NATIVE_HOOK:-0}"
 HARNESS_SPEC="${DEV_LEAD_HARNESS:-auto}"
 
 usage() {
@@ -17,6 +18,8 @@ Options:
                     (plus ~/.codebuddy skill symlink) even if directories do
                     not exist yet
   --link-plugin     Symlink plugins/dev-lead-panel instead of copying (handy for live repo dev)
+  --native-hook     Build and register the Go native hook binary ($DEV_LEAD_HOME/bin/dev-lead-hook)
+                    for <=10ms UDS hot-path dispatch (falls back to Python when service is stopped)
   -h, --help        Show this help message
 EOF
 }
@@ -45,6 +48,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --link-plugin)
       LINK_PLUGIN=1
+      ;;
+    --native-hook)
+      NATIVE_HOOK=1
       ;;
     -h|--help)
       usage
@@ -89,7 +95,8 @@ if [ -f "${INSTALLER_PY}" ]; then
     --harness-spec "${HARNESS_SPEC}" \
     --link-all-clients "${LINK_ALL_CLIENTS}" \
     --link-plugin "${LINK_PLUGIN}" \
-    --custom-skill-dir "${CUSTOM_SKILL_DIR}"
+    --custom-skill-dir "${CUSTOM_SKILL_DIR}" \
+    --native-hook "${NATIVE_HOOK}"
 fi
 
 # Minimal fallback when install.sh runs inside a stripped test sandbox without plugins/harnesses/.

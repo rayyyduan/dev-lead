@@ -611,7 +611,13 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
         conn.execute("INSERT OR IGNORE INTO meta_kv(key, value, updated_at_ms) VALUES ('rev', '0', ?)", (ts,))
 
 
-def open_db(home: str | Path, *, busy_timeout_ms: int = 5000, kernel_schema_version: int | None = None) -> sqlite3.Connection:
+def open_db(
+    home: str | Path,
+    *,
+    busy_timeout_ms: int = 5000,
+    kernel_schema_version: int | None = None,
+    check_same_thread: bool = True,
+) -> sqlite3.Connection:
     """Open `<home>/dev-lead.db` (0600, WAL, FK=ON, sequential v3 migrations, bidirectional guard)."""
     home_path = resolve_home(home)
     home_path.mkdir(parents=True, exist_ok=True)
@@ -624,7 +630,12 @@ def open_db(home: str | Path, *, busy_timeout_ms: int = 5000, kernel_schema_vers
             pass
     chmod_private(db_path, 0o600)
 
-    conn = sqlite3.connect(str(db_path), timeout=busy_timeout_ms / 1000.0, isolation_level=None)
+    conn = sqlite3.connect(
+        str(db_path),
+        timeout=busy_timeout_ms / 1000.0,
+        isolation_level=None,
+        check_same_thread=check_same_thread,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     conn.execute("PRAGMA foreign_keys=ON")

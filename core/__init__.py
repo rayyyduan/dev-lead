@@ -12,20 +12,44 @@ from typing import Any
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     # errors
     "ERROR_DECISION_CONFLICT": (".errors", "ERROR_DECISION_CONFLICT"),
+    "ERROR_DECISION_REQUIRED": (".errors", "ERROR_DECISION_REQUIRED"),
     "ERROR_EVIDENCE_MISSING": (".errors", "ERROR_EVIDENCE_MISSING"),
     "ERROR_INVALID_STATE_TRANSITION": (".errors", "ERROR_INVALID_STATE_TRANSITION"),
+    "ERROR_LEASE_CONFLICT": (".errors", "ERROR_LEASE_CONFLICT"),
     "ERROR_LEASE_EXPIRED": (".errors", "ERROR_LEASE_EXPIRED"),
+    "ERROR_POLICY_DENIED": (".errors", "ERROR_POLICY_DENIED"),
     "GateSecurityError": (".errors", "GateSecurityError"),
     "KernelError": (".errors", "KernelError"),
     "classify_error_code": (".errors", "classify_error_code"),
+    # context_builder
+    "DEFAULT_TOKEN_BUDGET": (".context_builder", "DEFAULT_TOKEN_BUDGET"),
+    "build_recovery_context": (".context_builder", "build_recovery_context"),
+    "estimate_tokens": (".context_builder", "estimate_tokens"),
     # gate
     "evaluate_pre_tool_use": (".gate", "evaluate_pre_tool_use"),
     # layers
     "collect_rule_layers": (".layers", "collect_rule_layers"),
     "load_local_rules": (".layers", "load_local_rules"),
+    "load_machine_projects": (".layers", "load_machine_projects"),
+    "load_project_rules": (".layers", "load_project_rules"),
     "load_repo_rules": (".layers", "load_repo_rules"),
     "read_bounded_text": (".layers", "read_bounded_text"),
     "resolve_git_roots": (".layers", "resolve_git_roots"),
+    "resolve_host_id": (".layers", "resolve_host_id"),
+    "resolve_project_id": (".layers", "resolve_project_id"),
+    # policy
+    "POLICY_ACTIONS": (".policy", "POLICY_ACTIONS"),
+    "evaluate_policy": (".policy", "evaluate_policy"),
+    "infer_policy_action": (".policy", "infer_policy_action"),
+    "merge_policies": (".policy", "merge_policies"),
+    "parse_policy_document": (".policy", "parse_policy_document"),
+    # service
+    "DevLeadServiceServer": (".service", "DevLeadServiceServer"),
+    "query_service_status": (".service", "query_service_status"),
+    "send_service_request": (".service", "send_service_request"),
+    "serve_forever": (".service", "serve_forever"),
+    "socket_path_for": (".service", "socket_path_for"),
+    "stop_service": (".service", "stop_service"),
     # projection
     "is_readonly_projection_file": (".projection", "is_readonly_projection_file"),
     "render_state_markdown": (".projection", "render_state_markdown"),

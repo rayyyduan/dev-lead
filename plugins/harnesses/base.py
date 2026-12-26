@@ -214,6 +214,10 @@ class HarnessPlugin(ABC):
     aliases: tuple[str, ...] = ()
     supports_katex: bool = False
     supports_user_markdown: bool = False
+    supports_token_count: bool = False
+    supports_compact_event: bool = False
+    supports_native_session_api: bool = False
+    supports_pre_tool_use_matcher: bool = False
     reuses_stale_user_input: bool = False
     detect_priority: int = 50
     install_order: int = 50
@@ -293,6 +297,20 @@ class HarnessPlugin(ABC):
         raw_meta = contrib.get("installMeta")
         return dict(raw_meta) if isinstance(raw_meta, dict) else {}
 
+    def capabilities(self) -> dict[str, Any]:
+        """Return explicit harness capability ledger for doctor diagnostics and adaptive degradation."""
+        ts = self.transport_spec()
+        delivery_mode = str(ts.get("defaultDelivery") or ts.get("mode") or "inbox_queued").strip() or "inbox_queued"
+        return {
+            "supports_katex": bool(self.supports_katex),
+            "supports_user_markdown": bool(self.supports_user_markdown),
+            "supports_token_count": bool(self.supports_token_count),
+            "supports_compact_event": bool(self.supports_compact_event),
+            "supports_native_session_api": bool(self.supports_native_session_api),
+            "supports_pre_tool_use_matcher": bool(self.supports_pre_tool_use_matcher),
+            "delivery_mode": delivery_mode,
+        }
+
     def harness_metadata(self) -> dict[str, Any]:
         """Return complete declarative metadata for snapshots, routing, and panel badges."""
         return {
@@ -303,6 +321,7 @@ class HarnessPlugin(ABC):
             "badge": self.badge_spec(),
             "transportSpec": self.transport_spec(),
             "installMeta": self.install_meta(),
+            "capabilities": self.capabilities(),
             "pluginId": str(self.plugin_id or ""),
         }
 

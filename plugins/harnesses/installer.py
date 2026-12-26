@@ -186,9 +186,44 @@ def _read_git_head(repo_dir: Path) -> str:
     return ""
 
 
+def _build_native_hook(repo_dir: Path, dev_lead_home: Path) -> Path | None:
+    """Compile Go native `dev-lead-hook` binary into `<dev_lead_home>/bin/dev-lead-hook`."""
+    go_dir = repo_dir / "native" / "dev-lead-hook"
+    if not (go_dir / "go.mod").is_file():
+        print(f"  [warn] Native -> {go_dir} not found; falling back to Python hook", file=sys.stderr)
+        return None
+    go_bin = shutil.which("go")
+    if not go_bin:
+        print("  [warn] Native -> 'go' toolchain not found in PATH; falling back to Python hook", file=sys.stderr)
+        return None
+    bin_name = "dev-lead-hook.exe" if os.name == "nt" else "dev-lead-hook"
+    out_path = dev_lead_home / "bin" / bin_name
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ldflags = f"-s -w -X main.defaultRepoDir={repo_dir}"
+    proc = subprocess.run(
+        [go_bin, "build", "-ldflags", ldflags, "-o", str(out_path), "."],
+        cwd=str(go_dir),
+        env={**os.environ, "CGO_ENABLED": "0"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0 or not out_path.is_file():
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[0][:200]
+        print(f"  [warn] Native -> go build failed ({detail}); falling back to Python hook", file=sys.stderr)
+        return None
+    _chmod_exec(out_path)
+    print(f"  [ok] Native -> {out_path}")
+    return out_path
+
+
 def _write_install_meta(
     meta_path: Path, repo_dir: Path, config_dir: Path, skill_dst: Path,
     link_all: bool, link_plugin: bool, harnesses: list[str],
+    native_hook: bool = False, native_hook_bin: str = "",
 ) -> None:
     installed_version = ""
     pj = repo_dir / "plugins" / "dev-lead-panel" / "plugin.json"
@@ -206,6 +241,8 @@ def _write_install_meta(
         "linkAllClients": link_all,
         "linkPlugin": link_plugin,
         "harnesses": harnesses,
+        "nativeHook": bool(native_hook),
+        "nativeHookBin": str(native_hook_bin or ""),
         "installedVersion": installed_version,
         "installedCommit": _read_git_head(repo_dir),
         "installedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -267,6 +304,15 @@ def cmd_install(args: argparse.Namespace) -> int:
     skill_dst = Path(os.path.abspath(os.path.expanduser(args.skill_dst)))
     hook_src = str(Path(args.hook_src).resolve())
     link_all, link_plugin, custom_skill = args.link_all_clients == "1", args.link_plugin == "1", args.custom_skill_dir == "1"
+    want_native = getattr(args, "native_hook", "0") == "1"
+    native_hook_active = False
+    native_hook_bin = ""
+    if want_native:
+        built = _build_native_hook(repo_dir, dev_lead_home)
+        if built is not None:
+            hook_src = str(built)
+            native_hook_active = True
+            native_hook_bin = str(built)
 
     ordered = _discover_ordered_harnesses(repo_dir, dev_lead_home)
     selected, is_auto = _resolve_selected_harnesses(ordered, args.harness_spec, home_dir, link_all)
@@ -306,6 +352,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     _chmod_exec(Path(hook_src))
     panel_launcher = repo_dir / "scripts" / "dev-lead-panel.sh"
     _chmod_exec(panel_launcher)
+    service_launcher = repo_dir / "scripts" / "dev-lead-service.sh"
+    _chmod_exec(service_launcher)
 
     for c in selected:
         meta = c.get("installMeta") or {}
@@ -334,6 +382,7 @@ def cmd_install(args: argparse.Namespace) -> int:
 
     _write_install_meta(
         dev_lead_home / ".install-meta.json", repo_dir, config_dir, skill_dst, link_all, link_plugin, selected_ids,
+        native_hook=native_hook_active, native_hook_bin=native_hook_bin,
     )
     _sync_builtin_plugins_after_install(repo_dir, dev_lead_home)
     print("\nInstallation complete!")
@@ -416,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     p_in.add_argument("--link-all-clients", default="0")
     p_in.add_argument("--link-plugin", default="0")
     p_in.add_argument("--custom-skill-dir", default="0")
+    p_in.add_argument("--native-hook", default="0")
 
     p_un = sub.add_parser("uninstall")
     for flag in ("--repo-dir", "--home-dir", "--dev-lead-home", "--config-dir", "--skill-dst"):

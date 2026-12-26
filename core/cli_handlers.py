@@ -513,6 +513,139 @@ def _cmd_events(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         conn.close()
 
 
+def _cmd_service(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    from .service import query_service_status, serve_forever, stop_service
+
+    if args.action == "status":
+        return query_service_status(home, socket_path=args.socket)
+    if args.action == "stop":
+        return stop_service(home, socket_path=args.socket)
+    serve_forever(home, socket_path=args.socket)
+    return {"ok": True, "stopped": True}
+
+
+def _cmd_context(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    from .context_builder import build_recovery_context
+
+    conn = open_db(home)
+    try:
+        return build_recovery_context(
+            conn,
+            home,
+            lead_name=args.lead,
+            session_id=args.session_id or "",
+            cwd=args.cwd or "",
+            purpose=args.purpose or "recovery",
+            token_budget=args.budget,
+        )
+    finally:
+        conn.close()
+
+
+def _cmd_policy(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    from .policy import evaluate_policy
+    from .utils import db_path_for
+
+    conn = open_db(home) if db_path_for(home).is_file() else None
+    try:
+        return evaluate_policy(
+            conn,
+            home,
+            action=args.policy_action,
+            project_id=args.project_id or "",
+            lead_name=args.lead or "",
+            host_id=args.host_id or "",
+            resource_id=args.resource_id or "",
+            tool_name=args.tool_name or "",
+            command=args.command or "",
+            target_paths=tuple(args.target_path or ()),
+            session_id=args.session_id or "",
+            cwd=args.cwd or "",
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    from .plugins.doctor import doctor_plugins
+    from .service import query_service_status
+    from .utils import KERNEL_VERSION, MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION, db_path_for, now_ms
+
+    harnesses: dict[str, dict[str, Any]] = {}
+    try:
+        from plugins.harnesses import list_plugins as list_harness_plugins
+
+        for plugin in list_harness_plugins(home=home):
+            harnesses[plugin.name] = plugin.capabilities()
+    except Exception:
+        pass
+
+    plugin_report = doctor_plugins(home)
+    svc_status = query_service_status(home, socket_path=getattr(args, "socket", None))
+
+    install_meta: dict[str, Any] = {}
+    meta_path = home / ".install-meta.json"
+    if meta_path.is_file():
+        try:
+            parsed = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                install_meta = parsed
+        except (OSError, json.JSONDecodeError):
+            install_meta = {}
+
+    db_path = db_path_for(home)
+    conn = open_db(home)
+    try:
+        journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0] or "").lower()
+        db_user_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        min_row = conn.execute("SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'").fetchone()
+        min_reader = int(min_row["value"]) if min_row else MIN_READER_SCHEMA_VERSION
+        inst_cnt = int(conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0])
+        active_tasks = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'active'").fetchone()[0])
+        pending_dec = int(conn.execute("SELECT COUNT(*) FROM decisions WHERE status = 'pending'").fetchone()[0])
+        active_leases = int(conn.execute("SELECT COUNT(*) FROM leases WHERE expires_at_ms > ?", (now_ms(),)).fetchone()[0])
+    finally:
+        conn.close()
+
+    db_healthy = journal_mode == "wal" and db_user_ver >= SCHEMA_VERSION
+    overall_healthy = bool(plugin_report.get("healthy")) and db_healthy and bool(harnesses)
+    svc_label = f"运行中 ({svc_status.get('latencyMs')}ms)" if svc_status.get("running") else "未启动（Hook 将自动回退 Python）"
+    summary = (
+        f"系统体检{'健康' if overall_healthy else '存在异常'}："
+        f"SQLite WAL v{db_user_ver}（{inst_cnt} 实例 / {active_tasks} 活跃任务 / {pending_dec} 待拍板 / {active_leases} 活跃租约），"
+        f"UDS 服务{svc_label}，已识别 {len(harnesses)} 端能力台账，{plugin_report.get('summary', '')}"
+    )
+    return {
+        "ok": True,
+        "healthy": overall_healthy,
+        "summary": summary,
+        "harnesses": harnesses,
+        "database": {
+            "path": str(db_path),
+            "exists": db_path.is_file(),
+            "healthy": db_healthy,
+            "journalMode": journal_mode,
+            "kernelVersion": KERNEL_VERSION,
+            "schemaVersion": SCHEMA_VERSION,
+            "dbUserVersion": db_user_ver,
+            "minReaderSchemaVersion": min_reader,
+            "counts": {
+                "instances": inst_cnt,
+                "activeTasks": active_tasks,
+                "pendingDecisions": pending_dec,
+                "activeLeases": active_leases,
+            },
+        },
+        "service": {
+            **svc_status,
+            "nativeHook": bool(install_meta.get("nativeHook", False)),
+            "nativeHookBin": str(install_meta.get("nativeHookBin") or ""),
+        },
+        "plugins": plugin_report,
+    }
+
+
 def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     cmd = args.subcmd
     if cmd == "decisions-snapshot":
@@ -575,6 +708,14 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
             raw_stdin = "" if sys.stdin.isatty() else sys.stdin.read()
             tool_input = _jparse(raw_stdin, {}) if raw_stdin.strip() else {}
         return evaluate_pre_tool_use(home, args.session_id, args.harness, args.tool_name, tool_input)
+    if cmd == "service":
+        return _cmd_service(home, args)
+    if cmd == "context":
+        return _cmd_context(home, args)
+    if cmd == "policy":
+        return _cmd_policy(home, args)
+    if cmd == "doctor":
+        return _cmd_doctor(home, args)
     if cmd == "plugin":
         from .cli_plugin_handlers import handle_plugin_command
         return handle_plugin_command(home, args)

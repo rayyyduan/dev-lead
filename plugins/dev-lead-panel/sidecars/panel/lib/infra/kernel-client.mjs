@@ -8,6 +8,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDevLeadHome, isValidInstanceName, normalizeHarness } from './runtime-utils.mjs';
@@ -58,14 +59,17 @@ export const ERROR_CODE_TO_HTTP_STATUS = Object.freeze({
   SYNC_INTEGRITY_ERROR: 400,
   SYNC_VERSION_UNSUPPORTED: 400,
   FORBIDDEN: 403,
+  POLICY_DENIED: 403,
   UNTRUSTED_PLUGIN: 403,
   PLUGIN_UNAVAILABLE: 403,
   OWNER_CHANGED: 403,
   NOT_FOUND: 404,
   DECISION_CONFLICT: 409,
+  DECISION_REQUIRED: 409,
   INVALID_STATE_TRANSITION: 409,
   DUPLICATE: 409,
   LEASE_EXPIRED: 409,
+  LEASE_CONFLICT: 409,
   DATA_DOWNGRADE: 409,
   TIMEOUT: 504,
   ETIMEDOUT: 504,
@@ -127,8 +131,70 @@ export function createKernelClient({
   const devLeadHome = getDevLeadHome(rawHome);
   const defaultPyBin = process.platform === 'win32' ? 'python' : 'python3';
   const pyBin = (pythonBin || env?.DEV_LEAD_PYTHON || defaultPyBin).trim() || defaultPyBin;
+  const sockPath = String(env?.DEV_LEAD_SOCKET || '').trim() || join(devLeadHome, 'dev-lead.sock');
 
-  function execKernel(subArgs, { timeout = timeoutMs } = {}) {
+  function execKernelViaUds(subArgs, { timeout = timeoutMs } = {}) {
+    if (process.platform === 'win32' || String(env?.DEV_LEAD_DISABLE_UDS || '').trim() === '1' || !existsSync(sockPath)) {
+      return Promise.resolve({ fallback: true });
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let buf = '';
+      const sock = createConnection(sockPath);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        sock.destroy();
+        reject(Object.assign(new Error(`Kernel UDS RPC timed out after ${timeout}ms`), { code: 'ETIMEDOUT', errorCode: 'ETIMEDOUT', statusCode: 504 }));
+      }, timeout);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        sock.destroy();
+        fn(val);
+      };
+
+      sock.once('connect', () => {
+        const req = `${JSON.stringify({ op: 'cli', home: devLeadHome, args: subArgs })}\n`;
+        sock.write(req);
+      });
+      sock.setEncoding('utf-8');
+      sock.on('data', (chunk) => {
+        buf += chunk;
+        const nl = buf.indexOf('\n');
+        if (nl === -1) return;
+        const parsed = tryJson(buf.slice(0, nl).trim());
+        if (!parsed || typeof parsed !== 'object') {
+          done(resolve, { fallback: true });
+          return;
+        }
+        if (parsed.ok && parsed.result && typeof parsed.result === 'object') {
+          done(resolve, { fallback: false, result: parsed.result });
+          return;
+        }
+        const errorCode = typeof parsed.errorCode === 'string' ? parsed.errorCode.trim() : '';
+        const msg = String(parsed.error || 'Kernel UDS RPC failed');
+        done(
+          reject,
+          Object.assign(new Error(msg), {
+            code: errorCode || 'KERNEL_ERROR',
+            errorCode: errorCode || undefined,
+            exitCode: 1,
+            statusCode: inferStatusCode(msg, false, errorCode),
+          }),
+        );
+      });
+      sock.once('error', () => done(resolve, { fallback: true }));
+      sock.once('end', () => {
+        if (!settled) done(resolve, { fallback: true });
+      });
+    });
+  }
+
+  function execKernelSpawn(subArgs, { timeout = timeoutMs } = {}) {
     return new Promise((resolve, reject) => {
       const cliPath = resolveCoreCliPath({ coreCliPath, devLeadHome, env });
       if (!existsSync(cliPath)) {
@@ -178,6 +244,12 @@ export function createKernelClient({
         },
       );
     });
+  }
+
+  async function execKernel(subArgs, opts = {}) {
+    const uds = await execKernelViaUds(subArgs, opts);
+    if (!uds.fallback) return uds.result;
+    return execKernelSpawn(subArgs, opts);
   }
 
   function getDecisionsSnapshot({ conversationId, scope, lead, includeSnoozed, includeInFlight, panelUrl, nowMs } = {}) {

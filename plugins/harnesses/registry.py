@@ -229,6 +229,15 @@ def _normalize_contrib_metadata(contrib: dict[str, Any]) -> dict[str, Any]:
         "badge": badge,
         "transportSpec": ts,
         "installMeta": install_meta,
+        "capabilities": {
+            "supports_katex": False,
+            "supports_user_markdown": False,
+            "supports_token_count": False,
+            "supports_compact_event": False,
+            "supports_native_session_api": False,
+            "supports_pre_tool_use_matcher": False,
+            "delivery_mode": str(ts.get("defaultDelivery") or ts.get("mode") or "inbox_queued"),
+        },
         "pluginId": str(contrib.get("pluginId") or ""),
     }
 

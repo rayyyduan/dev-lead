@@ -15,7 +15,7 @@ from typing import Any
 
 from .base import render_hook_config_spec
 
-DEV_LEAD_MARKER = "dev-lead-hook.py"
+DEV_LEAD_MARKER = "dev-lead-hook"
 
 
 def expand_home(raw_path: str, home_dir: Path) -> Path:

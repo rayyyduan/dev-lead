@@ -356,7 +356,30 @@ def build_recovery_message(
     if state_text:
         cleaned_state = _strip_footnotesize(state_text)
         injected = _KATEX_COLOR_RE.sub(r"\1", cleaned_state) if style != STYLE_CAT_LATEX and r"\color{" in cleaned_state else cleaned_state
-        lines.append(f"\n--- 当前实例只读投影 ({lead}/state.md) ---\n" + injected)
+        from core.context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context, estimate_tokens
+
+        raw_budget = os.environ.get("DEV_LEAD_CONTEXT_BUDGET", "").strip()
+        total_budget = int(raw_budget) if raw_budget.isdigit() and int(raw_budget) >= 200 else DEFAULT_TOKEN_BUDGET
+        state_tokens = estimate_tokens(injected)
+        preamble_tokens = estimate_tokens("\n".join(lines))
+        # When `state.md` is large or would push the recovery anchor over budget, switch to the
+        # hard-budgeted 6-section context builder with explicit CLI pagination notices.
+        if state_tokens > 900 or (preamble_tokens + state_tokens) > total_budget:
+            rem_budget = max(400, min(total_budget, total_budget - min(preamble_tokens, total_budget - 400)))
+            ctx_pkg = build_recovery_context(
+                conn,
+                home,
+                lead_name=lead,
+                session_id=ev.session_id,
+                cwd=ev.cwd,
+                purpose=reason,
+                token_budget=rem_budget,
+                layers=eff_layers,
+                health=health,
+            )
+            lines.append(f"\n--- 当前实例预算摘要 ({lead} · 完整投影见 {state_path}) ---\n" + ctx_pkg["text"])
+        else:
+            lines.append(f"\n--- 当前实例只读投影 ({lead}/state.md) ---\n" + injected)
     return "\n".join(lines)
 
 

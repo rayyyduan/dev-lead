@@ -60,6 +60,10 @@ class CodexPlugin(HarnessPlugin):
     aliases = tuple(_CONTRIB.get("aliases") or ("openai-codex",))
     supports_katex = False
     supports_user_markdown = False
+    supports_token_count = True
+    supports_compact_event = True
+    supports_native_session_api = False
+    supports_pre_tool_use_matcher = True
     reuses_stale_user_input = False
     detect_priority = int(_CONTRIB.get("detectPriority", 30))
     install_order = int(_CONTRIB.get("installOrder", 40))

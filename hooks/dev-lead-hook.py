@@ -208,27 +208,45 @@ def _run_compact(
     )
 
 
-def _handle_pre_tool(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> dict[str, Any]:
+def _handle_pre_tool(
+    plugin: HarnessPlugin,
+    ev: NormalizedEvent,
+    home: Path,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     if not ev.session_id or not _has_existing_state(home):
         return {}
     if ev.artifact_dir:
-        conn = core.open_db(home)
-        try:
+        if conn is not None:
             _resolve_binding(conn, home, ev)
-        finally:
-            conn.close()
-    res = core.evaluate_pre_tool_use(home, ev.session_id, ev.harness, ev.tool_name, ev.tool_input)
+        else:
+            c = core.open_db(home)
+            try:
+                _resolve_binding(c, home, ev)
+            finally:
+                c.close()
+    res = core.evaluate_pre_tool_use(
+        home, ev.session_id, ev.harness, ev.tool_name, ev.tool_input, conn=conn, cwd=ev.cwd,
+    )
     if res.get("decision") == "DENY":
         try:
-            conn = core.open_db(home)
-            try:
+            if conn is not None:
                 core.append_event(
                     conn, home, str(res.get("lead_name") or "_global"), "pre_tool_denied",
                     {"rule": res.get("rule"), "tool": ev.tool_name, "sessionId": ev.session_id, "harness": ev.harness},
                     bump=False,
                 )
-            finally:
-                conn.close()
+            else:
+                c = core.open_db(home)
+                try:
+                    core.append_event(
+                        c, home, str(res.get("lead_name") or "_global"), "pre_tool_denied",
+                        {"rule": res.get("rule"), "tool": ev.tool_name, "sessionId": ev.session_id, "harness": ev.harness},
+                        bump=False,
+                    )
+                finally:
+                    c.close()
         except Exception:
             pass
         return plugin.format_pre_tool_use_output("DENY", str(res.get("reason") or ""))
@@ -432,14 +450,20 @@ def _format_pre_tool_deny_fallback(reason: str, payload: Any = None, harness: st
         return {"decision": "deny", "permission": "deny", "continue": False, "reason": reason}
 
 
-def process_hook_payload(payload: dict[str, Any], home: Path | None = None, harness: str | None = None) -> dict[str, Any]:
+def process_hook_payload(
+    payload: dict[str, Any],
+    home: Path | None = None,
+    harness: str | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     from plugins.harnesses import detect_plugin
 
     resolved_home = cu.resolve_home(home)
-    plugin = detect_plugin(payload, cli_hint=harness)
+    plugin = detect_plugin(payload, cli_hint=harness, home=resolved_home)
     ev = plugin.parse_event(payload)
     if ev.kind == "pre_tool":
-        return _handle_pre_tool(plugin, ev, resolved_home)
+        return _handle_pre_tool(plugin, ev, resolved_home, conn=conn)
     if ev.kind == "post_compact":
         return _handle_post_compact(plugin, ev, resolved_home)
     if ev.kind == "pre_turn":

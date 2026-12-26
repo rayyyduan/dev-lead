@@ -38,7 +38,7 @@ CORE_RESERVED_COMMANDS: frozenset[str] = frozenset({
     "decisions-snapshot", "overview-snapshot", "decision-submit", "decision-undo",
     "decision-snooze", "pending-ack-clear", "instance", "task", "decision",
     "delivery", "run", "lease", "intake", "handoff", "dispatch", "inbox-drain",
-    "events", "gate", "plugin", "sync", "x",
+    "events", "gate", "service", "context", "policy", "doctor", "plugin", "sync", "x",
 })
 RESERVED_CLI_COMMANDS = CORE_RESERVED_COMMANDS
 

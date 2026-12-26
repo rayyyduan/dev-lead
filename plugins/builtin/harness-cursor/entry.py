@@ -39,6 +39,10 @@ class CursorPlugin(HarnessPlugin):
     aliases = tuple(_CONTRIB.get("aliases") or ("cursor-ide",))
     supports_katex = False
     supports_user_markdown = False
+    supports_token_count = False
+    supports_compact_event = True
+    supports_native_session_api = False
+    supports_pre_tool_use_matcher = False
     reuses_stale_user_input = False
     detect_priority = int(_CONTRIB.get("detectPriority", 20))
     install_order = int(_CONTRIB.get("installOrder", 30))

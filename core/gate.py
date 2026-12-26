@@ -210,15 +210,20 @@ def evaluate_pre_tool_use(
     harness: str,
     tool_name: str,
     tool_input: Any,
+    *,
+    conn: sqlite3.Connection | None = None,
+    cwd: str = "",
 ) -> dict[str, Any]:
-    """Evaluate all 4 PreToolUse hard gates and return `{decision: ALLOW|DENY, rule, reason, ...}`."""
+    """Evaluate 4 core hard gates, plugin gates, and hard policy/lease rules."""
     home_path = resolve_home(home)
     sid = str(session_id or "").strip()
     norm_harness = normalize_harness(harness, DEFAULT_HARNESS, home=home_path)
     is_write, is_dispatch, is_shell = _classify_tool(tool_name, tool_input)
     shell_cmd = _extract_shell_command(tool_input) if is_shell else ""
 
-    conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
+    owns_conn = conn is None
+    if conn is None and db_path_for(home_path).is_file():
+        conn = open_db(home_path)
     try:
         bound_lead = _resolve_bound_lead(conn, sid, norm_harness, home_path)
         bound_inst = get_instance(conn, bound_lead) if (conn is not None and bound_lead) else None
@@ -277,10 +282,10 @@ def evaluate_pre_tool_use(
                         target=str(target),
                     )
 
-            # Gate 3: Cross-lead isolation (`preferences.md`/`local.md` always allowed; meta read-only reports/*.summary.md).
+            # Gate 3: Cross-lead isolation (`preferences.md`/`local.md`/`projects`/`machines` allowed; meta read-only reports/*.summary.md).
             if bound_lead:
                 first = parts[0]
-                if first in ("preferences.md", "local.md") or first.startswith(".") or first in db_files:
+                if first in ("preferences.md", "local.md", "projects", "machines", "bin", "dev-lead.sock") or first.startswith(".") or first in db_files:
                     continue
                 if first != bound_lead:
                     is_known_other = (conn is not None and get_instance(conn, first) is not None) or (home_path / first).is_dir()
@@ -330,18 +335,20 @@ def evaluate_pre_tool_use(
                                     task_id=other_task["id"],
                                 )
 
+        raw_paths: list[str] = [str(p) for p, _ in targets]
+        if isinstance(tool_input, dict):
+            for k, v in tool_input.items():
+                if k.lower() in _PATH_KEYS:
+                    if isinstance(v, str) and v.strip():
+                        raw_paths.append(v.strip())
+                    elif isinstance(v, list):
+                        raw_paths.extend(str(item).strip() for item in v if isinstance(item, str) and item.strip())
+        dedup_paths = list(dict.fromkeys(raw_paths))
+
+        plugin_warnings: list[Any] = []
         # Plugin gate rules execute ONLY after all 4 core hard gates have passed (plugins can never override core DENY).
         if conn is not None:
             from .plugins.runner import evaluate_plugin_gates
-
-            raw_paths: list[str] = [str(p) for p, _ in targets]
-            if isinstance(tool_input, dict):
-                for k, v in tool_input.items():
-                    if k.lower() in _PATH_KEYS:
-                        if isinstance(v, str) and v.strip():
-                            raw_paths.append(v.strip())
-                        elif isinstance(v, list):
-                            raw_paths.extend(str(item).strip() for item in v if isinstance(item, str) and item.strip())
 
             tool_classes: list[str] = []
             if is_shell:
@@ -357,7 +364,7 @@ def evaluate_pre_tool_use(
                 "tool_name": tool_name,
                 "tool_classes": tool_classes,
                 "command": shell_cmd,
-                "target_paths": list(dict.fromkeys(raw_paths)),
+                "target_paths": dedup_paths,
                 "tool_input": tool_input,
                 "lead_name": bound_lead,
                 "lead_role": bound_role,
@@ -368,15 +375,53 @@ def evaluate_pre_tool_use(
             if plugin_res.get("decision") == "DENY":
                 return plugin_res
             if plugin_res.get("warnings"):
-                return {
-                    "decision": "ALLOW",
-                    "rule": None,
-                    "reason": "",
-                    "lead_name": bound_lead,
-                    "warnings": plugin_res["warnings"],
-                }
+                plugin_warnings = list(plugin_res["warnings"])
+
+        # Structured hard policy + active lease conflict guard.
+        from .policy import evaluate_policy, infer_policy_action
+
+        tool_cwd = str(cwd or "").strip()
+        if not tool_cwd and isinstance(tool_input, dict):
+            tool_cwd = str(tool_input.get("Cwd") or tool_input.get("cwd") or "").strip()
+        inferred_action = infer_policy_action(tool_name, tool_input, shell_cmd)
+        policy_res = evaluate_policy(
+            conn,
+            home_path,
+            action=inferred_action,
+            lead_name=bound_lead or "",
+            session_id=sid,
+            tool_name=tool_name,
+            command=shell_cmd,
+            target_paths=dedup_paths,
+            cwd=tool_cwd,
+        )
+        if policy_res.get("decision") == "DENY":
+            return _deny(
+                "policy_denied",
+                str(policy_res.get("reason") or ""),
+                bound_lead,
+                error_code=policy_res.get("errorCode") or "",
+                matched_rules=policy_res.get("matchedRules") or [],
+            )
+        if policy_res.get("decision") == "REQUIRE_DECISION":
+            return _deny(
+                "policy_require_decision",
+                str(policy_res.get("reason") or ""),
+                bound_lead,
+                error_code=policy_res.get("errorCode") or "",
+                matched_rules=policy_res.get("matchedRules") or [],
+            )
+
+        if plugin_warnings:
+            return {
+                "decision": "ALLOW",
+                "rule": None,
+                "reason": "",
+                "lead_name": bound_lead,
+                "warnings": plugin_warnings,
+            }
 
         return {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": bound_lead}
     finally:
-        if conn is not None:
+        if owns_conn and conn is not None:
             conn.close()

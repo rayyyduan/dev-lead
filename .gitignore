@@ -10,3 +10,7 @@ node_modules/
 .pending-ack.json
 .dev-lead.local.md
 site/dist/
+*.sock
+.service.pid
+native/dev-lead-hook/dev-lead-hook
+native/dev-lead-hook/*.exe

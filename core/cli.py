@@ -13,7 +13,11 @@ import sys
 from pathlib import Path
 
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    _core_dir = str(Path(__file__).resolve().parent)
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    sys.path[:] = [p for p in sys.path if p != _core_dir]
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
     __package__ = "core"
 
 from .cli_handlers import dispatch_cli_command
@@ -228,6 +232,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", default=DEFAULT_HARNESS)
     p.add_argument("--tool-name", required=True)
     p.add_argument("--tool-input-json", default=None)
+
+    p = sub.add_parser("service", parents=[home_parent])
+    p.add_argument("action", choices=("serve", "status", "stop"))
+    p.add_argument("--socket", default=None)
+
+    p = sub.add_parser("context", parents=[home_parent])
+    p.add_argument("action", choices=("build",))
+    p.add_argument("--lead", required=True)
+    p.add_argument("--budget", type=int, default=2500)
+    p.add_argument("--cwd", default="")
+    p.add_argument("--session-id", default="")
+    p.add_argument("--purpose", default="recovery")
+
+    p = sub.add_parser("policy", parents=[home_parent])
+    p.add_argument("action", choices=("eval",))
+    p.add_argument("--action", dest="policy_action", required=True)
+    p.add_argument("--lead", default="")
+    p.add_argument("--project-id", default="")
+    p.add_argument("--host-id", default="")
+    p.add_argument("--session-id", default="")
+    p.add_argument("--resource-id", default="")
+    p.add_argument("--tool-name", default="")
+    p.add_argument("--command", default="")
+    p.add_argument("--target-path", action="append", default=None)
+    p.add_argument("--cwd", default="")
+
+    p = sub.add_parser("doctor", parents=[home_parent])
+    p.add_argument("--socket", default=None)
 
     register_plugin_subparser(sub, home_parent)
     register_sync_subparser(sub, home_parent)
