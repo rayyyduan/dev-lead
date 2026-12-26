@@ -38,7 +38,7 @@ CORE_RESERVED_COMMANDS: frozenset[str] = frozenset({
     "decisions-snapshot", "overview-snapshot", "decision-submit", "decision-undo",
     "decision-snooze", "pending-ack-clear", "instance", "task", "decision",
     "delivery", "run", "lease", "intake", "handoff", "dispatch", "inbox-drain",
-    "events", "gate", "service", "context", "policy", "doctor", "hub", "plugin", "sync", "x",
+    "events", "gate", "service", "context", "policy", "doctor", "hub", "memory", "plugin", "sync", "x",
 })
 RESERVED_CLI_COMMANDS = CORE_RESERVED_COMMANDS
 
@@ -266,11 +266,20 @@ def run_subprocess_stdio(
 
 
 def evaluate_plugin_gates(conn: sqlite3.Connection, home: str | Path, event: dict[str, Any]) -> dict[str, Any]:
-    """Run active gate plugins after core 4 hard gates pass; first DENY vetoes."""
+    """Run active gate plugins from SQLite only (never scans third-party workspace directories)."""
     home_path, ref_ms = resolve_home(home), now_ms()
+    try:
+        active_rows = conn.execute(
+            "SELECT * FROM plugins WHERE status IN ('enabled', 'enabled_degraded', 'tripped') ORDER BY source_layer, id"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": event.get("lead_name"), "warnings": []}
+    if not active_rows:
+        return {"decision": "ALLOW", "rule": None, "reason": "", "lead_name": event.get("lead_name"), "warnings": []}
+    from .store import _row_to_plugin
     candidates = [
-        r for r in list_plugin_records(conn)
-        if r["status"] in ("enabled", "enabled_degraded", "tripped")
+        r for r in (_row_to_plugin(row) for row in active_rows)
+        if r is not None
         and bool((r.get("manifest") or {}).get("rules") or ((r.get("manifest") or {}).get("contributes") or {}).get("gateRules"))
     ]
     mode_rank = {"declarative": 0, "inproc_python": 1, "subprocess_stdio": 2}

@@ -28,7 +28,7 @@ from .utils import (
 __all__ = [
     "CORE_DDL_STATEMENTS", "DB_FILENAME", "DDL_STATEMENTS", "DEFAULT_HARNESS",
     "HARD_KERNEL_DDL_STATEMENTS", "KERNEL_VERSION", "INSTANCE_RULES_DDL_STATEMENTS",
-    "MIN_READER_SCHEMA_VERSION", "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
+    "MEMORY_DDL_STATEMENTS", "MIN_READER_SCHEMA_VERSION", "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
     "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD", "ROLE_META", "SCHEMA_MIGRATIONS",
     "SCHEMA_VERSION", "SchemaVersionError", "VALID_HARNESSES", "VALID_ROLES",
     "atomic_write_text", "bump_rev", "chmod_private", "compute_snooze_until_ms",
@@ -372,13 +372,56 @@ _V4_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
     ("decisions", "delivery_state", "ALTER TABLE decisions ADD COLUMN delivery_state TEXT NOT NULL DEFAULT ''"),
 )
 
+# Schema v5: structured long-term memory (`memories` + CJK/EN FTS5 `memories_fts`) and hot-query index.
+MEMORY_DDL_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL DEFAULT 'lead' CHECK(scope IN ('global', 'project', 'lead')),
+        project_id TEXT NOT NULL DEFAULT '',
+        lead_name TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL CHECK(kind IN ('preference', 'fact', 'decision', 'lesson', 'rejected_option', 'env_change')),
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source_ref TEXT NOT NULL CHECK(length(trim(source_ref)) > 0),
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        valid_until_ms INTEGER,
+        superseded_by TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'superseded', 'expired', 'archived')),
+        search_tokens TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_memories_status_scope ON memories(status, scope, project_id, lead_name, updated_at_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_memories_lead_status ON memories(lead_name, status, updated_at_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_memories_project_status ON memories(project_id, status, updated_at_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_memories_kind_status ON memories(kind, status)",
+    "CREATE INDEX IF NOT EXISTS idx_memories_source_ref ON memories(source_ref)",
+    "CREATE INDEX IF NOT EXISTS idx_memories_valid_until ON memories(valid_until_ms) WHERE valid_until_ms IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_lead_status_created ON tasks(lead_name, status, created_at_ms ASC, id ASC)",
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        memory_id UNINDEXED,
+        title,
+        content,
+        search_tokens,
+        tags_text,
+        tokenize='unicode61'
+    )
+    """,
+)
+
 SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: CORE_DDL_STATEMENTS,
     2: PLUGIN_DDL_STATEMENTS,
     3: INSTANCE_RULES_DDL_STATEMENTS,
     4: HARD_KERNEL_DDL_STATEMENTS,
+    5: MEMORY_DDL_STATEMENTS,
 }
-DDL_STATEMENTS: tuple[str, ...] = CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS + HARD_KERNEL_DDL_STATEMENTS
+DDL_STATEMENTS: tuple[str, ...] = (
+    CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS + HARD_KERNEL_DDL_STATEMENTS + MEMORY_DDL_STATEMENTS
+)
 
 _TX_POST_COMMIT_LOCK = threading.Lock()
 _TX_POST_COMMIT: dict[int, dict[str, list[object]]] = {}

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .layers import collect_rule_layers
+from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, search_memories
 from .store import get_instance, list_decisions, list_tasks
 from .store_runs import list_leases
 from .utils import now_ms, resolve_home
@@ -51,6 +52,7 @@ _SECTION_TITLES: dict[str, str] = {
     "decisions_and_blockers": "## 4. 待执行决定与阻塞",
     "recent_conclusions": "## 5. 近期结论",
     "evidence_index": "## 6. 证据索引",
+    "memories": "## 7. 相关长期记忆",
 }
 
 
@@ -272,6 +274,71 @@ def _build_evidence_items(
     return items
 
 
+def _derive_memory_query(
+    inst: dict[str, Any],
+    active_tasks: list[dict[str, Any]],
+    pending_decisions: list[dict[str, Any]],
+    explicit_query: str = "",
+) -> str:
+    clean = str(explicit_query or "").strip()
+    if clean:
+        return clean
+    parts: list[str] = []
+    for t in active_tasks[:4]:
+        title = str(t.get("title") or "").strip()
+        if title:
+            parts.append(title[:60])
+    for d in pending_decisions[:3]:
+        title = str(d.get("title") or "").strip()
+        if title:
+            parts.append(title[:60])
+    if not parts:
+        kws = [str(k).strip() for k in (inst.get("keywords") or [])[:5] if str(k).strip()]
+        if kws:
+            parts.extend(kws)
+        elif inst.get("scope"):
+            parts.append(str(inst["scope"])[:80])
+    return " ".join(parts).strip()
+
+
+def _recall_memory_section(
+    conn: sqlite3.Connection,
+    *,
+    lead_name: str,
+    project_id: str,
+    query: str,
+    budget: int,
+    cli: str,
+) -> tuple[str, int, int]:
+    """Recall relevant memories on demand strictly within `<= min(500, budget)` tokens."""
+    eff_cap = min(DEFAULT_MEMORY_TOKEN_BUDGET, max(0, int(budget)))
+    if eff_cap < 40 or not query:
+        return "", 0, 0
+    try:
+        has_any = conn.execute("SELECT 1 FROM memories WHERE status = 'active' LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        return "", 0, 0
+    if has_any is None:
+        return "", 0, 0
+
+    header = _SECTION_TITLES["memories"]
+    header_tokens = estimate_tokens(header + "\n")
+    res = search_memories(
+        conn,
+        query,
+        project_id=project_id,
+        lead_name=lead_name,
+        limit=5,
+        token_budget=max(32, eff_cap - header_tokens - 10),
+    )
+    items = [str(item.get("renderedLine") or "").strip() for item in (res.get("items") or []) if item.get("renderedLine")]
+    if not items:
+        return "", 0, 0
+    notice_tpl = f"- …（省略了 {{n}} 条长期记忆，可用 `{cli} memory search --lead {lead_name} --query \"...\"` 查看）"
+    text, omitted = _fit_lines_with_notice(header, items, eff_cap, notice_tpl)
+    return text, estimate_tokens(text), omitted + int(res.get("omitted") or 0)
+
+
 def build_recovery_context(
     conn: sqlite3.Connection,
     home: str | Path,
@@ -283,8 +350,10 @@ def build_recovery_context(
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     layers: dict[str, Any] | None = None,
     health: dict[str, Any] | None = None,
+    query: str = "",
+    memory_budget: int = DEFAULT_MEMORY_TOKEN_BUDGET,
 ) -> dict[str, Any]:
-    """Build a strictly token-budgeted 6-section recovery context with explicit omission hints."""
+    """Build a strictly token-budgeted recovery context with optional <=500 token memory recall."""
     home_path = resolve_home(home)
     eff_budget = max(120, int(token_budget))
     inst = get_instance(conn, lead_name) or {"name": lead_name, "role": "lead", "scope": "", "key_decisions": []}
@@ -350,7 +419,30 @@ def build_recovery_context(
         omitted_counts[sec_key] = omitted
         rendered_parts.append(text)
 
+    # On-demand structured memory recall (strictly <= 500 tokens and within remaining total budget).
     banner = f"[dev-lead 预算上下文 | 实例={lead_name} | 预算<={eff_budget} tokens]"
+    used_tokens = estimate_tokens(banner + "\n\n" + "\n\n".join(rendered_parts))
+    avail_mem_budget = min(int(memory_budget), DEFAULT_MEMORY_TOKEN_BUDGET, max(0, eff_budget - used_tokens - 8))
+    mem_query = _derive_memory_query(inst, active_tasks, pending_decisions, explicit_query=query)
+    proj_id = str((eff_layers.get("project") or {}).get("projectId") or "")
+    mem_text, mem_tokens, mem_omitted = _recall_memory_section(
+        conn,
+        lead_name=lead_name,
+        project_id=proj_id,
+        query=mem_query,
+        budget=avail_mem_budget,
+        cli=cli,
+    )
+    if mem_text:
+        sections["memories"] = {
+            "budget": avail_mem_budget,
+            "tokens": mem_tokens,
+            "omitted": mem_omitted,
+            "text": mem_text,
+        }
+        omitted_counts["memories"] = mem_omitted
+        rendered_parts.append(mem_text)
+
     full_text = banner + "\n\n" + "\n\n".join(rendered_parts)
 
     # Hard final ceiling enforcement: never exceed `eff_budget`.

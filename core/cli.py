@@ -22,6 +22,7 @@ if __package__ in (None, ""):
 
 from .cli_handlers import dispatch_cli_command
 from .cli_hub_handlers import register_hub_subparser
+from .cli_memory_handlers import register_memory_subparser
 from .cli_plugin_handlers import register_plugin_subparser
 from .cli_sync_handlers import register_sync_subparser
 from .errors import classify_error_code
@@ -245,6 +246,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cwd", default="")
     p.add_argument("--session-id", default="")
     p.add_argument("--purpose", default="recovery")
+    p.add_argument("--query", default="")
+    p.add_argument("--memory-budget", type=int, default=500)
 
     p = sub.add_parser("policy", parents=[home_parent])
     p.add_argument("action", choices=("eval",))
@@ -263,6 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--socket", default=None)
 
     register_hub_subparser(sub, home_parent)
+    register_memory_subparser(sub, home_parent)
     register_plugin_subparser(sub, home_parent)
     register_sync_subparser(sub, home_parent)
     return parser

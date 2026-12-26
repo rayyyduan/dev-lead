@@ -519,6 +519,8 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 cwd=str(req.get("cwd") or ""),
                 purpose=str(req.get("purpose") or "recovery"),
                 token_budget=int(req.get("token_budget") or req.get("budget") or DEFAULT_TOKEN_BUDGET),
+                query=str(req.get("query") or ""),
+                memory_budget=int(req.get("memory_budget") or 500),
             )
         return {"ok": True, "result": res}
 

@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 KERNEL_VERSION = "0.0.1"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MIN_READER_SCHEMA_VERSION = 1
 DB_FILENAME = "dev-lead.db"
 REV_FILENAME = ".rev"
@@ -44,6 +44,9 @@ LEASE_RESOURCE_TYPES: tuple[str, ...] = ("task", "device", "worktree")
 DELIVERY_STATES: tuple[str, ...] = ("queued", "claimed", "executing", "applied", "failed", "undone")
 OUTBOX_DOMAINS: tuple[str, ...] = ("local_only", "metadata_only", "shared")
 HEALTH_OBSERVATION_STATES: tuple[str, ...] = ("observed_running", "idle", "unreachable", "unknown", "overdue")
+MEMORY_SCOPES: tuple[str, ...] = ("global", "project", "lead")
+MEMORY_KINDS: tuple[str, ...] = ("preference", "fact", "decision", "lesson", "rejected_option", "env_change")
+MEMORY_STATUSES: tuple[str, ...] = ("active", "superseded", "expired", "archived")
 
 SAFE_NAME_RE = re.compile(r"^[^\s/\\.][^\s/\\]{0,47}$")
 CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{3,127}$")

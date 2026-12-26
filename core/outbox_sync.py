@@ -69,6 +69,7 @@ _METADATA_ONLY_KEYS: frozenset[str] = frozenset({
     "version", "expectedVersion", "deliveryState", "delivery_state", "deliveryId",
     "requestId", "undoUntilMs", "sinceMs", "updatedAtMs", "expiresAtMs", "counts",
     "stateVersion", "revision", "issueId", "harness", "ownerLead", "reason",
+    "memoryId", "scope", "projectId", "kind", "sourceRef", "supersededBy", "validUntilMs",
 })
 
 # Hard redline content scrubbers.

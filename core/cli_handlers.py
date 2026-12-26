@@ -537,6 +537,8 @@ def _cmd_context(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             cwd=args.cwd or "",
             purpose=args.purpose or "recovery",
             token_budget=args.budget,
+            query=getattr(args, "query", "") or "",
+            memory_budget=int(getattr(args, "memory_budget", 500)),
         )
     finally:
         conn.close()
@@ -605,6 +607,10 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         active_tasks = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'active'").fetchone()[0])
         pending_dec = int(conn.execute("SELECT COUNT(*) FROM decisions WHERE status = 'pending'").fetchone()[0])
         active_leases = int(conn.execute("SELECT COUNT(*) FROM leases WHERE expires_at_ms > ?", (now_ms(),)).fetchone()[0])
+        try:
+            active_memories = int(conn.execute("SELECT COUNT(*) FROM memories WHERE status = 'active'").fetchone()[0])
+        except Exception:
+            active_memories = 0
     finally:
         conn.close()
 
@@ -613,7 +619,7 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     svc_label = f"运行中 ({svc_status.get('latencyMs')}ms)" if svc_status.get("running") else "未启动（Hook 将自动回退 Python）"
     summary = (
         f"系统体检{'健康' if overall_healthy else '存在异常'}："
-        f"SQLite WAL v{db_user_ver}（{inst_cnt} 实例 / {active_tasks} 活跃任务 / {pending_dec} 待拍板 / {active_leases} 活跃租约），"
+        f"SQLite WAL v{db_user_ver}（{inst_cnt} 实例 / {active_tasks} 活跃任务 / {pending_dec} 待拍板 / {active_leases} 活跃租约 / {active_memories} 长期记忆），"
         f"UDS 服务{svc_label}，已识别 {len(harnesses)} 端能力台账，{plugin_report.get('summary', '')}"
     )
     return {
@@ -635,6 +641,7 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 "activeTasks": active_tasks,
                 "pendingDecisions": pending_dec,
                 "activeLeases": active_leases,
+                "activeMemories": active_memories,
             },
         },
         "service": {
@@ -719,6 +726,9 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
     if cmd == "hub":
         from .cli_hub_handlers import handle_hub_command
         return handle_hub_command(home, args)
+    if cmd == "memory":
+        from .cli_memory_handlers import handle_memory_command
+        return handle_memory_command(home, args)
     if cmd == "plugin":
         from .cli_plugin_handlers import handle_plugin_command
         return handle_plugin_command(home, args)

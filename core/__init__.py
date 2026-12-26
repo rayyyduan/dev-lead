@@ -37,6 +37,16 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "resolve_git_roots": (".layers", "resolve_git_roots"),
     "resolve_host_id": (".layers", "resolve_host_id"),
     "resolve_project_id": (".layers", "resolve_project_id"),
+    # memory
+    "DEFAULT_MEMORY_LIMIT": (".memory", "DEFAULT_MEMORY_LIMIT"),
+    "DEFAULT_MEMORY_TOKEN_BUDGET": (".memory", "DEFAULT_MEMORY_TOKEN_BUDGET"),
+    "add_memory": (".memory", "add_memory"),
+    "distill_task_memory": (".memory", "distill_task_memory"),
+    "get_memory": (".memory", "get_memory"),
+    "list_memories": (".memory", "list_memories"),
+    "search_memories": (".memory", "search_memories"),
+    "supersede_memory": (".memory", "supersede_memory"),
+    "tokenize_for_fts": (".memory", "tokenize_for_fts"),
     # policy
     "POLICY_ACTIONS": (".policy", "POLICY_ACTIONS"),
     "evaluate_policy": (".policy", "evaluate_policy"),

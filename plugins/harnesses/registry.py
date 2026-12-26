@@ -158,8 +158,11 @@ def unregister_plugin(name: str) -> bool:
 
 def get_plugin(name: str, *, home: str | Path | None = None) -> HarnessPlugin:
     """Resolve a registered plugin by canonical name or alias."""
-    _sync_user_plugins(home=home)
     key = str(name or "").strip().lower()
+    canonical = _ALIASES.get(key)
+    if canonical is not None and canonical in _PINNED_NAMES and canonical in _PLUGINS:
+        return _PLUGINS[canonical]
+    _sync_user_plugins(home=home)
     canonical = _ALIASES.get(key)
     if canonical is None or canonical not in _PLUGINS:
         raise ValueError(f"Unsupported harness plugin: {name!r}")
@@ -179,9 +182,9 @@ def detect_plugin(
     home: str | Path | None = None,
 ) -> HarnessPlugin:
     """Resolve the active HarnessPlugin from explicit CLI hint or plugin-owned payload matchers."""
-    _sync_user_plugins(home=home)
     if cli_hint is not None and str(cli_hint).strip():
         return get_plugin(str(cli_hint), home=home)
+    _sync_user_plugins(home=home)
 
     if isinstance(raw, dict):
         for plugin in list_plugins(home=home):
