@@ -13,6 +13,8 @@
 | **L3 仓库规则** | `<repo>/.dev-lead.md`（共享）+ `.dev-lead.local.md`（个人） | `.dev-lead.local.md` **永不云同步**，已加 `.gitignore` 且受 `check-standards.py --staged` 拦截 | 项目构建/验收约定与个人仓库习惯；git worktree 零子进程自动继承主仓 `.dev-lead.local.md` 并支持子 worktree 局部覆写 |
 | **L4 实例专属** | SQLite `instances.rules_md`（投影至 `<lead>/state.md` `## 专属角色与规则`） | 随实例参与 `sync.v1` 双向兼容同步（旧版快照缺键不误擦本机规则） | 单大管家专属人设、审查视角或专项流程，通过 `core/cli.py instance upsert --name <lead> --rules "..."` 或 `--rules-file <path\|->` 维护 |
 
+> **外置项目规则与硬权限语义合并（`core/policy.py`）**：除仓库内 `.dev-lead.md` / `.dev-lead.local.md` 外，也支持将个人项目规则外置到 `~/.local/share/dev-lead/projects/<project_id>/rules.md`，并通过 `~/.local/share/dev-lead/machines/<host_id>/projects.json` 按本机路径映射 `project_id`。策略引擎严格区分**软偏好**（后层覆盖前层，如回复风格）与**硬权限**（允许集合取交集、禁止与需人工拍板集合取并集、限额取最小值）——项目或实例专项规则永远无法放宽本机 `local.md` 的设备禁区或操作封禁，同时联动 `leases` 表拦截已被其他会话/机器占用的 `device` 与 `worktree`。可用 `python3 core/cli.py policy eval --action <action> --lead <lead>` 随时验证生效结果。
+
 ### `preferences.md` 与 `local.md` 可配项
 
 首次启动任一大管家实例时，Hook 会自动在 `~/.local/share/dev-lead/preferences.md` 生成全局偏好模板。你可以随时用任意编辑器修改 `preferences.md` 或新建本机私有的 `local.md`——保存后，活跃大管家在下一轮 Hook 触发时会自动发现变更并推送对应层增量同步，同时面板也会即时感知。若已配置云端状态同步，`preferences.md` 会按上次同步基线 SHA-256 做三方合并（冲突时全文备份至 `preferences.conflict-<timestamp_ms>.md`），而 `local.md` 始终只留在本机。

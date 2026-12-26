@@ -52,6 +52,7 @@ cd dev-lead
 - `./install.sh --harness antigravity,claude,cursor,codex`（或 `--harness all`）：显式指定要安装的 Harness 列表
 - `./install.sh --all-clients`：强制为全部受支持客户端（含 `~/.codebuddy` Skill 软链）创建配置，即使对应目录尚未存在
 - `./install.sh --link-plugin`：以软链方式安装 Sidecar 插件，适合本地开发实时生效（默认复制安装，拉取代码后可用 `./update.sh --force-sync` 或重跑 `./install.sh` 同步）
+- `./install.sh --native-hook`：本机有 Go 编译器时，自动编译并注册原生 Hook 二进制 `$DEV_LEAD_HOME/bin/dev-lead-hook`（配合常驻 `dev-lead-service` 实现 `PreToolUse` P95 ≤ 10ms 热路径，服务未启动时自动回退 Python）
 
 | 组件 | 安装位置 |
 |---|---|
@@ -78,6 +79,18 @@ cd dev-lead
 ### 2. 内核 CLI、插件管理与独立面板
 
 ```bash
+# 常驻 UDS 控制面与原生 Hook 热路径（可选，PreToolUse P95 <= 10ms，停服自动回退 Python）
+./scripts/dev-lead-service.sh start                  # 后台启动本机 UDS 控制面（dev-lead.sock，0600）
+./scripts/dev-lead-service.sh status                 # 查看运行态与实时 RPC 耗时
+./scripts/dev-lead-service.sh stop                   # 优雅停服并清理 socket/pid
+./scripts/dev-lead-service.sh install-launchd        # 生成 macOS LaunchAgent（Linux 用 install-systemd）
+./scripts/build-native-hook.sh                       # 单独编译 Go 原生 Hook（或直接 ./install.sh --native-hook）
+
+# 系统体检、硬预算上下文与结构化权限评估
+python3 core/cli.py doctor                           # 一键体检：四端能力台账、SQLite WAL、UDS 服务与插件健康
+python3 core/cli.py context build --lead frontend --budget 2500
+python3 core/cli.py policy eval --action push --lead frontend --cwd /path/to/repo
+
 # 独立浏览器启动决策工作台（适用于 Claude Code / Cursor / Codex / CLI）
 ./scripts/dev-lead-panel.sh --open                # 前台启动并自动打开浏览器
 ./scripts/dev-lead-panel.sh --background --open   # 后台守护启动并打开浏览器

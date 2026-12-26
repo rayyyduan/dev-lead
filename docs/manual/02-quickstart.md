@@ -44,6 +44,9 @@ cd dev-lead
 
 # 以符号链接方式安装 Antigravity Sidecar 插件（适合修改本仓库代码实时调试）
 ./install.sh --link-plugin
+
+# 编译并注册 Go 原生同步 Hook（配合 ./scripts/dev-lead-service.sh start 实现 <=10ms 热路径）
+./install.sh --native-hook
 ```
 
 > 默认情况下，Antigravity Sidecar 插件采用**复制安装**到 `~/.gemini/config/plugins/dev-lead-panel/`。后续拉取新代码后，执行 `./update.sh`、`./update.sh --force-sync` 或重跑 `./install.sh` 即可同步副本并自动刷新插件索引；本地开发者可直接使用 `--link-plugin`。
@@ -103,7 +106,7 @@ cd dev-lead
 
 ```bash
 python3 core/cli.py plugin sync
-python3 core/cli.py plugin doctor
+python3 core/cli.py doctor
 python3 core/cli.py sync backends
 ```
 
