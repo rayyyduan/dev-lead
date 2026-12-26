@@ -61,14 +61,16 @@ python3 core/cli.py decision create \
   - `[flash]` 代理只承接同档轻量追问，一旦追问升级为深度排查或方案推理，立即另起主力模型代理并附上已有报告路径；主力模型代理改完代码则可直接续问顺手收尾（发 PR/MR、补评论、按评审小修）。
 - **安全并行与资源隔离**：文件互不冲突的任务可隔离工作区并行推进；合并主干、同 worktree 写操作与测试设备使用保持串行受控，严禁触碰 `preferences.md` 中的受保护真机。
 
-### 4. 简报验收与诚实验证
+### 4. 派单边界、审查三问与诚实验证
 
-- 每次派单的 prompt 都会约定双文件交付：子代理把完整分析、改动列表与验证证据写入 `~/.local/share/dev-lead/<name>/reports/<id>.md`，收尾前写入 **≤ 8 行**的 `reports/<id>.summary.md`（结论、根因/改动、影响、验证级别、详报路径），并且**只向主对话回传这份简报**。
-- 验证级别必须诚实标注：`TEST_VERIFIED` 表示静态检查、单测或集成测试通过；`RUNTIME_VERIFIED` 表示已在真实运行态核验通过（涉及界面与交互改动必须提供录屏或浏览器实拍等真实运行证据）。
+- **派单边界与禁嵌套监听**：派发写码或重构子代理时，prompt 必带 `WHERE`（可写文件/目录白名单）与 `DON'T`（明确禁区，范围外技术债只记不改）；严禁子代理嵌套拉起常驻后台监听（CI/定时监听统一由主对话异步登记）。
+- **双文件交付与改动审查三问**：每次派单约定子代理把完整分析、改动列表、**「改动审查三问」**（对外接口与调用方是否已查 / 空值与边界是否覆盖 / 根治还是临时绕过）与验证证据写入 `~/.local/share/dev-lead/<name>/reports/<id>.md`，收尾前写入 **≤ 8 行**的 `reports/<id>.summary.md`（结论、根因/改动、影响、验证级别、详报路径），并且**只向主对话回传这份简报**。
+- **独立审校**：`devlead_reviewer` 默认按「改动审查三问」进行清白视角审校，并支持指定异构模型交叉复核。
+- **诚实验证**：`TEST_VERIFIED` 表示静态检查、单测或集成测试通过；`RUNTIME_VERIFIED` 表示已在真实运行态核验通过（涉及界面与交互改动必须提供录屏或浏览器实拍等真实运行证据）。
 
 ### 5. 交付清理与活状态瘦身
 
-确认 PR/MR 合入、清理临时 worktree 并释放设备后，通过 `core/cli.py task complete` 结单，只读 `state.md` 投影会自动移除已完成任务，长期精炼在约 **500–1000 字**。后台监听项（如盯 CI 或盯新单）只记录目标与条件在实例监听列表中，不创建系统常驻守护进程，换窗时按需恢复。
+确认 PR/MR 合入、清理临时 worktree 并释放设备后，通过 `core/cli.py task complete` 结单。结单时内核自动释放该任务自身的 `("task", task_id)` 活跃租约，并核对同一大管家下是否仍有未释放的活跃 `device` / `worktree` 租约；若有遗留，在返回 JSON 与 `task receipt` 中显式返回 `remainingLeases` 与 `teardownWarning` 提醒及时释放。结单后只读 `state.md` 投影自动移除已完成任务，长期精炼在约 **500–1000 字**。后台监听项（如盯 CI 或盯新单）只记录目标与条件在实例监听列表中，不创建系统常驻守护进程，换窗时按需恢复。
 
 ## 本地活状态结构（`~/.local/share/dev-lead/`）
 
@@ -117,31 +119,7 @@ python3 core/cli.py task deliver --task-id <task_id> --cwd /path/to/repo
 python3 core/cli.py task receipt --task-id <task_id> --cwd /path/to/repo
 python3 core/cli.py task archive --task-id <task_id>
 
-# 4. 独占租约 Lease(epoch)（task / device / worktree；接管递增 epoch，旧 epoch 写入直接拒）
-
-## 原生 MCP Server、专职 Subagents 与统一会话 PA
-
-安装 `./install.sh` 后（除非传 `--no-mcp`），Antigravity（`~/.gemini/config/mcp_config.json`）、Cursor（`~/.cursor/mcp.json`）与 Claude Code（`~/.claude.json`）会自动注册本地零外依 `dev-lead` stdio MCP Server（`scripts/dev-lead-mcp.sh`），高频结构化读写可直接调用强类型原生工具：
-
-| MCP 工具 / 资源 | 对应能力与约束 |
-|---|---|
-| `devlead_overview` / `devlead://overview` | 查看全局或指定大管家的实例、活跃任务、待拍板、Watchdog 告警与 `doctor` 体检 |
-| `devlead://lead/{lead}/context` | 调用 `context.build()` 返回硬控 ≤ 2,500 Token 的精准恢复上下文 |
-| `devlead_task_capture` / `devlead_task_update` / `devlead_task_complete` | 建单、走状态机更新（禁直接改 `done`）、过 `verification.py` 证据门禁结单并返 `receipt` |
-| `devlead_decision_open` / `devlead_decision_resolve` | 强类型发起待拍板（省 `decision_id` 自动递增 `P#`）与结案 |
-| `devlead_run_evidence` | 确定性执行命令，全量日志 SHA-256 落盘 `0600`，仅返 ≤ 10 行摘要 + `evidence_id` |
-| `devlead_memory_add` / `devlead_memory_search` | 沉淀带 `source_ref` 溯源记忆（支持 `supersede_id`）与 ≤ 500 Token FTS5 召回 |
-| `devlead_sessions` | 统一会话全景 PA（`list` / `handoff` / `archive_done`，默认 `dry_run: true`） |
-
-CLI 侧等价会话 PA 命令：
-
-```bash
-python3 core/cli.py session list --idle-minutes 30
-python3 core/cli.py session handoff --lead work --dry-run   # 确认后去掉 --dry-run 建新窗并归档旧窗
-python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 --apply 真正归档
-```
-
-同时，`plugins/dev-lead-panel/agents/` 内置了两份原生专职子代理定义（安装 Claude Code 时同步软链至 `~/.claude/agents/`）：`devlead_scout` 专职只读检索、日志排查与根因定位；`devlead_reviewer` 专职独立代码审查、测试缺口核查与诚实验证复核，均已固化 `reports/<id>.md` + ≤ 8 行 `reports/<id>.summary.md` 双文件交付协议。
+# 4. 独占租约 Lease(epoch)（task / device / worktree；接管递增 epoch，旧 epoch 写入直接拒；task complete 自动释放 task 租约并核对遗留 device/worktree）
 python3 core/cli.py lease acquire --resource-type task --resource-id <task_id> --owner-session <sid> --owner-lead work
 python3 core/cli.py lease renew --resource-type task --resource-id <task_id> --epoch 1
 python3 core/cli.py lease release --resource-type task --resource-id <task_id> --epoch 1
@@ -158,11 +136,38 @@ python3 core/cli.py delivery finish --delivery-id <delivery_id> --state applied 
 python3 core/cli.py memory add --lead work --kind lesson --title "受保护设备铁律" --content "严禁触碰 local.md 登记的真机" --source-ref "doc:local-rules"
 python3 core/cli.py memory search --lead work --query "受保护设备" --budget 500
 python3 core/cli.py memory supersede --old-id <mem_id> --content "新版设备隔离规范" --source-ref "adr:0007"
-python3 core/cli.py memory distill --task-id <task_id> --kind lesson --title "归档经验" --content "按 revision 核验证据"
+python3 core/cli.py memory distill --task-id <task_id> --kind lesson --title "归档经验" --content "按 revision 核验证据"  # 默认写入 candidate，不污染默认召回；加 --auto-promote 可直接生效
+python3 core/cli.py memory candidates --lead work
+python3 core/cli.py memory promote --id <mem_id>
+python3 core/cli.py memory reject --id <mem_id>
 python3 core/cli.py memory list --lead work
 ```
 
 > 通用 `core/cli.py task update --status done` 已被硬拦截（返回 `INVALID_STATE_TRANSITION`），结单必须走 `task complete` 或 `task deliver`。确需人工跳过证据门禁时可显式加 `--force`，内核会自动落库 `completion_gate_bypassed` 审计事件。
+
+## 原生 MCP Server、专职 Subagents 与统一会话 PA
+
+安装 `./install.sh` 后（除非传 `--no-mcp`），Antigravity（`~/.gemini/config/mcp_config.json`）、Cursor（`~/.cursor/mcp.json`）与 Claude Code（`~/.claude.json`）会自动注册本地零外依 `dev-lead` stdio MCP Server（`scripts/dev-lead-mcp.sh`），高频结构化读写可直接调用强类型原生工具：
+
+| MCP 工具 / 资源 | 对应能力与约束 |
+|---|---|
+| `devlead_overview` / `devlead://overview` | 查看全局或指定大管家的实例、活跃任务、待拍板、Watchdog 告警与 `doctor` 体检 |
+| `devlead://lead/{lead}/context` | 调用 `context.build()` 返回硬控 ≤ 2,500 Token 的精准恢复上下文 |
+| `devlead_task_capture` / `devlead_task_update` / `devlead_task_complete` | 建单、走状态机更新（禁直接改 `done`）、过 `verification.py` 证据门禁结单并返 `receipt`（自动释放任务租约并提示遗留 `device`/`worktree` 租约） |
+| `devlead_decision_open` / `devlead_decision_resolve` | 强类型发起待拍板（省 `decision_id` 自动递增 `P#`）与结案 |
+| `devlead_run_evidence` | 确定性执行命令，全量日志 SHA-256 落盘 `0600`，仅返 ≤ 10 行摘要 + `evidence_id` |
+| `devlead_memory_add` / `devlead_memory_search` | 沉淀带 `source_ref` 溯源记忆（支持 `supersede_id` 与可选 `candidate: true`）与 ≤ 500 Token FTS5 召回 |
+| `devlead_sessions` | 统一会话全景 PA（`list` / `handoff` / `archive_done`，默认 `dry_run: true`） |
+
+CLI 侧等价会话 PA 命令：
+
+```bash
+python3 core/cli.py session list --idle-minutes 30
+python3 core/cli.py session handoff --lead work --dry-run   # 确认后去掉 --dry-run 建新窗并归档旧窗
+python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 --apply 真正归档
+```
+
+同时，`plugins/dev-lead-panel/agents/` 内置了两份原生专职子代理定义（安装 Claude Code 时同步软链至 `~/.claude/agents/`）：`devlead_scout` 专职只读检索、日志排查与根因定位；`devlead_reviewer` 专职独立代码审查（默认核查「改动审查三问」，支持异构模型复核）、测试缺口核查与诚实验证复核，均已固化 `reports/<id>.md` + ≤ 8 行 `reports/<id>.summary.md` 双文件交付协议。
 
 ## 微内核插件体系与内置 12 个插件
 
@@ -495,7 +500,8 @@ python3 core/cli.py dispatch \
 | `stalled` | **疑似停滞 · 时长** | 无就绪简报、未被前置阻塞，且耗时 ≥ 停滞阈值（默认 **25 分钟**，可通过 `DEV_LEAD_STALL_MINUTES` 调整） | 检查子代理是否在线、空闲或卡死（触发告警） |
 | `active` | （无额外告警标） | 进行中且耗时未超阈值 | 保持静默，等待异步回调 |
 
-> **耗时基准与依赖语法**：
+> **耗时基准、失败换思路与依赖语法**：
 > - **耗时计算**：优先读取任务的 `started_at_ms`（对应投影中的 `` `started:YYYY-MM-DD HH:MM` ``）；未显式指定时回退任务创建时间或实例更新时间。
+> - **连续失败换思路（`pivotRecommended`）**：`core/watchdog.py` 检查最新 `task_runs.consecutive_errors`，连续失败 `< 2` 次保持静默零噪音；`>= 2` 次时在任务健康输出附带 `"pivotRecommended": true` 与人话换思路提示，`>= 3` 次明确提醒先列出已排除路径再续派。
 > - **前置依赖**：创建或更新任务时通过 `--depends-on T1,T2` 声明依赖（支持 `T#`、`T#-#`、`P#`、`D#` 与决策短 ID），前置一旦结单，后续任务会自动从「等待前置」切为「可启动」。
 > - **孤立简报**：最近 24 小时内落盘但未关联到在途任务的简报仅作为参考信息统计，不会误触发告警。

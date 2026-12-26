@@ -31,7 +31,7 @@ if __package__ in (None, ""):
 
 from .cli_handlers import _cmd_doctor
 from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
-from .errors import ERROR_NOT_FOUND, KernelError, classify_error_code
+from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
 from .mcp_tools import (
     LEAD_CONTEXT_URI_TEMPLATE,
     OVERVIEW_URI,
@@ -320,7 +320,11 @@ class DevLeadMCPServer:
             if revision:
                 rec_args.extend(["--revision", revision])
             receipt = self._cli_via_uds_or_local(rec_args, lambda: self._build_local_receipt(task_id, cwd, revision))
-            return {"ok": True, "task": uds_res.get("task"), "receipt": receipt}
+            out: dict[str, Any] = {"ok": True, "task": uds_res.get("task"), "receipt": receipt}
+            if receipt.get("remainingLeases"):
+                out["remainingLeases"] = receipt["remainingLeases"]
+                out["teardownWarning"] = receipt.get("teardownWarning", "")
+            return out
 
         conn = open_db(self.home)
         try:
@@ -337,7 +341,11 @@ class DevLeadMCPServer:
             if task is None:
                 raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
             receipt = build_task_receipt(conn, task_id, current_revision=cur_rev)
-            return {"ok": True, "task": task, "receipt": receipt}
+            out = {"ok": True, "task": task, "receipt": receipt}
+            if receipt.get("remainingLeases"):
+                out["remainingLeases"] = receipt["remainingLeases"]
+                out["teardownWarning"] = receipt.get("teardownWarning", "")
+            return out
         finally:
             conn.close()
 
@@ -457,18 +465,21 @@ class DevLeadMCPServer:
         kind = str(args.get("kind") or "").strip()
         limit = int(args.get("limit") or 8)
         budget = min(max(50, int(args.get("budget") or DEFAULT_MEMORY_TOKEN_BUDGET)), DEFAULT_MEMORY_TOKEN_BUDGET)
+        include_candidates = bool(args.get("include_candidates", False))
 
         cli_args = ["memory", "search", "--query", query, "--limit", str(limit), "--budget", str(budget)]
         for flag, val in (("--lead", lead), ("--scope", scope), ("--project-id", project_id), ("--kind", kind)):
             if val:
                 cli_args.extend([flag, val])
+        if include_candidates:
+            cli_args.append("--include-candidates")
 
         def _local() -> dict[str, Any]:
             conn = open_db(self.home)
             try:
                 return search_memories(
                     conn, query, scope=scope, project_id=project_id, lead_name=lead,
-                    kind=kind, limit=limit, token_budget=budget,
+                    kind=kind, limit=limit, token_budget=budget, include_candidates=include_candidates,
                 )
             finally:
                 conn.close()
@@ -486,7 +497,12 @@ class DevLeadMCPServer:
         tags = [str(t).strip() for t in (args.get("tags") or []) if str(t).strip()]
         valid_until = str(args.get("valid_until") or "").strip()
         supersede_id = str(args.get("supersede_id") or "").strip()
+        candidate = bool(args.get("candidate", False))
         domain = str(args.get("domain") or "").strip() or None
+
+        if candidate and supersede_id:
+            raise KernelError(ERROR_INVALID_ARGS, "candidate cannot be combined with supersede_id")
+        target_status = "candidate" if candidate else "active"
 
         if supersede_id:
             cli_args = [
@@ -498,6 +514,7 @@ class DevLeadMCPServer:
             cli_args = [
                 "memory", "add", "--title", title, "--content", content,
                 "--source-ref", source_ref, "--scope", scope, "--kind", kind,
+                "--status", target_status,
             ]
         for flag, val in (
             ("--lead", lead), ("--project-id", project_id),
@@ -522,7 +539,7 @@ class DevLeadMCPServer:
                 mem = add_memory(
                     conn, home=self.home, scope=scope, project_id=project_id, lead_name=lead,
                     kind=kind, title=title, content=content, source_ref=source_ref,
-                    tags=tags, valid_until_ms=valid_ms, domain=domain,
+                    tags=tags, valid_until_ms=valid_ms, status=target_status, domain=domain,
                 )
                 return {"ok": True, "memory": mem}
             finally:

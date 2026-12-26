@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
+from .errors import ERROR_INVALID_ARGS, ERROR_INVALID_STATE_TRANSITION, ERROR_NOT_FOUND, KernelError
 from .outbox_sync import get_hub_domain_config, resolve_effective_domain
 from .schema import bump_rev, tx
 from .store import get_task
@@ -410,6 +410,113 @@ def list_memories(
     return [_row_to_memory(r) for r in rows]
 
 
+def _transition_memory_status(
+    conn: sqlite3.Connection,
+    memory_id: str,
+    *,
+    expected_from: str,
+    target_status: str,
+    op_name: str,
+    home: str | Path | None = None,
+    domain: str | None = None,
+    now_ms_val: int | None = None,
+    emit_outbox: bool = True,
+) -> dict[str, Any]:
+    clean_id = str(memory_id or "").strip()
+    if not clean_id:
+        raise KernelError(ERROR_INVALID_ARGS, "memory_id is required")
+    ts = now_ms() if now_ms_val is None else int(now_ms_val)
+    with tx(conn):
+        row = conn.execute("SELECT * FROM memories WHERE id = ?", (clean_id,)).fetchone()
+        if row is None:
+            raise KernelError(ERROR_NOT_FOUND, f"Memory not found: {clean_id}")
+        cur_status = str(row["status"] or "")
+        if cur_status == target_status:
+            return _row_to_memory(row)
+        if cur_status != expected_from:
+            raise KernelError(
+                ERROR_INVALID_STATE_TRANSITION,
+                f"Memory {clean_id} cannot transition from {cur_status!r} to {target_status!r} (expected {expected_from!r})",
+                details={"memoryId": clean_id, "from": cur_status, "to": target_status},
+            )
+        conn.execute(
+            "UPDATE memories SET status = ?, updated_at_ms = ? WHERE id = ?",
+            (target_status, ts, clean_id),
+        )
+        if emit_outbox:
+            eff_domain = _resolve_memory_outbox_domain(
+                conn,
+                lead_name=str(row["lead_name"] or ""),
+                project_id=str(row["project_id"] or ""),
+                explicit_domain=domain,
+            )
+            append_outbox_event(
+                conn,
+                entity_type="memory",
+                entity_id=clean_id,
+                op=op_name,
+                domain=eff_domain,
+                payload={
+                    "memoryId": clean_id,
+                    "leadName": str(row["lead_name"] or ""),
+                    "projectId": str(row["project_id"] or ""),
+                    "status": target_status,
+                },
+                created_at_ms=ts,
+            )
+        if home is not None:
+            bump_rev(conn, home)
+        updated = conn.execute("SELECT * FROM memories WHERE id = ?", (clean_id,)).fetchone()
+    assert updated is not None
+    return _row_to_memory(updated)
+
+
+def promote_memory(
+    conn: sqlite3.Connection,
+    memory_id: str,
+    *,
+    home: str | Path | None = None,
+    domain: str | None = None,
+    now_ms_val: int | None = None,
+    emit_outbox: bool = True,
+) -> dict[str, Any]:
+    """Promote a `candidate` memory to `active` so FTS5 recall can surface it."""
+    return _transition_memory_status(
+        conn,
+        memory_id,
+        expected_from="candidate",
+        target_status="active",
+        op_name="promoted",
+        home=home,
+        domain=domain,
+        now_ms_val=now_ms_val,
+        emit_outbox=emit_outbox,
+    )
+
+
+def reject_memory(
+    conn: sqlite3.Connection,
+    memory_id: str,
+    *,
+    home: str | Path | None = None,
+    domain: str | None = None,
+    now_ms_val: int | None = None,
+    emit_outbox: bool = True,
+) -> dict[str, Any]:
+    """Reject a `candidate` memory by archiving it (`candidate` -> `archived`)."""
+    return _transition_memory_status(
+        conn,
+        memory_id,
+        expected_from="candidate",
+        target_status="archived",
+        op_name="rejected",
+        home=home,
+        domain=domain,
+        now_ms_val=now_ms_val,
+        emit_outbox=emit_outbox,
+    )
+
+
 def supersede_memory(
     conn: sqlite3.Connection,
     old_id: str,
@@ -537,9 +644,10 @@ def _build_visibility_clause(
 def _format_memory_line(item: dict[str, Any]) -> str:
     tags = item.get("tags") or []
     tag_str = f" [{','.join(str(t) for t in tags[:4])}]" if tags else ""
+    cand = " [候选]" if item.get("status") == "candidate" else ""
     sup = f" [已被 {item['superseded_by']} 替代]" if item.get("status") == "superseded" else ""
     return (
-        f"- [{item['kind']}/{item['scope']}]{sup} {item['title']}：{item['content']}"
+        f"- [{item['kind']}/{item['scope']}]{cand}{sup} {item['title']}：{item['content']}"
         f"{tag_str} (来源: {item['source_ref']})"
     )
 
@@ -555,6 +663,7 @@ def search_memories(
     limit: int = DEFAULT_MEMORY_LIMIT,
     token_budget: int = DEFAULT_MEMORY_TOKEN_BUDGET,
     include_superseded: bool = False,
+    include_candidates: bool = False,
     now_ms_val: int | None = None,
 ) -> dict[str, Any]:
     """Search memories via SQLite FTS5 BM25 with scope/expiry filtering and hard <= token_budget cap."""
@@ -565,8 +674,18 @@ def search_memories(
     q_tokens = _extract_query_tokens(clean_query)
 
     vis_sql, vis_params = _build_visibility_clause(scope=scope, project_id=project_id, lead_name=lead_name)
+    allowed_statuses = ["active"]
+    if include_candidates:
+        allowed_statuses.append("candidate")
+    if include_superseded:
+        allowed_statuses.append("superseded")
+    status_clause = (
+        "m.status = 'active'"
+        if len(allowed_statuses) == 1
+        else "m.status IN (" + ", ".join(f"'{s}'" for s in allowed_statuses) + ")"
+    )
     base_clauses: list[str] = [
-        "m.status IN ('active', 'superseded')" if include_superseded else "m.status = 'active'",
+        status_clause,
         "(m.valid_until_ms IS NULL OR m.valid_until_ms > ?)",
     ]
     base_params: list[Any] = [ref_ms]
@@ -683,10 +802,11 @@ def distill_task_memory(
     project_id: str = "",
     tags: list[str] | tuple[str, ...] | None = None,
     valid_until_ms: int | None = None,
+    auto_promote: bool = False,
     domain: str | None = None,
     now_ms_val: int | None = None,
 ) -> dict[str, Any]:
-    """Explicitly distill a task's outcome/lesson into structured memory citing `task:<id>`."""
+    """Explicitly distill a task's outcome/lesson into structured memory citing `task:<id>` (candidate by default)."""
     clean_tid = str(task_id or "").strip()
     if not clean_tid:
         raise KernelError(ERROR_INVALID_ARGS, "task_id is required")
@@ -705,6 +825,7 @@ def distill_task_memory(
         source_ref=f"task:{task['id']}",
         tags=tags,
         valid_until_ms=valid_until_ms,
+        status="active" if auto_promote else "candidate",
         domain=domain,
         now_ms_val=now_ms_val,
     )
@@ -717,6 +838,8 @@ __all__ = [
     "distill_task_memory",
     "get_memory",
     "list_memories",
+    "promote_memory",
+    "reject_memory",
     "search_memories",
     "supersede_memory",
     "tokenize_for_fts",

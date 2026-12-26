@@ -360,7 +360,11 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 conn, home, args.task_id, status=args.status or "done",
                 current_revision=cur_rev, force=bool(args.force), lease_epoch=args.lease_epoch,
             )
-            return {"ok": task is not None, "task": task}
+            out: dict[str, Any] = {"ok": task is not None, "task": task}
+            if task and task.get("remainingLeases"):
+                out["remainingLeases"] = task["remainingLeases"]
+                out["teardownWarning"] = task.get("teardownWarning", "")
+            return out
         started_ms = parse_timestamp_ms(args.started_at) if args.started_at else None
         if act == "create":
             task = create_task(

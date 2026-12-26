@@ -14,7 +14,7 @@ description: >-
 <!-- dev-lead:recovery-rules:start -->
 2. 主对话按上下文噪音与耗时分流：已有结论直接回答，查状态（分支/HEAD/工作区是否干净/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）主对话直接做；高噪音读取（跨文件检索/全仓摸底/翻大段日志/看视频/根因深挖）、耗时刷屏操作（构建/全量测试/打包/模拟器操控与录屏）、正式写码与多任务并行（多文件开发/重构/写测试与文档/并发多线）及独立审查与验收复核必须委托子代理，仍走 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 双文件交付并仅回传简报。
 3. 同一调查追问原因、证据、风险、影响范围，一律 `send_message` 续问原代理（不限次数）；仅独立任务、职责切换、独立复核或原代理不可用时新建。恢复后首次续问前用 `manage_subagents(list)` 确认。派发边界明确的轻量活（查状态/搜日志/按定稿小改/跑验证构建/代调 CLI）显式传 `Model: "flash"` 提速，其余默认 `inherit`（拿不准不降档）；每次派发独立定档，不沿用上次惯性，`[flash]` 代理不承接升级后的深度追问（遇深另起 `inherit`），`inherit` 代理改完可直接 `send_message` 顺手收尾（如发 MR），不必另起 `flash`。
-4. 主对话只读 ≤8 行简报；子代理写 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 并只回简短结论；状态变更立即更新 `state.md`，派发时记录 `agent=<ID>`（降档代理标 `agent=<ID> [flash]`）与可选 `started:YYYY-MM-DD HH:MM`，任务清理时删除；恢复/接管/长时间静默唤醒时先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）再派新活。
+4. 主对话只读 ≤8 行简报；派写码/重构子代理必带 `WHERE`（可写文件白名单）与 `DON'T`（明确禁区），写码详报附「改动审查三问」（对外接口与调用方是否已查 / 空值与边界是否覆盖 / 根治还是临时绕过，范围外技术债只记不改），且严禁子代理嵌套拉起常驻后台监听；子代理写 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 并只回简短结论；状态变更立即更新 `state.md`，派发时记录 `agent=<ID>`（降档代理标 `agent=<ID> [flash]`）与可选 `started:YYYY-MM-DD HH:MM`，任务清理时删除；恢复/接管/长时间静默唤醒时先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）再派新活。
 5. 需要用户拍板时严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」优先调 MCP `devlead_decision_open`（无 MCP 时回退 `core/cli.py decision create`，可用 `--opt` 且可省 `--decision-id` 自动分 `P#`）落盘拿到真实 `P#` 编号，再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）；收到 `[拍板 ...]` 消息时精准执行并调 `devlead_decision_resolve`（或 `decision resolve`）结单。
 <!-- dev-lead:recovery-rules:end -->
 
@@ -74,7 +74,7 @@ description: >-
     - **全局/单实例总览与体检**：MCP `devlead_overview` / Resource `devlead://overview`（回退 `overview-snapshot` + `doctor`）；精准 ≤2,500 Token 恢复上下文可直读 Resource `devlead://lead/{lead}/context`（回退 `context build`）
     - **在途任务维护与证据验收**：MCP `devlead_task_capture` / `devlead_task_update`（严格状态机，禁直接改 `done`）/ `devlead_run_evidence`（SHA-256 全量日志存证，仅返 ≤10 行摘要）/ `devlead_task_complete`（走证据门禁并返 `receipt`），回退 `core/cli.py task create|update|complete` 与 `core/cli.py run`
     - **待拍板发起与结案**：MCP `devlead_decision_open`（省略 `decision_id` 自动递增 `P#` 并返回真实编号）/ `devlead_decision_resolve`，回退 `core/cli.py decision create --opt ...` / `decision resolve`
-    - **长期记忆沉淀与召回（FTS5，≤ 500 Token）**：MCP `devlead_memory_add`（强制 `source_ref`，支持 `supersede_id`）/ `devlead_memory_search`，回退 `core/cli.py memory add|search|supersede|list|distill`
+    - **长期记忆沉淀与召回（FTS5，≤ 500 Token）**：MCP `devlead_memory_add`（强制 `source_ref`，支持 `supersede_id` 与可选 `candidate: true`）/ `devlead_memory_search`，回退 `core/cli.py memory add|search|supersede|list|distill|promote|reject|candidates`（`distill` 默认写入 `candidate`，需显式 `promote` 后才进入默认召回，也可传 `--auto-promote`）
     - **统一会话全景 PA**：MCP `devlead_sessions`（`action: "list" | "handoff" | "archive_done"`，默认 `dry_run: true`），回退 `core/cli.py session list|handoff|archive-done`
     - **实例元数据、专属规则、接入与总管派单**：`core/cli.py instance upsert|mark-renamed`、`intake`、`handoff`、`dispatch`
   - `preferences.md`、`local.md`、仓库根 `.dev-lead.md` / `.dev-lead.local.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写；四维规则按 `L1 preferences.md → L2 local.md → L3 仓库规则（worktree 自动继承主仓 .dev-lead.local.md）→ L4 实例 rules_md` 依次生效，普通轮次仅在某层变更或跨仓切换目录时增量同步。
@@ -115,10 +115,15 @@ description: >-
   - `devlead_reviewer`：清白视角独立代码评审、测试缺口与验收复核（禁改业务代码、严禁虚报验证级别）。
 - **子代理交付协议（派发 prompt 必含）**：
   - 任务目标、完成标准、执行编号（如 `T17-1`）、工作目录/分支与需遵守的全局红线（含受保护设备名单）。
+  - 派发写码/重构子代理**必带 `WHERE` 与 `DON'T` 边界**：`WHERE` 写明可写文件/目录白名单，`DON'T` 写明禁区（禁止改动范围外模块、禁止顺手改无关代码、禁止强推或触碰受保护设备）；若发现范围外技术债，只记入报告不修改代码。
+  - 写码详报（`reports/<id>.md`）**必附「改动审查三问」**：
+    1. **对外接口与调用方**：本次改动涉及的公开接口、协议字段、CLI/MCP 参数或上下游调用方是否已全部查清并同步更新或保持兼容；
+    2. **空值与边界条件**：空值、异常输入、权限/状态迁移、并发或失效边界是否已覆盖并有单测保护；
+    3. **根治还是临时绕过**：本次修复是在正确层级的根治还是临时补丁绕过（若发现范围外技术债，仅记入报告不顺手修改）。
   - 要求子代理把完整证据写入 `~/.local/share/dev-lead/<name>/reports/<id>.md`，收尾前写入 ≤ 8 行简报 `reports/<id>.summary.md`（结论、根因/改动、影响、验证级别、报告路径），并只向主对话回传这份 ≤ 8 行简报。
 - **按体量分流**：点状低噪音或单步极轻操作由主对话直接做；高噪音读取、耗时刷屏操作、正式写码、并发多线与独立审查验收派子代理；大型长周期专题（大重构、需用户直接互动旁观）单独开新大管家实例（`/dev-lead <专题名>`）或独立会话。
-- **安全并行与资源隔离**：文件不冲突的任务可隔离工作区并行；合入、同 worktree 写操作与设备使用保持串行受控；严禁触碰 `local.md` 与 `preferences.md` 中列出的受保护测试机/真机；复用项目既有的设备隔离与研发交付工具。
-- **异步等待**：CI、构建、监听、子代理均异步运行，禁止轮询等待。
+- **安全并行与资源隔离**：文件不冲突的任务可隔离工作区并行；合入、同 worktree 写操作与设备使用保持串行受控；严禁触碰 `local.md` 与 `preferences.md` 中列出的受保护测试机/真机；复用项目既有的设备隔离与研发交付工具。任务结单时关注 `task complete` / `task receipt` 返回的未释放 `device`/`worktree` 租约提醒（`remainingLeases`），避免遗漏清理。
+- **异步等待与禁嵌套监听**：CI、构建、监听、子代理均异步运行，禁止轮询等待；**严禁子代理嵌套拉起常驻后台监听或定时任务**（如守护进程、循环轮询或长期 `schedule`），后台监听统一由主对话登记与接管。
 
 ## 5. 工程判断、诚实验证与交付闭环
 

@@ -485,6 +485,8 @@ def evaluate_instance_health(
             status = "active"
         counts[status] += 1
 
+        consec_err = int((latest_run or {}).get("consecutive_errors") or 0)
+        last_err = str((latest_run or {}).get("last_error") or "")
         enriched = {
             "id": task["id"],
             "taskId": task_id,
@@ -504,7 +506,7 @@ def evaluate_instance_health(
             "healthObservation": health_obs,
             "lastSeenMs": last_seen_ms,
             "currentRunId": str((latest_run or {}).get("run_id") or task.get("current_run_id") or "") or None,
-            "lastError": str((latest_run or {}).get("last_error") or ""),
+            "lastError": last_err,
             "lifecycleState": str(task.get("lifecycle_state") or "running"),
             "taskType": str(task.get("task_type") or "general"),
             "verificationLevel": str(task.get("verification_level") or "UNVERIFIED"),
@@ -512,6 +514,15 @@ def evaluate_instance_health(
             "readySummaryFile": ready_file,
             "readySummaryMtimeMs": ready_mtime,
         }
+        if consec_err >= 2:
+            err_note = f"（最近报错：{last_err[:80]}）" if last_err else ""
+            if consec_err >= 3:
+                pivot_hint = f"已连续失败 {consec_err} 次{err_note}，请先列出已排除路径再换思路续派，避免重踩老坑"
+            else:
+                pivot_hint = f"已连续失败 {consec_err} 次{err_note}，建议换个排查或实现思路，勿原地重复重试"
+            enriched["consecutiveErrors"] = consec_err
+            enriched["pivotRecommended"] = True
+            enriched["pivotHint"] = pivot_hint
         tasks_out.append(enriched)
 
         if status == "ready_to_collect":

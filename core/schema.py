@@ -387,7 +387,7 @@ MEMORY_DDL_STATEMENTS: tuple[str, ...] = (
         tags_json TEXT NOT NULL DEFAULT '[]',
         valid_until_ms INTEGER,
         superseded_by TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'superseded', 'expired', 'archived')),
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('candidate', 'active', 'superseded', 'expired', 'archived')),
         search_tokens TEXT NOT NULL DEFAULT '',
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
@@ -654,6 +654,60 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
         conn.execute("INSERT OR IGNORE INTO meta_kv(key, value, updated_at_ms) VALUES ('rev', '0', ?)", (ts,))
 
 
+def _ensure_memories_candidate_check(conn: sqlite3.Connection) -> None:
+    """Upgrade legacy v5 `memories` table CHECK constraint in-place to allow `candidate` status."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories'"
+    ).fetchone()
+    if row is None:
+        return
+    ddl = str(row["sql"] or "")
+    if "'candidate'" in ddl:
+        return
+    with tx(conn):
+        conn.execute("DROP TABLE IF EXISTS memories_w8_new")
+        conn.execute(
+            """
+            CREATE TABLE memories_w8_new (
+                id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL DEFAULT 'lead' CHECK(scope IN ('global', 'project', 'lead')),
+                project_id TEXT NOT NULL DEFAULT '',
+                lead_name TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL CHECK(kind IN ('preference', 'fact', 'decision', 'lesson', 'rejected_option', 'env_change')),
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source_ref TEXT NOT NULL CHECK(length(trim(source_ref)) > 0),
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                valid_until_ms INTEGER,
+                superseded_by TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('candidate', 'active', 'superseded', 'expired', 'archived')),
+                search_tokens TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO memories_w8_new (
+                rowid, id, scope, project_id, lead_name, kind, title, content, source_ref,
+                tags_json, valid_until_ms, superseded_by, status, search_tokens,
+                created_at_ms, updated_at_ms
+            )
+            SELECT
+                rowid, id, scope, project_id, lead_name, kind, title, content, source_ref,
+                tags_json, valid_until_ms, superseded_by, status, search_tokens,
+                created_at_ms, updated_at_ms
+            FROM memories
+            """
+        )
+        conn.execute("DROP TABLE memories")
+        conn.execute("ALTER TABLE memories_w8_new RENAME TO memories")
+        for stmt in MEMORY_DDL_STATEMENTS:
+            if stmt.lstrip().startswith("CREATE INDEX"):
+                conn.execute(stmt)
+
+
 def open_db(
     home: str | Path,
     *,
@@ -703,6 +757,9 @@ def open_db(
         if version > 0 and existed_nonempty:
             _backup_db_before_migration(conn, db_path, version)
         _apply_migrations(conn, target_version)
+
+    if target_version >= 5 and int(conn.execute("PRAGMA user_version").fetchone()[0]) >= 5:
+        _ensure_memories_candidate_check(conn)
 
     chmod_private(db_path, 0o600)
     chmod_private(Path(f"{db_path}-wal"), 0o600)

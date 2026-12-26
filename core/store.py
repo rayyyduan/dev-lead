@@ -25,9 +25,9 @@ from .store_decisions import (
     undo_decision_delivery, unsnooze_decision, update_decision,
 )
 from .store_runs import (
-    acquire_lease, append_outbox_event, finish_run, get_lease, get_run, heartbeat_run,
-    list_leases, list_outbox_events, list_runs, release_lease, renew_lease, start_run,
-    verify_lease,
+    acquire_lease, append_outbox_event, check_remaining_teardown_leases, finish_run, get_lease,
+    get_run, heartbeat_run, list_leases, list_outbox_events, list_runs, release_lease,
+    renew_lease, start_run, verify_lease,
 )
 from .utils import (
     DEFAULT_HARNESS, ROLE_LEAD, TASK_LIFECYCLE_STATES, TASK_TYPES, ext_refs_match,
@@ -639,8 +639,26 @@ def complete_task(
             (clean_status, target_life, next_level, eff_rev, eff_rev, ts, ts, task_id),
         )
         conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, row["lead_name"]))
+        # Teardown: auto-release this task's own active lease and surface remaining device/worktree leases.
+        task_lease = get_lease(conn, "task", task_id)
+        if task_lease is not None and int(task_lease["expires_at_ms"]) > ts:
+            release_lease(
+                conn,
+                home,
+                "task",
+                task_id,
+                epoch=lease_epoch,
+                force=(lease_epoch is None),
+                now_ms_val=ts,
+            )
+        remaining_leases, teardown_warning = check_remaining_teardown_leases(
+            conn, str(row["lead_name"] or ""), now_ms_val=ts,
+        )
         updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         updated_dict = _row_to_task(updated_row)
+        if remaining_leases:
+            updated_dict["remainingLeases"] = remaining_leases
+            updated_dict["teardownWarning"] = teardown_warning
         _append_event_raw(
             conn,
             home,

@@ -15,6 +15,8 @@ from .memory import (
     add_memory,
     distill_task_memory,
     list_memories,
+    promote_memory,
+    reject_memory,
     search_memories,
     supersede_memory,
 )
@@ -37,7 +39,7 @@ def register_memory_subparser(
     home_parent: argparse.ArgumentParser,
 ) -> None:
     p = subparsers.add_parser("memory", parents=[home_parent], help="Structured long-term memory & FTS5 search")
-    p.add_argument("action", choices=("add", "search", "supersede", "list", "distill"))
+    p.add_argument("action", choices=("add", "search", "supersede", "list", "distill", "promote", "reject", "candidates"))
     p.add_argument("--id", dest="memory_id", default="")
     p.add_argument("--old-id", default="")
     p.add_argument("--task-id", default="")
@@ -56,7 +58,9 @@ def register_memory_subparser(
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--budget", type=int, default=DEFAULT_MEMORY_TOKEN_BUDGET)
     p.add_argument("--include-superseded", action="store_true")
+    p.add_argument("--include-candidates", action="store_true")
     p.add_argument("--include-expired", action="store_true")
+    p.add_argument("--auto-promote", action="store_true")
 
 
 def handle_memory_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -78,6 +82,7 @@ def handle_memory_command(home: Path, args: argparse.Namespace) -> dict[str, Any
                 source_ref=args.source_ref or "",
                 tags=_split_tags(args.tag),
                 valid_until_ms=valid_until_ms,
+                status=args.status or "active",
                 memory_id=args.memory_id or None,
                 domain=args.domain,
             )
@@ -94,6 +99,7 @@ def handle_memory_command(home: Path, args: argparse.Namespace) -> dict[str, Any
                 limit=args.limit if args.limit is not None else DEFAULT_MEMORY_LIMIT,
                 token_budget=args.budget,
                 include_superseded=bool(args.include_superseded),
+                include_candidates=bool(args.include_candidates),
             )
 
         if act == "supersede":
@@ -126,17 +132,37 @@ def handle_memory_command(home: Path, args: argparse.Namespace) -> dict[str, Any
                 project_id=args.project_id or "",
                 tags=_split_tags(args.tag),
                 valid_until_ms=valid_until_ms,
+                auto_promote=bool(args.auto_promote),
                 domain=args.domain,
             )
             return {"ok": True, "memory": mem}
 
+        if act == "promote":
+            mem = promote_memory(
+                conn,
+                args.memory_id or args.old_id or "",
+                home=home,
+                domain=args.domain,
+            )
+            return {"ok": True, "memory": mem}
+
+        if act == "reject":
+            mem = reject_memory(
+                conn,
+                args.memory_id or args.old_id or "",
+                home=home,
+                domain=args.domain,
+            )
+            return {"ok": True, "memory": mem}
+
+        target_status = "candidate" if act == "candidates" else (args.status or "active")
         items = list_memories(
             conn,
             scope=args.scope or "",
             project_id=args.project_id or "",
             lead_name=args.lead or "",
             kind=args.kind or "",
-            status=args.status or "active",
+            status=target_status,
             include_superseded=bool(args.include_superseded),
             include_expired=bool(args.include_expired),
             limit=args.limit if args.limit is not None else 50,

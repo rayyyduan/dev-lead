@@ -28,6 +28,7 @@ from .utils import (
 __all__ = [
     "acquire_lease",
     "append_outbox_event",
+    "check_remaining_teardown_leases",
     "finish_run",
     "get_lease",
     "get_run",
@@ -213,6 +214,17 @@ def start_run(
         eff_rev = str(revision or "").strip() or str(task_row["revision"] or "")
         eff_summary = str(summary_path or "").strip() or str(task_row["summary_path"] or "")
 
+        prev_run = conn.execute(
+            "SELECT status, consecutive_errors FROM task_runs WHERE task_id = ? "
+            "ORDER BY started_at_ms DESC, run_id DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+        inherited_errors = (
+            int(prev_run["consecutive_errors"] or 0)
+            if prev_run is not None and str(prev_run["status"] or "") == "failed"
+            else 0
+        )
+
         conn.execute(
             "UPDATE task_runs SET status = 'superseded', ended_at_ms = COALESCE(ended_at_ms, ?), "
             "updated_at_ms = ? WHERE task_id = ? AND status = 'running'",
@@ -224,11 +236,11 @@ def start_run(
                 run_id, task_id, lead_name, session_id, host_id, harness, revision, status,
                 started_at_ms, ended_at_ms, last_seen_ms, last_activity_ms, last_progress_ms,
                 next_check_ms, consecutive_errors, last_error, summary_path, created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?, ?, ?, 0, '', ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?, ?, ?, ?, '', ?, ?, ?)
             """,
             (
                 rid, tid, eff_lead, str(session_id or "").strip(), eff_host, norm_harness, eff_rev,
-                ts, ts, ts, ts, next_check_ms, eff_summary, ts, ts,
+                ts, ts, ts, ts, next_check_ms, inherited_errors, eff_summary, ts, ts,
             ),
         )
         conn.execute(
@@ -341,14 +353,25 @@ def finish_run(
             return None
         next_summary = str(summary_path).strip() if summary_path is not None else str(row["summary_path"] or "")
         next_rev = str(revision).strip() if revision is not None else str(row["revision"] or "")
+        cur_err_count = int(row["consecutive_errors"] or 0)
+        had_run_error = bool(str(row["last_error"] or "").strip())
+        if clean_status == "succeeded":
+            next_err_count = 0
+            next_last_err = ""
+        elif clean_status == "failed":
+            next_err_count = cur_err_count if had_run_error else (cur_err_count + 1)
+            next_last_err = str(error or "")[:1000] or str(row["last_error"] or "")[:1000]
+        else:
+            next_err_count = cur_err_count
+            next_last_err = str(error or "")[:1000]
         conn.execute(
             """
             UPDATE task_runs
             SET status = ?, ended_at_ms = ?, last_seen_ms = ?, last_activity_ms = ?,
-                last_error = ?, summary_path = ?, revision = ?, updated_at_ms = ?
+                consecutive_errors = ?, last_error = ?, summary_path = ?, revision = ?, updated_at_ms = ?
             WHERE run_id = ?
             """,
-            (clean_status, ts, ts, ts, str(error or "")[:1000], next_summary, next_rev, ts, rid),
+            (clean_status, ts, ts, ts, next_err_count, next_last_err, next_summary, next_rev, ts, rid),
         )
         task_row = conn.execute("SELECT status, lifecycle_state FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
         if task_row is not None and task_row["status"] == "active":
@@ -712,3 +735,30 @@ def list_leases(
         params,
     ).fetchall()
     return [_row_to_lease(r) for r in rows]
+
+
+def check_remaining_teardown_leases(
+    conn: sqlite3.Connection,
+    lead_name: str,
+    *,
+    now_ms_val: int | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Return active `device`/`worktree` leases still held by `lead_name` plus a concise warning."""
+    clean_lead = str(lead_name or "").strip()
+    if not clean_lead:
+        return [], ""
+    try:
+        active = list_leases(conn, owner_lead=clean_lead, active_only=True, now_ms_val=now_ms_val)
+    except sqlite3.OperationalError:
+        return [], ""
+    remaining = [ls for ls in active if ls["resource_type"] in ("device", "worktree")]
+    if not remaining:
+        return [], ""
+    items_desc = "、".join(
+        f"{ls['resource_type']}:{ls['resource_id']} (epoch={ls['epoch']})" for ls in remaining
+    )
+    warning = (
+        f"实例 {clean_lead} 仍有 {len(remaining)} 个未释放的 device/worktree 租约：{items_desc}，"
+        "请及时执行 `core/cli.py lease release` 或对应设备释放流程。"
+    )
+    return remaining, warning

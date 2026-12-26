@@ -25,6 +25,8 @@ from core.memory import (  # noqa: E402
     distill_task_memory,
     get_memory,
     list_memories,
+    promote_memory,
+    reject_memory,
     search_memories,
     supersede_memory,
     tokenize_for_fts,
@@ -227,7 +229,7 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
             self.assertLessEqual(estimate_tokens(budget_res["text"]), 500)
             self.assertTrue(budget_res["truncated"])
 
-            # Distill task memory + context.build <= 500 token on-demand memory recall.
+            # Distill task memory defaults to `candidate` (excluded until promoted) + context.build <= 500 token recall.
             task = create_task(conn, self.home, "core-lead", "修复受保护设备误触并验证冷启动", code="T99")
             distilled = distill_task_memory(
                 conn,
@@ -239,6 +241,15 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
                 tags=["sim-mgr", "受保护设备"],
             )
             self.assertEqual(distilled["source_ref"], f"task:{task['id']}")
+            self.assertEqual(distilled["status"], "candidate")
+            self.assertEqual(search_memories(conn, "真机设备隔离", lead_name="core-lead")["count"], 0)
+            self.assertEqual(
+                search_memories(conn, "真机设备隔离", lead_name="core-lead", include_candidates=True)["count"],
+                1,
+            )
+
+            promoted = promote_memory(conn, distilled["id"], home=self.home)
+            self.assertEqual(promoted["status"], "active")
 
             ctx_out = build_recovery_context(conn, self.home, lead_name="core-lead", token_budget=2500)
             self.assertTrue(ctx_out["ok"])
@@ -246,6 +257,19 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
             self.assertIn("memories", ctx_out["sections"])
             self.assertLessEqual(ctx_out["sections"]["memories"]["tokens"], 500)
             self.assertIn("真机设备隔离", ctx_out["text"])
+
+            # Rejected candidate is archived and never surfaced in default search.
+            rej_cand = distill_task_memory(
+                conn,
+                task["id"],
+                home=self.home,
+                kind="lesson",
+                title="临时无效经验候选",
+                content="不成熟经验应被归档拒绝。",
+            )
+            rejected = reject_memory(conn, rej_cand["id"], home=self.home)
+            self.assertEqual(rejected["status"], "archived")
+            self.assertEqual(search_memories(conn, "临时无效经验", lead_name="core-lead", include_candidates=True)["count"], 0)
         finally:
             conn.close()
 
@@ -369,7 +393,13 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
             "--title", "CLI 闭环校验通过", "--content", "所有 memory 子命令均可返回稳定 JSON。",
         )
         self.assertEqual(dist_p.returncode, 0, dist_p.stderr)
-        self.assertEqual(json.loads(dist_p.stdout)["memory"]["source_ref"], f"task:{t['id']}")
+        dist_mem = json.loads(dist_p.stdout)["memory"]
+        self.assertEqual(dist_mem["source_ref"], f"task:{t['id']}")
+        self.assertEqual(dist_mem["status"], "candidate")
+
+        prom_p = self._run_cli("memory", "promote", "--id", dist_mem["id"])
+        self.assertEqual(prom_p.returncode, 0, prom_p.stderr)
+        self.assertEqual(json.loads(prom_p.stdout)["memory"]["status"], "active")
 
         list_p = self._run_cli("memory", "list", "--lead", "ops-lead")
         self.assertEqual(list_p.returncode, 0, list_p.stderr)

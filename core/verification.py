@@ -18,7 +18,7 @@ from typing import Any
 from .errors import ERROR_EVIDENCE_MISSING, ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
 from .schema import bump_rev, tx
 from .store_comms import append_event as _append_event_raw
-from .store_runs import append_outbox_event, list_runs
+from .store_runs import append_outbox_event, check_remaining_teardown_leases, list_runs
 from .utils import (
     EVIDENCE_KINDS,
     EVIDENCE_RESULTS,
@@ -530,7 +530,10 @@ def build_task_receipt(
     if not gate_satisfied:
         missing.append(f"requires {required_level}, current {ev_eval['level']}")
     runs = list_runs(conn, task_id=tid, limit=20)
-    return {
+    remaining_leases, teardown_warning = check_remaining_teardown_leases(
+        conn, str(trow["lead_name"] or ""),
+    )
+    receipt = {
         "ok": True,
         "taskId": trow["id"],
         "code": trow["code"],
@@ -550,9 +553,13 @@ def build_task_receipt(
         "latestRun": runs[0] if runs else None,
         "evidences": ev_eval["valid_evidences"],
         "staleEvidences": ev_eval["stale_evidences"],
+        "remainingLeases": remaining_leases,
         "completedAtMs": trow["completed_at_ms"],
         "generatedAtMs": now_ms(),
     }
+    if teardown_warning:
+        receipt["teardownWarning"] = teardown_warning
+    return receipt
 
 
 def run_and_record_evidence(

@@ -195,6 +195,8 @@ def _build_active_task_items(tasks: list[dict[str, Any]], health_by_id: dict[str
         parts = [f"`{tid}` {t['title'][:90]}", f"态={life}", f"验={ver}"]
         if h_status and h_status != "active":
             parts.append(f"监控={h_status}")
+        if h.get("pivotRecommended"):
+            parts.append(f"建议换思路(连败{h.get('consecutiveErrors', 2)}次)")
         if t.get("agent_id"):
             parts.append(f"agent={t['agent_id']}")
         if t.get("summary_path"):

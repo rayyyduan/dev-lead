@@ -44,6 +44,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "distill_task_memory": (".memory", "distill_task_memory"),
     "get_memory": (".memory", "get_memory"),
     "list_memories": (".memory", "list_memories"),
+    "promote_memory": (".memory", "promote_memory"),
+    "reject_memory": (".memory", "reject_memory"),
     "search_memories": (".memory", "search_memories"),
     "supersede_memory": (".memory", "supersede_memory"),
     "tokenize_for_fts": (".memory", "tokenize_for_fts"),
