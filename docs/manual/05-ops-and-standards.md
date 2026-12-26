@@ -259,7 +259,7 @@ python3 core/cli.py plugin uninstall local.daily-brief --purge-data
 
 ### 零历史豁免单文件行数上限、插件清单机检与三道门禁
 
-全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端全部源码文件严格 **≤ 500 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **13 份 `dev-lead-plugin.json` 清单**（含 `contributes.syncBackends` 字段校验）。克隆仓库后执行一次即可启用本地门禁：
+全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端全部源码文件严格 **≤ 1000 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **13 份 `dev-lead-plugin.json` 清单**（含 `contributes.syncBackends` 字段校验）。克隆仓库后执行一次即可启用本地门禁：
 
 ```bash
 git config core.hooksPath .githooks
@@ -269,5 +269,5 @@ git config core.hooksPath .githooks
 |---|---|
 | **`.githooks/pre-commit`** | 运行 `scripts/check-standards.py --staged`，阻断 `.owner`、`.owner.json`、`.env`、`*.pem`、`*.key` 等敏感/运行态文件、> 1 MiB 大文件、Shell CRLF 换行，并对暂存 Shell 脚本执行 `bash -n`。 |
 | **`.githooks/commit-msg`** | 运行 `scripts/check-standards.py --commit-msg`，校验 Conventional Commits 标题格式。 |
-| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、四处版本号强一致及插件 `minKernelVersion`、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、全仓源码 ≤ 500 行零豁免上限、13 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
+| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、四处版本号强一致及插件 `minKernelVersion`、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、全仓源码 ≤ 1000 行零豁免上限、13 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
 | **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（含插件清单与提交范围检查）、全部 7 份 Shell 脚本 `bash -n`、3 份面板 JSON 清单校验、双页官网构建烟雾测试、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |

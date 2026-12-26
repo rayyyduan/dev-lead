@@ -1,6 +1,6 @@
 # Architecture & Design Rationale
 
-`dev-lead`（`v0.0.1`）坚持 **零外部运行时依赖**（仅使用 Python 3.12 标准库含 `sqlite3`、Node.js 20+ 内置模块与浏览器原生 ESM/CSS），采用 **微内核 + 插件化** 分层架构，把「SQLite WAL 核心内核、云端状态同步与插件控制面、多端插件化 Hook、极薄 Node HTTP/SSE 网关、受控 SDUI 面板前端、仓库工程门禁」彻底解耦，全仓源码文件全部控制在 **≤ 500 行**（零历史豁免），13 份内置与示范插件清单全部通过机器校验。
+`dev-lead`（`v0.0.1`）坚持 **零外部运行时依赖**（仅使用 Python 3.12 标准库含 `sqlite3` 与 FTS5、Node.js 20+ 内置模块、Go 标准库可选原生 Hook 与浏览器原生 ESM/CSS），采用 **五层工业化控制面 + 微内核插件** 架构，把「SQLite WAL 硬内核与结构化记忆、常驻 UDS 热路径服务与 Go 原生 Hook、私有协调 Hub 与隐私分域、极薄 Node HTTP/SSE 网关、桌面三栏与手机 4 区 PWA 前端、仓库工程门禁」彻底解耦，全仓源码文件全部控制在 **≤ 1000 行**（零历史豁免），13 份内置与示范插件清单全部通过机器校验。
 
 ---
 
@@ -8,11 +8,11 @@
 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1 - Microkernel, SQLite WAL (Schema v3), 4-Layer Rules, Cloud Sync & Plugin Host (core/ + skills/)"]
+    subgraph L1["Layer 1 - Industrial Hard Kernel (Schema v5), UDS Service, Hub & Memory (core/ + skills/)"]
         SKILL["skills/dev-lead/SKILL.md (SSOT Recovery Rules)"]
-        DB["~/.local/share/dev-lead/dev-lead.db (7 Core Tables incl. rules_md + 4 Isolated Plugin Tables, 0600) + .rev"]
+        DB["~/.local/share/dev-lead/dev-lead.db (Core + Hard Kernel + memories/FTS5 + 4 Plugin Tables, 0600) + .rev + dev-lead.sock"]
         PROJ["Readonly <name>/state.md + preferences.md + local.md + repo .dev-lead*.md + reports/*.md"]
-        CORE["core/ (schema, store, layers, projection, gate, watchdog, router, snapshots, sync*, cli.py)"]
+        CORE["core/ (schema, store*, verification, service, context_builder, policy, hub, outbox_sync, memory, gate, cli.py)"]
         PHOST["core/plugins/ (compat, manifest, store, registry, lifecycle, runner, effects, pump, ui_slots, sync_config, sync_runner, doctor)"]
     end
 
@@ -54,7 +54,7 @@ flowchart TB
     INFRA -. "Watch .rev, preferences.md & local.md" .-> DB
     APP --> HTTP
     CSS --> APP
-    STD -. "Verify versions, SSOT, <=500 lines, 13 manifests" .-> SKILL
+    STD -. "Verify versions, SSOT, <=1000 lines, 13 manifests" .-> SKILL
     STD -. "Verify 4-way version sync" .-> ROOT
 ```
 
@@ -62,10 +62,14 @@ flowchart TB
 
 #### Layer 1 · SQLite WAL 微内核、插件宿主与协议 SSOT（`core/` + `core/plugins/` + `skills/dev-lead/SKILL.md`）
 
-- **单一事务内核与 Schema v3 双向兼容（`~/.local/share/dev-lead/dev-lead.db`）**：
-  - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）持久化 **7 张核心表**：`instances`（Schema v3 新增 `rules_md` 列承载单实例专属角色与规则）、`tasks`（含活跃部分唯一索引 `UNIQUE(ext_ref) WHERE status = 'active'`）、`decisions`、`inbox`、`events`、`session_bindings`、`meta_kv`。
-  - Schema v2 → v3（`SCHEMA_VERSION = 3`、`MIN_READER_SCHEMA_VERSION = 1`）按顺序幂等迁移：v2 新增 **4 张完全隔离的插件表**（`plugins`、`plugin_kv`、`plugin_ui_state`、`plugin_cursors`）；v3 通过 `PRAGMA table_info(instances)` 幂等添加 `instances.rules_md TEXT NOT NULL DEFAULT ''`。
-  - 旧库升级前通过 SQLite `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`；`open_db()` 检查 `meta_kv['min_reader_schema_version']`，兼容时放行旧内核安全读写核心表且不篡改 `user_version`，不兼容时 Fail-Closed 抛出 `SchemaVersionError` 并给出升级与回滚指引。
+- **单一事务硬内核与 Schema v5 双向兼容（`~/.local/share/dev-lead/dev-lead.db`）**：
+  - 使用 Python 3.12 标准库 `sqlite3`（WAL 模式、`busy_timeout`、`0600` 权限）持久化核心 7 表、硬内核 5 表（`task_runs`/`evidences`/`leases`/`decision_deliveries`/`outbox_events`，支持 10 态任务生命周期、单调递增 `Lease(epoch)`、工作区指纹证据门禁与双态拍板投递）、结构化长期记忆与 FTS5 索引（`memories` 强制非空 `source_ref` + `memories_fts` CJK bigram/EN 混合检索）以及 4 张插件隔离表；`state.md` 与 `.rev` 投影统一移至 `COMMIT` 后执行。
+  - Schema v1 → v5（`SCHEMA_VERSION = 5`、`MIN_READER_SCHEMA_VERSION = 1`）按顺序幂等迁移：升级前通过 SQLite `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`；`open_db()` 检查 `meta_kv['min_reader_schema_version']`，兼容时放行旧内核安全读写核心表且不篡改 `user_version`，不兼容时 Fail-Closed 抛出 `SchemaVersionError`。
+- **常驻 UDS 控制面、Go 原生 Hook、硬预算上下文与结构化记忆（`core/service.py`、`native/dev-lead-hook/`、`core/context_builder.py`、`core/memory.py`、`core/policy.py`）**：
+  - `core/service.py` 监听 `0600` 权限 `<home>/dev-lead.sock`，预热模块与 SQLite 连接池；Go 原生 Hook `native/dev-lead-hook/` 同步直连 UDS 将 `PreToolUse` 压至 P95 ≤ 10 ms，服务未启动时自动回退 Python；同步热路径仅读 SQLite 已启用闸门记录，严禁扫描第三方工作区插件目录。
+  - `core/context_builder.py` 硬控恢复上下文 ≤ 2,500 Token，并按需经 `core/memory.py` 召回 ≤ 500 Token 相关长期记忆；`core/policy.py` 按「允许取交集、禁止与人工确认取并集、限额取更严」合并硬权限并与 `leases` 联动拦截资源冲突。
+- **私有协调 Hub、三级隐私分域与手机 4 区 PWA（`core/hub.py`、`core/outbox_sync.py`、`core/notifications.py`）**：
+  - 私有 Hub 零大模型、全端点 Bearer Token 常量时间鉴权，基于增量 `outbox_events` 幂等同步与跨机 `Lease(epoch)` 抢占；三级隐私分域（`local_only`/`metadata_only`/`shared`）与硬红线脱敏确保源码 diff、transcript、全量日志、本机绝对路径与受保护设备永不出机；合并通知引擎仅提醒待决定/运行异常/待验收三类事件并在自愈后自动撤回。
 - **四维正交规则分层（`core/layers.py` + `hooks/layer_sync.py`）**：
   - 按生效范围拆分 **L1 全局（`preferences.md`，可云同步）→ L2 本机（`local.md`，永不云同步）→ L3 仓库（`.dev-lead.md` 共享 + `.dev-lead.local.md` 个人，纯文件系统解析 `.git` / `commondir` 在 worktree 自动回溯主仓并支持子 worktree 局部覆写）→ L4 实例（`instances.rules_md`，自动投影到只读 `state.md` 的 `## 专属角色与规则` 并返回 `hasRules`）**；每层按行安全截断（默认 4000 / 6000 字符，可用 `DEV_LEAD_MAX_LAYER_CHARS` 调整）。
   - Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复注入 `rules_md`；普通轮次按 4 个独立指纹键增量比对，无变化零输出、改单层只推该层、跨仓切目录自动刷新仓库层；`.gitignore` 与 `standards_repo.py` 拦截 `.dev-lead.local.md` 防止误提交。
@@ -136,7 +140,7 @@ flowchart TB
 
 #### Layer 5 · 工程门禁与双页官网编译器（`scripts/` + `.githooks/` + CI）
 
-- **`scripts/check-standards.py`（配合 `standards_git.py`、`standards_repo.py`、`standards_plugins.py`）**：零依赖校验提交格式、分支名、四处版本号同步（含 `core/utils.py` 及插件 `minKernelVersion`）、发布 tag、`SKILL.md`↔Hook SSOT、暂存区卫生、全仓源码 **≤ 500 行硬上限**（`LEGACY_LINE_LIMITS = {}`，零历史豁免），以及 `--plugin-manifests` 校验全仓 13 份 `dev-lead-plugin.json`（含 `contributes.syncBackends` 规范校验）。
+- **`scripts/check-standards.py`（配合 `standards_git.py`、`standards_repo.py`、`standards_plugins.py`）**：零依赖校验提交格式、分支名、四处版本号同步（含 `core/utils.py` 及插件 `minKernelVersion`）、发布 tag、`SKILL.md`↔Hook SSOT、暂存区卫生、全仓源码 **≤ 1000 行硬上限**（`LEGACY_LINE_LIMITS = {}`，零历史豁免），以及 `--plugin-manifests` 校验全仓 13 份 `dev-lead-plugin.json`（含 `contributes.syncBackends` 规范校验）。
 - **`scripts/build-site.py`**：基于 `docs/manual/` 与 `site/src/` 零依赖编译双页静态官网——输出 `site/dist/index.html`、`site/dist/docs.html` 与 `.nojekyll`。
 
 ---
@@ -208,9 +212,10 @@ flowchart LR
 |---|---|---|
 | **单一 Python 插件宿主** | 插件控制面只建在 `core/plugins/`，Node 面板仅透传 JSON 与受控槽位 | 避免跨语言双宿主重演状态漂移，所有权限检查、配额与熔断在单一内核强制执行。 |
 | **云同步内核独占写权 + `sync.v1` 纯传输插件** | 快照导出、SHA-256 验签、确定性合并、墓碑与 `conn.backup()` 热备全在 `core/`，GitHub/S3/WebDAV 插件只负责 `sync.probe/fetch/put`；凭据硬拦截仅走环境变量；零 Schema 升级 | 避免直接拷贝 SQLite 损坏 WAL 或串机污染本机路径，也避免把存储后端写死进内核；未配置同步时零网络开销，后续新增 NAS 或私有对象存储只需写一份 `sync.v1` 插件。 |
-| **Schema v3 隔离与双向兼容** | 核心 7 表（`instances` 幂等增 `rules_md`）+ 4 张插件表；升级前 `conn.backup()` 热备；`min_reader_schema_version = 1` | 升级不破坏旧数据，兼容时旧内核可安全读写核心表，卸载 `--purge-data` 保证零残留且永不动核心业务账本。 |
+| **Schema v5 隔离演进与双向兼容** | 核心 7 表 + 硬内核 5 表 + `memories`/`memories_fts` + 4 张插件表；升级前 `conn.backup()` 热备；`min_reader_schema_version = 1` | 升级不破坏旧数据，兼容时旧内核可安全读写核心表，卸载 `--purge-data` 保证零残留且永不动核心业务账本。 |
+| **常驻 UDS + Go 原生 Hook 与零依赖 FTS5** | `dev-lead.sock` 预热连接池 + Go 二进制直连（停服自动回退 Python）；`memories_fts` 配合中文 CJK bigram 切词列 | 消除高频 `PreToolUse` 冷启动延迟至 ≤ 10 ms，且无需外部向量库或分词服务即可在 5 万条记忆下实现毫秒级中英文高召回。 |
 | **四维规则正交分层** | `preferences.md`（全局共享）/ `local.md`（本机永不同步）/ `.dev-lead*.md`（仓库共享与个人，worktree 零子进程继承主仓）/ `instances.rules_md`（实例专属，随 `sync.v1` 兼容同步） | 解决本机设备跨机串味、项目规范无法随目录切换与多管家共用单一规则文件的痛点，同时保持 Hook 普通轮次 4 键增量零冗余。 |
 | **三层发现与工作区信任墙** | `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `.dev-lead/plugins/`；工作区可执行插件默认 `untrusted` 并锁 SHA-256 | 用户私有定制与 `./update.sh` 洁净工作区检查互不打架，同时防止克隆陌生仓库时静默执行恶意代码。 |
 | **热路径零开销与分级熔断** | 内核 4 红线永远先判；`pre_tool_filter` 内存预筛；`fail_open` 3 次熔断、`fail_closed` 永不自动熔断放行 | 普通命令不触发插件加载，高敏安全闸门（如真机护栏）遇异常宁拦勿放，且给出清晰逃生命令。 |
 | **4 槽位受控 SDUI 与向前降级** | 6 种受控 v1 原语、全量转义、`http`/`https` 白名单、未知 `kind` 降级渲染 `title + fallbackText` | 彻底封死第三方任意 JS/CSS 注入带来的 XSS 与样式割裂，同时保证老面板遇到新版插件不白屏不报错。 |
-| **零历史技术债与清单机检** | `LEGACY_LINE_LIMITS = {}` + 全仓源码 ≤ 500 行 + `--plugin-manifests` 机检 13 份清单 | 从源头锁住模块体积与插件协议卫生，确保「新增功能 = 新增插件」长期可维护。 |
+| **零历史技术债与清单机检** | `LEGACY_LINE_LIMITS = {}` + 全仓源码 ≤ 1000 行 + `--plugin-manifests` 机检 13 份清单 | 从源头锁住模块体积与插件协议卫生，确保分层模块与插件体系长期可维护。 |

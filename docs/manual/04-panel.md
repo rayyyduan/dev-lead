@@ -4,7 +4,7 @@
 
 ## 双入口打开方式
 
-决策面板（`dev-lead-panel`）提供**原生侧边栏**与**独立浏览器**两种运行形态，均通过极薄 Node 网关连接同一个 `~/.local/share/dev-lead/dev-lead.db` SQLite WAL Schema v3 内核（监听 `.rev`、`preferences.md` 与 `local.md` 实时刷新）：
+决策面板（`dev-lead-panel`）提供**原生侧边栏**、**独立浏览器桌面三栏**与**手机 4 区极简 PWA**运行形态，均通过极薄 Node 网关优先经 UDS 控制面连接同一个 `~/.local/share/dev-lead/dev-lead.db` SQLite WAL Schema v5 内核（监听 `.rev`、`preferences.md` 与 `local.md` 实时刷新）：
 
 ### 1. Antigravity 内置侧边栏
 

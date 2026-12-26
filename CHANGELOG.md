@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **结构化长期记忆 `memories`、中英文高召回 SQLite FTS5 与工业级规模验证（Schema v5，`core/memory.py`、`core/cli_memory_handlers.py`）**：
+  - 数据库幂等升至 `SCHEMA_VERSION = 5`（保持 `MIN_READER_SCHEMA_VERSION = 1`，升级前经 `conn.backup()` 自动落盘 `0600` 热备 `dev-lead.db.bak-v4`），新增 `memories` 表（`scope`/`project_id`/`lead_name`/`kind`/`source_ref` 强校验非空/`valid_until_ms`/`superseded_by`/`status`/`search_tokens`）与 FTS5 虚拟表 `memories_fts`，并为 `tasks(lead_name, status, created_at_ms, id)` 补齐热查询复合索引。
+  - 新增零依赖中英文混合检索模块 `core/memory.py`：`tokenize_for_fts` 保留英文标识符拆分并为连续中文生成 CJK bigram 与单字回退；`add_memory` 强制校验非空 `source_ref` 并按隐私分域写入 `outbox_events`；`supersede_memory` 单事务创建新记忆并替代旧记忆；`search_memories` 按作用域、有效期与非替代态过滤后经 BM25 排序，硬控单次召回总预算 **≤ 500 Token**；`distill_task_memory` 支持验收归档时显式沉淀带 `task:<id>` 来源的长期经验。
+  - 接入 `core/context_builder.py`（`context.build` 按需召回 ≤ 500 Token 相关记忆，总上下文仍硬控 ≤ 2,500 Token）与 CLI `core/cli.py memory add|search|supersede|list|distill`（`"memory"` 纳入内核保留命令，并在 `core/cli.py doctor` 输出 `activeMemories` 计数）。
+  - 瘦身插件同步热路径：`core/plugins/runner.py` 仅查 SQLite 活跃状态行（零工作区插件目录扫描），`plugins/harnesses/registry.py` 命中内置 Harness 时直接走内存缓存；新增 [ADR-0007](./docs/adr/0007-industrial-control-plane-and-memory.md) 记录 W1–W5 五层蓝图与刻意不做清单。
+  - 新增 `tests/test_memory_and_scale.py`：12 组中英文混合查询 Top-5 召回率达 100%；100,000 条历史任务热查询与 50,000 条记忆 FTS5 查询 30 次 P95 均远低于 100 ms。
+
 - **云端私有共享协调服务、增量 Outbox 同步、跨机 `Lease(epoch)` 与手机 4 区极简决策台 PWA（`core/hub.py`、`core/outbox_sync.py`、`core/notifications.py`、`plugins/dev-lead-panel/`）**：
   - 新增零外部依赖、零大模型的私有共享协调服务 `core/hub.py`（拆分为 `hub.py` / `hub_store.py` / `hub_mobile.py`，基于 `ThreadingHTTPServer` + 独立 SQLite WAL `hub.db`），全端点强制 Bearer Token 鉴权（`hmac.compare_digest` 常量时间比对），提供 `/api/v1/health`、`/api/v1/events/push`（按 `event_id` 幂等落库 + 过期 `epoch` 返回 `409 LEASE_EXPIRED`）、`/api/v1/events/pull`、`/api/v1/events/stream`（SSE）、`/api/v1/leases`（`acquire`/`renew`/`release` 跨机独占抢占）、`/api/v1/mobile/overview`、`/api/v1/mobile/decisions/submit|undo` 与 `/api/v1/notifications`。
   - 新增开发机侧增量 Outbox 同步与三级隐私分域过滤 `core/outbox_sync.py`（支持 `local_only` 永不出机、`metadata_only` 仅同步脱敏标题/状态/计数/时间、`shared` 同步便携协作字段）；任何域下均强制剥离源码片段/diff、完整对话 transcript、全量日志、本机绝对路径（`workspace`/`owner_cwd`）、`local.md` 与受保护设备 UDID；接入 CLI `core/cli.py hub serve|status|push|pull|sync|lease-acquire|lease-release|domain-set` 与管理脚本 `scripts/dev-lead-hub.sh`（支持 `start`/`stop`/`restart`/`status`/`install-systemd`）；原 `sync.v1` 继续保留并明确定位为离线备份与迁移工具。

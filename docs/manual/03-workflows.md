@@ -1,6 +1,6 @@
 # 核心工作流、多管家、插件与云端同步
 
-> 从单个任务的调查、隔离执行与简报验收，到 SQLite WAL Schema v2 微内核、`PreToolUse` 内核红线与插件闸门、内置 12 个插件、多机云端状态同步（GitHub / S3 / WebDAV + 离线导入导出）、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
+> 从单个任务的调查、隔离执行与简报验收，到 SQLite WAL Schema v5 硬内核、结构化长期记忆 FTS5、`PreToolUse` 内核红线与插件闸门、内置 12 个插件、私有协调 Hub 与多机云端状态同步、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
 
 ## 单实例完整生命周期
 
@@ -72,12 +72,14 @@ python3 core/cli.py decision create \
 
 ## 本地活状态结构（`~/.local/share/dev-lead/`）
 
-所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态与插件隔离表集中在单一 SQLite WAL Schema v3 数据库中，敏感文件默认 `0600` 权限：
+所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态、长期记忆与插件隔离表集中在单一 SQLite WAL Schema v5 数据库中，敏感文件默认 `0600` 权限：
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL Schema v3（7 张核心表含 instances.rules_md + 4 张隔离插件表，0600）
-├── dev-lead.db.bak-v3          # 从 Schema v3 升级到 v4 时自动通过 conn.backup() 生成的热备（0600）
+├── dev-lead.db                 # SQLite WAL Schema v5（核心表 + 硬内核 5 表 + memories/FTS5 + 4 张隔离插件表，0600）
+├── dev-lead.db.bak-v4          # 从 Schema v4 升级到 v5 时自动通过 conn.backup() 生成的热备（0600）
+├── dev-lead.sock               # 本地常驻 UDS 控制面套接字（0600，配合 Go 原生 Hook 消除热路径冷启动）
+├── bin/dev-lead-hook           # Go 原生 Hook 二进制（./install.sh --native-hook 自动编译）
 ├── dev-lead.db.bak-pre-sync    # 每次云同步拉取/离线导入落盘前自动生成的滚动热备（0600）
 ├── .rev                        # 单文件变更信号（内核事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
 ├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
@@ -127,6 +129,13 @@ python3 core/cli.py decision-undo --delivery-id <delivery_id>
 python3 core/cli.py delivery claim --lead work --session-id <sid>
 python3 core/cli.py delivery ack --delivery-id <delivery_id> --session-id <sid>
 python3 core/cli.py delivery finish --delivery-id <delivery_id> --state applied --resolve
+
+# 6. 结构化长期记忆与中英文 FTS5 检索（Schema v5，强制非空 --source-ref，单次召回 ≤ 500 Token）
+python3 core/cli.py memory add --lead work --kind lesson --title "受保护设备铁律" --content "严禁触碰 local.md 登记的真机" --source-ref "doc:local-rules"
+python3 core/cli.py memory search --lead work --query "受保护设备" --budget 500
+python3 core/cli.py memory supersede --old-id <mem_id> --content "新版设备隔离规范" --source-ref "adr:0007"
+python3 core/cli.py memory distill --task-id <task_id> --kind lesson --title "归档经验" --content "按 revision 核验证据"
+python3 core/cli.py memory list --lead work
 ```
 
 > 通用 `core/cli.py task update --status done` 已被硬拦截（返回 `INVALID_STATE_TRANSITION`），结单必须走 `task complete` 或 `task deliver`。确需人工跳过证据门禁时可显式加 `--force`，内核会自动落库 `completion_gate_bypassed` 审计事件。

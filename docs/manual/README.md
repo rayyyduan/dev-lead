@@ -17,7 +17,7 @@
 
 - **[README.md](../../README.md)**：仓库首页速览与安装、命令速查。
 - **[docs/architecture.md](../architecture.md)**：面向开发者的分层技术架构、SQLite WAL 微内核、云同步内核与 `sync.v1` 协议、插件宿主、硬闸门与受控 SDUI 权衡。
-- **[docs/adr/README.md](../adr/README.md)**：重大架构决策记录（含 ADR-0003 SQLite WAL 内核、ADR-0004 微内核插件底座、ADR-0005 云端状态同步与 ADR-0006 四维规则分层）。
+- **[docs/adr/README.md](../adr/README.md)**：重大架构决策记录（含 ADR-0003 SQLite WAL 内核、ADR-0004 微内核插件底座、ADR-0005 云端状态同步、ADR-0006 四维规则分层与 ADR-0007 五层工业化控制面与 FTS5 记忆）。
 - **[skills/dev-lead/SKILL.md](../../skills/dev-lead/SKILL.md)**：面向 AI 代理的行为规范（SOP）与 Hook 压缩恢复锚点单一事实源。
 - **[plugins/dev-lead-panel/README.md](../../plugins/dev-lead-panel/README.md)**：决策面板 HTTP API（含 `/api/plugins` 与 `sync_now` 动作）与投递环境变量技术参考。
 - **[CONTRIBUTING.md](../../CONTRIBUTING.md)**：参与仓库开发时的分支、提交、版本与发版检查清单。

@@ -189,7 +189,7 @@ python3 core/cli.py sync probe
 | `skipped_diverged` | 本地分支与远程分叉，无法 `merge --ff-only` | 手动运行 `git fetch origin`，按需 `git rebase` 或解决冲突后再同步 |
 | `offline` | 无法访问 Git 远程仓库 | 检查网络或远程权限；离线时仍可用 `./update.sh --force-sync` 同步本地插件副本 |
 
-## 9. 如何无损升级（含 Schema v3 回滚保障）或安全卸载 `dev-lead`？
+## 9. 如何无损升级（含 Schema v5 回滚保障）或安全卸载 `dev-lead`？
 
 ### 安全升级与热备保障
 
@@ -207,7 +207,7 @@ python3 core/cli.py plugin doctor
 python3 core/cli.py sync backends
 ```
 
-- **Schema 变更与自动热备**：本地数据库使用 SQLite WAL Schema v3（7 张核心表含 `instances.rules_md` + 4 张隔离插件表，且 `min_reader_schema_version = 1`）；首次触发 Schema 顺序迁移（如 v2 → v3 保存 `dev-lead.db.bak-v2`）或云同步合并落盘前，内核都会先调用 SQLite `conn.backup()` 保存 `0600` 热备文件，保障本机已有账本随时可恢复。
+- **Schema 变更与自动热备**：本地数据库使用 SQLite WAL Schema v5（核心表 + 硬内核 5 表 + `memories`/`memories_fts` + 4 张隔离插件表，且 `min_reader_schema_version = 1`）；首次触发 Schema 顺序迁移（如 v4 → v5 保存 `dev-lead.db.bak-v4`）或云同步合并落盘前，内核都会先调用 SQLite `conn.backup()` 保存 `0600` 热备文件，保障本机已有账本随时可恢复。
 - **未启用云同步零干扰**：未配置云同步时全程纯本地运行、零网络开销；已配置时可随时执行 `python3 core/cli.py sync configure --disable` 停用。
 
 ### 标准卸载（完整保留历史状态与私有插件）

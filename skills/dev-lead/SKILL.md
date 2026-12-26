@@ -50,7 +50,8 @@ description: >-
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL Schema v3 单一内核（instances 含 rules_md、tasks/decisions/inbox/events/session_bindings，0600）
+├── dev-lead.db                 # SQLite WAL Schema v5 单一内核（核心表 + 硬内核 runs/evidences/leases/deliveries/outbox + memories/FTS5 + 4 插件表，0600）
+├── dev-lead.sock               # 本地常驻 UDS 控制面套接字（0600，配合 Go 原生 Hook 消除热路径冷启动）
 ├── .rev                        # 原子单调变更版本号（0600，供 Panel SSE 极轻监听）
 ├── preferences.md              # L1 全局长期偏好与红线（纯 Markdown，支持云同步，随时自由手改）
 ├── local.md                    # L2 本机私有规则与受保护设备（纯 Markdown，永不云同步，优先级高于 preferences.md）
@@ -75,6 +76,7 @@ description: >-
     - **外部工单 Single Ingress 接入（幂等防撞单）**：`python3 core/cli.py intake --ext-ref <owner/repo#N|URL> --title "..." [--target-lead <lead>] [--body "..."]`
     - **跨管家主责交接**：`python3 core/cli.py handoff --ext-ref <ref> --from <leadA> --to <leadB> [--note "..."]`
     - **总管跨端派单**：`python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." [--body "..."] [--ext-ref <ref>] [--depends-on ...]`
+    - **长期记忆沉淀与检索（FTS5，≤ 500 Token）**：`python3 core/cli.py memory add|search|supersede|list|distill ...`（强制携带 `--source-ref`，`context build` 自动按需召回）
   - `preferences.md`、`local.md`、仓库根 `.dev-lead.md` / `.dev-lead.local.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写；四维规则按 `L1 preferences.md → L2 local.md → L3 仓库规则（worktree 自动继承主仓 .dev-lead.local.md）→ L4 实例 rules_md` 依次生效，普通轮次仅在某层变更或跨仓切换目录时增量同步。
 - **`PreToolUse` 4 类不可绕过硬闸门（`core/gate.py`）**：
   1. **主控权校验（`owner_mismatch`）**：旧会话失去 SQLite `owner_session` 控制权后，同步拦截所有写/派发工具调用。

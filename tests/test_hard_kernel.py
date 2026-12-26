@@ -137,9 +137,9 @@ class HardKernelTests(unittest.TestCase):
         # Upgrade v3 -> v4 automatically with 0600 hot backup.
         conn = open_db(self.home)
         try:
-            self.assertEqual(SCHEMA_VERSION, 4)
+            self.assertGreaterEqual(SCHEMA_VERSION, 4)
             self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 4)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             for expected in ("task_runs", "evidences", "leases", "decision_deliveries", "outbox_events"):
                 self.assertIn(expected, tables)
@@ -166,7 +166,7 @@ class HardKernelTests(unittest.TestCase):
             raw2.close()
         conn2 = open_db(self.home)
         try:
-            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 4)
+            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
         finally:
             conn2.close()
 

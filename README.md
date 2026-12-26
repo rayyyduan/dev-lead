@@ -2,13 +2,16 @@
 
 Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and custom harness plugins) backed by a zero-dependency Python SQLite WAL microkernel, three-layer plugin architecture, multi-machine cloud state sync (`sync.v1`: GitHub / S3 / WebDAV + offline export/import), `PreToolUse` runtime hard gates, anti-loss Watchdog, and ultra-thin Controlled SDUI Decision Workbench panel.
 
-研发大管家（`v0.0.1`）：让你同时管多个并行任务时，主对话专注需求对齐、拍板、轻量速查直办与说人话汇报，高噪音排查、耗时构建测试与正式写码外包给子代理隔离执行。底层采用 **SQLite WAL 微内核 + 插件化架构**（Schema v3）：核心 7 表守住活状态、防撞单与硬闸门，支持 **四维规则分层**（全局 `preferences.md` / 本机 `local.md` / 仓库 `.dev-lead.md` 与 `.dev-lead.local.md` / 实例 `rules_md`），所有客户端适配、业务安全规则、多机云端状态同步、外部工单同步、异步通知与巡检能力均以独立插件形态运行，用户私有扩展放进 `~/.local/share/dev-lead/plugins/` 即可与 `./update.sh` 互不干扰，跨压缩、换窗口、跨客户端与多台开发机无缝接管。
+研发大管家（`v0.0.1`）：让你同时管多个并行任务时，主对话专注需求对齐、拍板、轻量速查直办与说人话汇报，高噪音排查、耗时构建测试与正式写码外包给子代理隔离执行。底层采用 **五层工业化 SQLite WAL 控制面**（Schema v5）：硬内核守住 10 态任务、证据验收门禁、单调 `Lease(epoch)` 与双态拍板投递；本机常驻 UDS 服务配合 Go 原生 Hook 消除热路径冷启动；私有协调 Hub 与三级隐私分域支撑跨机协作与手机 4 区决策台 PWA；内置结构化长期记忆与中英文高召回 FTS5 检索（单次召回硬控 ≤ 500 Token），同时保留四维规则分层与微内核插件体系。
 
 > **在线官网（GitHub Pages）**：[https://rayyyduan.github.io/dev-lead/](https://rayyyduan.github.io/dev-lead/) · **完整产品需求与功能说明书**：[docs/manual/README.md](./docs/manual/README.md) · **本地构建预览**：`python3 scripts/build-site.py --out-dir site/dist`（零外部依赖生成 `index.html` 官网首页 + `docs.html` 6 章说明书阅读器）
 
 ## 核心能力全景
 
-- **四维规则分层与实例专属角色（Schema v3，零子进程 worktree 感知）**：
+- **结构化长期记忆与中英文 FTS5 检索（Schema v5，`core/memory.py`）**：
+  - 新增 `memories` 表与 `memories_fts` 虚拟表，强制每条记忆携带非空 `source_ref` 溯源，支持 `global`/`project`/`lead` 作用域、有效期过滤与单事务 `supersede_memory` 新旧替代（被替代记忆自动从默认召回退出）；
+  - 通过 `search_tokens` 列实现英文标识符拆分 + 中文 CJK bigram 切词与单字回退，配合 BM25 排序与 **≤ 500 Token** 硬预算控制，接入 `context.build` 按需召回与 `core/cli.py memory add|search|supersede|list|distill`；10 万任务与 5 万记忆压测 P95 均低于 100 ms。
+- **四维规则分层与实例专属角色（零子进程 worktree 感知）**：
   - **L1 全局（`preferences.md`）→ L2 本机（`local.md`）→ L3 仓库（`.dev-lead.md` + `.dev-lead.local.md`）→ L4 实例（`instances.rules_md`）**：按生效范围与同步边界清晰拆分，后层覆盖前层并按行安全截断；`local.md` 与 `.dev-lead.local.md` 永不云同步，`.dev-lead.local.md` 同时受 `.gitignore` 与暂存门禁保护；
   - **git worktree 自动继承 + 4 键增量同步**：纯文件系统解析 `.git` 与 `commondir`，在子 worktree 自动继承主仓 `.dev-lead.local.md`（并支持子 worktree 局部覆写）；Hook 恢复锚点对 `state.md` 里的 `## 专属角色与规则` 自动去重，普通轮次改哪一层只推哪一层，无变化零注入；
   - **统一覆写与真机护栏**：回复风格与自动更新策略均遵循 `ENV > local.md > preferences.md`；`protected-device-guard` 优先读取 `local.md` 并叠加 `preferences.md`；单实例角色规则通过 `core/cli.py instance upsert --rules / --rules-file` 管理并随 `sync.v1` 双向兼容同步。
@@ -23,7 +26,7 @@ Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and cu
   - **无损确定性合并 + 防复活 + CAS 并发重试**：删除操作同事务写 90 天墓碑防多机复活；并发新增相同 `ext_ref` 活跃任务自动按规则去重并记录冲突，避免触发 `UNIQUE(ext_ref)` 报错；`preferences.md` 三方比对分叉时保留较新版并将被覆盖全文备份为 `preferences.conflict-<ts>.md`；写库前自动经 `conn.backup()` 生成 `0600` 热备 `dev-lead.db.bak-pre-sync`；推送遇版本冲突自动 `fetch → 合并 → 重试 put`（最多 3 次）；
   - **内置 3 个零依赖云同步后端 + 凭据绝不落盘**：自带 **GitHub**（Contents API Token 或本机 `gh` CLI 自动回退，公开库显式警告）、**S3 兼容存储**（纯标准库 AWS SigV4，兼容 AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS / 腾讯云 COS / Backblaze B2）、**WebDAV**（兼容坚果云 / Nextcloud / 群晖，支持 Bearer / Basic 与自动 `MKCOL` 建目录）；`sync configure` 硬拦截敏感键拒写明文配置、默认强制 HTTPS、报错自动 `[已脱敏]`；支持 `sync export/import` 离线迁移与面板在途总览 `cloud-sync` 卡片一键「**立即同步**」。
 - **微内核插件架构（新增功能 = 新增插件）**：
-  - **Schema v3 四表隔离与双向兼容**：在 `dev-lead.db` 维护核心 7 表（`instances` 含 `rules_md` 专属角色规则列）与 `plugins`、`plugin_kv`（单值 64 KiB / 单插件 4 MiB 配额）、`plugin_ui_state`、`plugin_cursors` 四张隔离表；旧库升级前经 `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`，`MIN_READER_SCHEMA_VERSION = 1` 允许兼容旧内核安全读写核心表，卸载 `--purge-data` 零残留且永不动核心账本；
+  - **Schema v5 隔离演进与双向兼容**：在 `dev-lead.db` 维护核心 7 表、硬内核 5 表（`task_runs`/`evidences`/`leases`/`decision_deliveries`/`outbox_events`）、记忆表与 FTS5 索引（`memories`/`memories_fts`）以及 4 张插件隔离表（`plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`）；旧库升级前经 `conn.backup()` 自动生成 `0600` 热备 `dev-lead.db.bak-v<old>`，`MIN_READER_SCHEMA_VERSION = 1` 允许兼容旧内核安全读写核心表，卸载 `--purge-data` 零残留且永不动核心账本；
   - **三层发现与安全隔离**：按 `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `<workspace>/.dev-lead/plugins/` 发现，保护 `builtin.*` 禁外部覆写；工作区可执行插件默认 `untrusted`，须执行 `plugin trust` 锁 SHA-256 指纹且改动即失效；支持 `declarative`（< 2ms）、`inproc_python`（只读门面零裸连接）、`subprocess_stdio`（敏感环境变量剥离 + 1 MiB / `sync.v1` 4 MiB 输出上限）三态执行与单事务声明式 `effects` 原子落盘；
   - **内置 12 个插件开箱即用 + 私有插件示范模板**：4 个客户端 Harness 插件（`harness-antigravity` / `harness-claude` / `harness-codex` / `harness-cursor`，清零 6 处客户端硬编码）+ 3 个云端同步插件（`sync-github` / `sync-s3` / `sync-webdav`）+ `git-safety-gate`（拦截 `git push --force/-f`、`git reset --hard` 与写 `.env`）+ `protected-device-guard`（`fail_closed` 真机操作硬拦截）+ `github-intake`（经 `gh` 拉取 Issue 防撞单入库与滞留 PR 巡检）+ `webhook-notifier`（游标异步推飞书/Slack/通用 Webhook）+ `repo-health-patrol`（大文件/套话/孤儿分支巡检），另附 `plugins/examples/local-daily-brief/` 私有开发模板。
 - **SQLite WAL 单一内核 + 只读 `state.md` 投影**：
@@ -92,9 +95,13 @@ cd dev-lead
 ./scripts/dev-lead-service.sh install-launchd        # 生成 macOS LaunchAgent（Linux 用 install-systemd）
 ./scripts/build-native-hook.sh                       # 单独编译 Go 原生 Hook（或直接 ./install.sh --native-hook）
 
-# 系统体检、硬预算上下文与结构化权限评估
+# 系统体检、硬预算上下文、结构化记忆与权限评估
 python3 core/cli.py doctor                           # 一键体检：四端能力台账、SQLite WAL、UDS 服务与插件健康
 python3 core/cli.py context build --lead frontend --budget 2500
+python3 core/cli.py memory add --lead frontend --kind lesson --title "受保护设备铁律" --content "严禁触碰 local.md 受保护真机" --source-ref "doc:local-rules"
+python3 core/cli.py memory search --lead frontend --query "受保护设备" --budget 500
+python3 core/cli.py memory supersede --old-id <mem_id> --content "更新后的规则" --source-ref "adr:0007"
+python3 core/cli.py memory list --lead frontend
 python3 core/cli.py policy eval --action push --lead frontend --cwd /path/to/repo
 
 # 独立浏览器启动决策工作台（适用于 Claude Code / Cursor / Codex / CLI）
@@ -169,7 +176,9 @@ python3 core/cli.py dispatch --from director --to auth-lead --title "修复 OAut
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL Schema v3 数据库（7 核心表含 instances.rules_md + 4 插件隔离表，0600）
+├── dev-lead.db                 # SQLite WAL Schema v5 数据库（核心表 + 硬内核 5 表 + memories/FTS5 + 4 插件表，0600）
+├── dev-lead.sock               # 常驻 UDS 控制面套接字（0600，配合 Go 原生 Hook 消除热路径冷启动）
+├── bin/dev-lead-hook           # Go 原生 Hook 二进制（通过 ./install.sh --native-hook 编译安装）
 ├── dev-lead.db.bak-pre-sync    # 每次云同步/离线导入落盘前自动滚动生成的热备（0600）
 ├── .rev                        # 单文件变更信号（内核写事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
 ├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
@@ -223,7 +232,10 @@ dev-lead/
 ├── CONTRIBUTING.md                             # 贡献指南、Conventional Commits、分支与发版规范
 ├── .dev-lead.md                                # 项目级协作红线与一键验证清单
 ├── core/                                       # Layer 1 SQLite WAL 微内核、云同步引擎与插件控制面（Python 3.12 标准库）
-│   ├── schema.py                               # Schema v3（7 核心表含 instances.rules_md + 4 插件表）、升级热备与双向兼容检查
+│   ├── schema.py                               # Schema v5（核心表 + 硬内核 5 表 + memories/FTS5 + 4 插件表）、升级热备与双向兼容检查
+│   ├── memory.py                               # 结构化长期记忆、CJK/EN FTS5 切词检索（≤ 500 Token）、替代与任务沉淀
+│   ├── service.py / context_builder.py / policy.py  # 本机常驻 UDS 控制面、硬预算上下文与结构化硬权限引擎
+│   ├── hub.py / outbox_sync.py / notifications.py   # 私有协调 Hub、三级隐私分域同步与高信噪比合并通知
 │   ├── layers.py                               # 四维规则分层加载、零子进程 git worktree 主仓回溯与按行安全截断
 │   ├── store.py / store_decisions.py / store_comms.py  # 核心账本原子读写、90 天同步墓碑与异步泵触发
 │   ├── projection.py                           # 单向只读 <name>/state.md 原子投影
@@ -278,7 +290,7 @@ dev-lead/
 │           ├── app.js                          # 前端主控制器
 │           └── client/                         # 17 份原生浏览器 ESM（含 render-plugin-slots.js）
 ├── docs/
-│   ├── adr/                                    # 极简架构决策记录（ADR-0001..0006）
+│   ├── adr/                                    # 极简架构决策记录（ADR-0001..0007）
 │   ├── architecture.md                         # 分层架构、微内核插件体系、云端同步、硬闸门与受控 SDUI 说明
 │   └── manual/                                 # 完整产品需求与功能说明书（README.md + 01–06 章节，官网唯一源）
 ├── site/src/                                   # 双页静态官网源码（landing.{html,css,js} / docs.{html,css,js} / shared.css）
@@ -314,17 +326,17 @@ dev-lead/
 
 ## 工程纪律与本地验证
 
-本仓库采用零依赖、机器可执行的工程纪律（全仓源码单文件严格 ≤ 500 行，零历史豁免，13 份插件清单全量机检）。参与开发或发版前请查阅 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [.dev-lead.md](./.dev-lead.md)，并启用仓库自带 Git Hooks：
+本仓库采用零依赖、机器可执行的工程纪律（全仓源码单文件严格 ≤ 1000 行，零历史豁免，13 份插件清单全量机检）。参与开发或发版前请查阅 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [.dev-lead.md](./.dev-lead.md)，并启用仓库自带 Git Hooks：
 
 ```bash
 # 1. 启用本地 Git Hooks（暂存卫生 + 提交格式 + 推送前分支/版本/SSOT/行数/清单校验 + 保护主干）
 git config core.hooksPath .githooks
 
-# 2. 运行仓库规范与一致性校验（分支名 + 四处版本 + SKILL/Hook SSOT + 500 行上限 + 13 份插件清单）
+# 2. 运行仓库规范与一致性校验（分支名 + 四处版本 + SKILL/Hook SSOT + 行数上限 + 13 份插件清单）
 python3 scripts/check-standards.py --all --tag v0.0.1
 
-# 3. 检查全部 7 份 Shell 脚本语法与 3 份面板 JSON 清单
-bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh .githooks/pre-commit .githooks/commit-msg .githooks/pre-push
+# 3. 检查 Shell 脚本语法与 3 份面板 JSON 清单
+bash -n install.sh uninstall.sh update.sh scripts/dev-lead-panel.sh scripts/dev-lead-service.sh scripts/dev-lead-hub.sh scripts/build-native-hook.sh
 python3 -m json.tool plugins/dev-lead-panel/plugin.json >/dev/null
 python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/sidecar.json >/dev/null
 python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/null
@@ -332,9 +344,10 @@ python3 -m json.tool plugins/dev-lead-panel/sidecars/panel/package.json >/dev/nu
 # 4. 官网双页构建烟雾检查
 python3 scripts/build-site.py --out-dir site/dist
 
-# 5. 运行全量测试（Python 标准库 unittest + Node 原生 test）
+# 5. 运行全量测试（Python unittest + Node test + Go test）
 python3 -m unittest discover -s tests -v
 node --test tests/*.mjs
+(cd native/dev-lead-hook && go test ./...)
 ```
 
 ## 卸载

@@ -12,6 +12,7 @@
 | [ADR-0004](./0004-microkernel-plugin-architecture.md) | 微内核插件底座、单库隔离存储与双向兼容契约 | Accepted | 2026-12-25 · 已在 v0.6.0 落地 |
 | [ADR-0005](./0005-cloud-state-sync.md) | 云端状态同步内核、`sync.v1` 插件协议与确定性合并边界 | Accepted | 2026-12-25 · 已在 v0.7.0 落地 |
 | [ADR-0006](./0006-four-layer-rules-and-instance-roles.md) | 四维正交规则分层与实例专属角色规则（Schema v3） | Accepted | 2026-12-25 · 已落地 |
+| [ADR-0007](./0007-industrial-control-plane-and-memory.md) | 五层工业化控制面、热路径常驻服务、私有协调 Hub 与结构化 FTS5 记忆（Schema v4–v5） | Accepted | 2026-12-26 · 已落地 |
 
 ## 编写触发规则（防流水账）
 
