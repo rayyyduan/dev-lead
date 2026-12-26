@@ -66,20 +66,34 @@
 | `DEV_LEAD_DISABLE_ASYNC_PUMP` | `0` | 设为 `1` 时关闭 `append_event` 提交后自动拉起的短命异步事件泵 |
 | `DEV_LEAD_WEBHOOK_URL` / `DEV_LEAD_WEBHOOK_KIND` / `DEV_LEAD_WEBHOOK_SECRET` | 无 / `auto` / 无 | `builtin.webhook-notifier` 通知目标地址、通道类型（`feishu`/`slack`/`generic`）与签名密钥 |
 | `WB_WECOM_CONFIG_DIR` / `DEV_LEAD_WECOM_CONFIG` / `DEV_LEAD_WECOM_IPC_URL` / `DEV_LEAD_WECOM_NOTIFY` | `~/.config/workbuddy-app-tools` / 空 / `wecom.json` / 开启 | `builtin.wecom-notifier` 企微配置目录/文件路径覆写、回环 IPC 地址覆写，以及设为 `0` 关闭推送 |
-| `DEV_LEAD_WECOM_TARGET_LEAD` | `大总管`（自动回退首个 `meta` 实例） | Sidecar 企微入站桥接（`/_sidecar/wecom/inbound`）默认路由的目标大管家实例名 |
 | `DEV_LEAD_GITHUB_REPOS` / `DEV_LEAD_STALE_PR_HOURS` / `DEV_LEAD_GH_BIN` | 无 / `24` / `gh` | `builtin.github-intake` 同步目标仓库、滞留 PR 小时阈值与 `gh` 可执行路径 |
 | `DEV_LEAD_PATROL_REPO` | 当前工作区 | `builtin.repo-health-patrol` 巡检的目标仓库路径 |
 
-### 企微双向桥接与 `builtin.wecom-notifier` 异步通知
+### 通信中心（Message Center）、3-Socket 隔离与 `channel.v1` 双向企微
 
-当你在本机运行 `wb-wecom` 长连接网关时，可同时打通企微入站指令与主动推送提醒，且无需把任何密钥写入 `dev-lead` 数据库或插件配置：
+`dev-lead` 将跨客户端消息投递、跨管家协同与多 IM 通道统一收敛到 **Message Center（Schema v6）**，彻底移除早期寄生在面板 Sidecar 中的过渡企微桥接与猜测式对话抓取，让四端执行器处于平等地位，且无需把任何外部通道密钥写入 `dev-lead` 数据库：
 
-- **入站桥接（Sidecar `/_sidecar/wecom/inbound`）**：在 Antigravity 宿主环境下启动面板 Sidecar 时，会自动以 `0600` 权限向 `~/.local/share/dev-lead/wecom-bridge.json` 写入本机监听地址与独立随机 32 字节 `bridgeToken`（仅授权该入站端点，与面板 `uiToken` 隔离）。`wb-wecom` 收到企微消息后携带 `Authorization: Bearer <token>` 转发至该端点，Sidecar 立即返回 `202 Accepted` 并在后台按会话串行注入目标大管家，等待本轮完成后剥离 KaTeX 语法并通过本机 `wb-wecom` IPC 回推纯 Markdown 回复。
-- **主动出站通知（`builtin.wecom-notifier`）**：通过 `core/cli.py plugin sync` 自动注册为内置 `notifier.v1` 插件，按事件游标异步订阅 `decision_created`、`task_completed`、`task_stalled` 与 `patrol_alert`：
-  - 运行时按需读取 `~/.config/workbuddy-app-tools/wecom.json` 中的 `ipc_host`、`ipc_port` 与 `ipc_token`（配置或 `ipc_token` 缺失时礼貌返回 `skipped`，不报错也不触发熔断）；
-  - 仅放行回环地址（`127.0.0.1`、`localhost`、`::1`），直接拒绝公网或局域网目标以防 `ipc_token` 外泄；
-  - 使用标准库 `urllib.request.ProxyHandler({})` 绕过系统代理直连本机 `/v1/send/report`（`format: "markdown"`），自动剥离 KaTeX 公式并按 UTF-8 字节安全截断至 ≤ 4000 字节；
-  - 所有异常文案自动脱敏抹除 `ipc_token`，面板「在途总览」挂载 `wecom-notifier-health` 状态卡并支持白名单 `test_ping` 连通性测试。
+- **Center 驻留 `dev-lead-service` 与 3-Socket 隔离**：
+  - `dev-lead.sock`：继续专职 Hook、`PreToolUse` 硬闸门、CLI 与短期查询 RPC，保障热路径低延迟；
+  - `dev-lead-runtime.sock`：由独立后台线程单 `asyncio` 事件循环托管，负责各端 `RuntimeDriver` 反向注册、会话表上报、心跳与双向 `runtime.invoke` / `runtime.inspect`；
+  - `dev-lead-channel.sock`：同属独立 `asyncio` 监听器，接收鉴权后的外部 Channel Gateway 入站事件；
+  - 双新 UDS 均强制 `0600` 权限、OS 同 UID 校验（macOS `LOCAL_PEERCRED` / Linux `SO_PEERCRED`）与 1 MiB 单帧上限；SQLite 幂等升至 Schema v6（新增 8 张 `mc_*` 表与 `session_bindings` 扩展列，升级前自动热备 `dev-lead.db.bak-v5`）。
+- **M:N 通道绑定与防环治理**：
+  - 同一外部通道或多账号可按需绑定到多个大管家，入站路由严格遵循 **专属机器人 > 线程粘性 > `@管家名` 前缀 > 通道默认路由**；出现冲突或无匹配绑定时直接 Fail-Closed 返回 `AMBIGUOUS_ROUTE` / `NO_ROUTE`，不做隐式全局兜底；
+  - 内置 **5 层 Echo Loop 防护**（含 `UNIQUE(source_namespace, idempotency_key)` 严格去重与出站 `provider_message_id` 回声拦截）；跨管家委派受 `rootId` 因果链预算（默认最大跳数 4、32 条消息、12 次执行、同组合 10 条/分钟）、有向环拦截以及 `reply_expected` / `no_reply` 策略约束。
+- **平等四端 `RuntimeDriver` 与 Antigravity 反向注册 Host Driver**：
+  - `core/runtime/` 统一调度四端驱动，多窗口按 `runtime_id + session_id` 精确选路、互不覆盖：
+    - **Antigravity（`AntigravityRemoteDriver`）**：通过 `dev-lead-runtime.sock` 调度宿主端极薄 `HostDriver` 反向探针（`plugins/dev-lead-panel/sidecars/panel/lib/host/`）。探针仅在本地读取并隔离 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`（全链路脱敏且绝不经 UDS 外传），响应 `runtime.invoke` 调用 `agentapi`、响应 `runtime.inspect` 调用 `ConversationService` 并定期上报多窗口会话表；
+    - **Claude Code（`ClaudeCLIDriver`）**：通过 `claude --resume <sessionId> -p <prompt>` 唤醒目标会话执行；
+    - **Codex（`CodexCLIDriver`）**：通过 `codex exec resume <sessionId> <prompt>` 唤醒目标会话执行；
+    - **Cursor（`CursorHookDriver`）**：声明 `activeWake=False`、`passiveReceive=True`、`explicitReply=True`，经被动队列与 Hook 注入接收消息，再由显式 MCP 工具回传结果；
+  - 目标离线时投递保持 `queued` 且不消耗重试预算；提交前先持久化 `submitted`，结果不确定时显式入 `unknown` 待 `reconcile_stale` 核对恢复，配合 `claim_epoch` 乐观锁防并发重复执行。
+- **MCP 确定归因与 `comm` CLI 运维命令**：
+  - 回复归因统一走带可信 `ActorContext` 的 MCP 工具（`devlead_message_send`、`devlead_message_reply`、`devlead_message_status`、`devlead_channel_bind`、`devlead_channel_list`）：严禁调用方自报 `from_lead` 或跨会话冒名提交，`devlead_message_reply` 自动沿原请求保存的 `reply_route_json` 精准回路由并强制一次性终态写入；
+  - 日常排查与绑定维护可通过 `python3 core/cli.py comm ...` 查看通道/绑定与在线 `RuntimeDriver`、维护 M:N 绑定、查询或发送消息，以及对 `unknown`/滞留投递执行核对。
+- **企微兼容入站与 `builtin.wecom-notifier`（`channel.v1`）**：
+  - **入站兼容（`dev-lead-service` 回环 HTTP `POST /v1/channels/wecom/inbound`）**：启用后在 `127.0.0.1:0` 监听并原子写入 `0600` 权限 `~/.local/share/dev-lead/wecom-bridge.json`（含独立随机 Bearer Token，退出时校验 `pid + token` 后才删除防误删）；`wb-wecom` 携带 Bearer Token 转发入站后立即返回 `202 Accepted` 并进入 Message Center 路由分发；
+  - **双向出站与异步通知（`builtin.wecom-notifier` v1.1.0）**：完整保留原 `notifier.deliver`（订阅 `decision_created` / `task_completed` / `task_stalled` / `patrol_alert`，缺失配置礼貌返回 `skipped` 不触发熔断）与面板「在途总览」`wecom-notifier-health` 状态卡及 `test_ping`，同时新增 `channel.describe` 与 Fail-Closed 的 `channel.deliver`；运行时按需读取 `~/.config/workbuddy-app-tools/wecom.json`，仅放行回环地址（`127.0.0.1`、`localhost`、`::1`），使用标准库 `urllib.request.ProxyHandler({})` 绕过系统代理直连 `/v1/send/report`（`format: "markdown"`），自动清洗 KaTeX 并按 UTF-8 字节安全截断至 ≤ 4000 字节，全路径异常文案自动脱敏抹除 `ipc_token`。
 
 ### 私有共享协调服务（`core/hub.py`）与增量 Outbox 同步
 

@@ -13,6 +13,7 @@
 | [ADR-0005](./0005-cloud-state-sync.md) | 云端状态同步内核、`sync.v1` 插件协议与确定性合并边界 | Accepted | 2026-12-25 · 已在 v0.7.0 落地 |
 | [ADR-0006](./0006-four-layer-rules-and-instance-roles.md) | 四维正交规则分层与实例专属角色规则（Schema v3） | Accepted | 2026-12-25 · 已落地 |
 | [ADR-0007](./0007-industrial-control-plane-and-memory.md) | 五层工业化控制面、热路径常驻服务、私有协调 Hub 与结构化 FTS5 记忆（Schema v4–v5） | Accepted | 2026-12-26 · 已落地 |
+| [ADR-0008](./0008-message-center-and-runtime-drivers.md) | 通信中心（Message Center）、平等四端 `RuntimeDriver`、Antigravity 反向注册与 `channel.v1`（Schema v6） | Accepted | 2026-12-26 · 已落地 |
 
 ## 编写触发规则（防流水账）
 

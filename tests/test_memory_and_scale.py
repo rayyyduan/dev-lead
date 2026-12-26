@@ -93,9 +93,9 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            self.assertEqual(SCHEMA_VERSION, 5)
+            self.assertGreaterEqual(SCHEMA_VERSION, 5)
             self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 5)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             self.assertIn("memories", tables)
             self.assertIn("memories_fts", tables)
@@ -115,7 +115,7 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
             raw2.close()
         conn2 = open_db(self.home)
         try:
-            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 5)
+            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
         finally:
             conn2.close()
 

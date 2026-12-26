@@ -271,6 +271,51 @@ def build_parser() -> argparse.ArgumentParser:
     register_plugin_subparser(sub, home_parent)
     register_session_subparser(sub, home_parent)
     register_sync_subparser(sub, home_parent)
+
+    p = sub.add_parser(
+        "comm",
+        parents=[home_parent],
+        help="Message Center channels, bindings, messaging, runtimes, and reconciliation",
+    )
+    p.add_argument(
+        "action",
+        choices=("bind", "unbind", "bindings", "send", "reply", "status", "runtimes", "reconcile", "register-channel"),
+    )
+    p.add_argument("--channel-id", default="")
+    p.add_argument("--plugin-id", default="")
+    p.add_argument("--account-ref", default="default")
+    p.add_argument("--channel-config-json", default=None)
+    p.add_argument("--lead", default="")
+    p.add_argument("--binding-id", default="")
+    p.add_argument("--direction", choices=("inbound", "outbound", "both"), default="both")
+    p.add_argument("--priority", type=int, default=100)
+    p.add_argument("--match-json", default=None)
+    p.add_argument("--policy-json", default=None)
+    p.add_argument("--dedicated", action="store_true")
+    p.add_argument("--default", dest="is_default", action="store_true")
+    p.add_argument("--prefix", action="append", default=None)
+    p.add_argument("--user", action="append", default=None)
+    p.add_argument("--disabled", action="store_true")
+    p.add_argument("--all", dest="include_disabled", action="store_true")
+    p.add_argument("--from", dest="from_lead", default="")
+    p.add_argument("--to", dest="to_lead", default="")
+    p.add_argument("--text", default="")
+    p.add_argument("--kind", default="")
+    p.add_argument("--reply-expected", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--causation-id", default="")
+    p.add_argument("--thread-id", default="")
+    p.add_argument("--task-id", default="")
+    p.add_argument("--decision-id", default="")
+    p.add_argument("--request-id", default="")
+    p.add_argument("--message-id", default="")
+    p.add_argument("--invocation-id", default="")
+    p.add_argument("--session-id", default="")
+    p.add_argument("--harness", default="")
+    p.add_argument("--reply-token", default="")
+    p.add_argument("--idempotency-key", default="")
+    p.add_argument("--state", default="")
+    p.add_argument("--dispatch", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--socket", default=None)
     return parser
 
 

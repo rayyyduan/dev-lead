@@ -76,6 +76,7 @@ description: >-
     - **待拍板发起与结案**：MCP `devlead_decision_open`（省略 `decision_id` 自动递增 `P#` 并返回真实编号）/ `devlead_decision_resolve`，回退 `core/cli.py decision create --opt ...` / `decision resolve`
     - **长期记忆沉淀与召回（FTS5，≤ 500 Token）**：MCP `devlead_memory_add`（强制 `source_ref`，支持 `supersede_id` 与可选 `candidate: true`）/ `devlead_memory_search`，回退 `core/cli.py memory add|search|supersede|list|distill|promote|reject|candidates`（`distill` 默认写入 `candidate`，需显式 `promote` 后才进入默认召回，也可传 `--auto-promote`）
     - **统一会话全景 PA**：MCP `devlead_sessions`（`action: "list" | "handoff" | "archive_done"`，默认 `dry_run: true`），回退 `core/cli.py session list|handoff|archive-done`
+    - **通信中心消息与通道绑定**：MCP `devlead_message_send`（跨管家发消息/咨询，受 `rootId` 因果链预算与 `reply_policy` 约束）/ `devlead_message_reply`（按可信会话归属与原请求 `reply_route_json` 确定归因并一次性提交终态回复）/ `devlead_message_status`（查询投递与执行状态）/ `devlead_channel_bind` / `devlead_channel_list`（维护与查看 M:N 通道绑定），回退 `core/cli.py comm`
     - **实例元数据、专属规则、接入与总管派单**：`core/cli.py instance upsert|mark-renamed`、`intake`、`handoff`、`dispatch`
   - `preferences.md`、`local.md`、仓库根 `.dev-lead.md` / `.dev-lead.local.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写；四维规则按 `L1 preferences.md → L2 local.md → L3 仓库规则（worktree 自动继承主仓 .dev-lead.local.md）→ L4 实例 rules_md` 依次生效，普通轮次仅在某层变更或跨仓切换目录时增量同步。
 - **`PreToolUse` 4 类不可绕过硬闸门（`core/gate.py`）**：

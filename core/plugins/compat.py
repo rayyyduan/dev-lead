@@ -20,7 +20,7 @@ PLUGIN_API_VERSION = "1.0"
 SUPPORTED_CAPABILITIES: frozenset[str] = frozenset({
     "harness.v1", "gate.v1", "intake.v1", "kv.v1", "cursor.v1",
     "events.v1", "ui_state.v1", "panel.slot.v1", "cli.command.v1",
-    "patrol.v1", "notifier.v1", "sync.v1",
+    "patrol.v1", "notifier.v1", "sync.v1", "channel.v1",
 })
 
 _VER_CORE_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")

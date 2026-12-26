@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execAgentApi, resolveProjectIdForConversation } from './agentapi.mjs';
+import { execAgentApi, resolveProjectIdForConversation } from '../host/agentapi.mjs';
 import { createKernelClient } from './kernel-client.mjs';
 import { isValidInstanceName, normalizeHarness } from './runtime-utils.mjs';
 

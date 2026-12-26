@@ -1,15 +1,15 @@
 {
   "manifestVersion": 1,
   "id": "builtin.wecom-notifier",
-  "name": "企微机器人异步通知",
-  "version": "1.0.0",
-  "description": "按事件游标异步消费待拍板、任务完成、任务停滞与巡检告警，通过标准库 urllib 绕过系统代理直连本机 wb-wecom IPC 推送企微 Markdown 通知。",
+  "name": "企业微信通信通道与异步通知",
+  "version": "1.1.0",
+  "description": "统一企微通信通道与异步通知插件：支持 channel.v1（channel.describe / channel.deliver）标准出站回复投递及事件游标异步通知，通过标准库 urllib 绕过系统代理直连本机 wb-wecom 回环 IPC。",
   "author": "dev-lead",
   "dataSchemaVersion": 1,
   "compatibility": {
     "pluginApiVersion": ">=1.0 <2.0",
     "minKernelVersion": "0.0.1",
-    "requiredCapabilities": ["notifier.v1", "events.v1"],
+    "requiredCapabilities": ["notifier.v1", "events.v1", "channel.v1"],
     "optionalCapabilities": ["ui_state.v1", "kv.v1", "panel.slot.v1"]
   },
   "runtime": {
@@ -30,6 +30,20 @@
     "network": ["127.0.0.1", "localhost"]
   },
   "contributes": {
+    "channels": [
+      {
+        "id": "wecom",
+        "provider": "wecom",
+        "label": "企业微信双向通信通道",
+        "ingress": "external_gateway",
+        "egress": "subprocess_stdio",
+        "capabilities": [
+          "inbound.text",
+          "outbound.markdown",
+          "outbound.owner"
+        ]
+      }
+    ],
     "notifiers": [
       {
         "id": "wecom",

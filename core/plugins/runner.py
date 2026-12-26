@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from core.errors import KernelError
 from core.schema import open_db
 from core.store import list_decisions, list_instances, list_tasks
 from core.utils import KERNEL_VERSION, now_ms, resolve_home
@@ -259,7 +260,11 @@ def run_subprocess_stdio(
     if not isinstance(resp, dict):
         raise ValueError(f"插件 {record['id']} stdout 顶层必须是 JSON 对象")
     if resp.get("ok") is False:
-        raise RuntimeError(str(resp.get("error") or f"插件 {record['id']} 返回失败状态"))
+        err_code = str(resp.get("errorCode") or "").strip()
+        err_msg = str(resp.get("error") or f"插件 {record['id']} 返回失败状态")
+        if err_code:
+            raise KernelError(err_code, f"[{err_code}] {err_msg}")
+        raise RuntimeError(err_msg)
 
     eff = apply_plugin_effects(conn, home, record, resp.get("effects")) if (apply_effects and isinstance(resp.get("effects"), dict)) else {"applied": {}, "denied": [], "ignored": []}
     return {"ok": True, "pluginId": record["id"], "operation": operation, "result": resp.get("result"), "effects": eff}

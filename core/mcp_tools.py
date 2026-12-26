@@ -9,6 +9,7 @@ from typing import Any
 
 from .context_builder import DEFAULT_TOKEN_BUDGET
 from .errors import ERROR_INVALID_ARGS, KernelError
+from .mcp_message_tools import build_message_tool_definitions
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET
 from .sessions_pa import DEFAULT_IDLE_MINUTES
 from .utils import (
@@ -251,6 +252,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        *build_message_tool_definitions(),
     ]
 
 
@@ -317,6 +319,9 @@ def validate_args_against_schema(args: Any, schema: dict[str, Any]) -> dict[str,
                 raise KernelError(ERROR_INVALID_ARGS, f"Argument '{key}' must be an array")
             if spec.get("minItems") and len(val) < int(spec["minItems"]):
                 raise KernelError(ERROR_INVALID_ARGS, f"Argument '{key}' must contain at least {spec['minItems']} item(s)")
+        elif expected == "object":
+            if not isinstance(val, dict):
+                raise KernelError(ERROR_INVALID_ARGS, f"Argument '{key}' must be an object")
         if "enum" in spec and val not in spec["enum"]:
             raise KernelError(ERROR_INVALID_ARGS, f"Argument '{key}' must be one of {spec['enum']}")
     return args

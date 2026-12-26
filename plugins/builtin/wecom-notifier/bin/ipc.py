@@ -1,0 +1,180 @@
+"""Local loopback IPC client for `wb-wecom` (`/v1/send/report`).
+
+Reads `wecom.json` on demand, enforces strict loopback-only targets, bypasses
+system HTTP proxies via `urllib.request.ProxyHandler({})`, and redacts
+`ipc_token` / `Bearer` secrets across every error path.
+Zero external dependencies — Python 3.12 standard library only.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_IPC_HOST = "127.0.0.1"
+DEFAULT_IPC_PORT = 18791
+DEFAULT_IPC_PATH = "/v1/send/report"
+DEFAULT_TIMEOUT_SEC = 4.0
+DEFAULT_CONFIG_REL = Path(".config") / "workbuddy-app-tools" / "wecom.json"
+
+_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"',;]+")
+
+
+class IpcError(RuntimeError):
+    """Structured IPC transport/config error with machine-readable error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def redact_secret(text: str, secret: str = "") -> str:
+    cleaned = str(text or "")
+    if secret and len(secret) >= 4:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    return _BEARER_RE.sub(r"\1[REDACTED]", cleaned)
+
+
+def is_wecom_disabled_by_env() -> bool:
+    return os.environ.get("DEV_LEAD_WECOM_NOTIFY", "").strip().lower() in ("0", "false", "off", "no")
+
+
+def is_loopback_host(hostname: str) -> bool:
+    host = str(hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    v4 = getattr(ip, "ipv4_mapped", None)
+    return bool(ip.is_loopback or (v4 is not None and v4.is_loopback))
+
+
+def validate_and_normalize_ipc_url(raw_url: str) -> str:
+    clean = str(raw_url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme not in ("http", "https"):
+        raise IpcError("INVALID_IPC_URL", f"企微 IPC 地址必须使用 http:// 或 https://：{clean!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise IpcError("INVALID_IPC_URL", "企微 IPC 地址禁止内嵌认证信息")
+    if not is_loopback_host(parsed.hostname or ""):
+        raise IpcError(
+            "NON_LOOPBACK_URL",
+            f"拒绝向非回环地址发送企微 IPC 请求（防止 token 泄漏）：{parsed.hostname or '<empty>'}",
+        )
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise IpcError("INVALID_IPC_URL", f"企微 IPC 端口无效：{exc}") from exc
+    if parsed.path in ("", "/"):
+        parsed = parsed._replace(path=DEFAULT_IPC_PATH)
+    return urllib.parse.urlunparse(parsed)
+
+
+def resolve_config_path(config: dict[str, Any]) -> Path:
+    for raw in (os.environ.get("DEV_LEAD_WECOM_CONFIG", ""), config.get("configPath", "")):
+        if isinstance(raw, str) and raw.strip():
+            return Path(raw.strip()).expanduser()
+    env_dir = os.environ.get("WB_WECOM_CONFIG_DIR", "").strip()
+    return (Path(env_dir).expanduser() / "wecom.json") if env_dir else (Path.home() / DEFAULT_CONFIG_REL)
+
+
+def load_wecom_config(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if not path.is_file():
+        return None, "config_not_found"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None, "invalid_config"
+    return (data, None) if isinstance(data, dict) else (None, "invalid_config")
+
+
+def resolve_ipc_url(config: dict[str, Any], wecom_cfg: dict[str, Any]) -> str:
+    override = os.environ.get("DEV_LEAD_WECOM_IPC_URL", "").strip() or str(config.get("ipcUrl") or "").strip()
+    if override:
+        return validate_and_normalize_ipc_url(override)
+    raw_host = str(wecom_cfg.get("ipc_host") or DEFAULT_IPC_HOST).strip() or DEFAULT_IPC_HOST
+    raw_port = wecom_cfg.get("ipc_port", DEFAULT_IPC_PORT)
+    try:
+        port = -1 if isinstance(raw_port, bool) else int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise IpcError("INVALID_IPC_URL", "wecom.json 中的 ipc_port 无效") from exc
+    if not (1 <= port <= 65535):
+        raise IpcError("INVALID_IPC_URL", f"wecom.json 中的 ipc_port 无效或超出范围：{raw_port!r}")
+    host_part = f"[{raw_host}]" if (":" in raw_host and not raw_host.startswith("[")) else raw_host
+    return validate_and_normalize_ipc_url(f"http://{host_part}:{port}{DEFAULT_IPC_PATH}")
+
+
+def probe_wecom_ipc_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Check local config readiness without ever returning `ipc_token`."""
+    if is_wecom_disabled_by_env():
+        return {"ready": False, "reason": "disabled_by_env"}
+    cfg_path = resolve_config_path(config)
+    wecom_cfg, skip_reason = load_wecom_config(cfg_path)
+    if wecom_cfg is None:
+        return {"ready": False, "reason": skip_reason or "config_not_found"}
+    if not str(wecom_cfg.get("ipc_token") or "").strip():
+        return {"ready": False, "reason": "no_ipc_token"}
+    try:
+        resolve_ipc_url(config, wecom_cfg)
+    except IpcError as exc:
+        return {"ready": False, "reason": exc.code.lower()}
+    return {"ready": True, "reason": ""}
+
+
+def post_wecom_report(
+    url: str,
+    ipc_token: str,
+    body: dict[str, Any],
+    *,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+) -> tuple[int, dict[str, Any]]:
+    safe_url = validate_and_normalize_ipc_url(url)
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Authorization": f"Bearer {ipc_token}",
+        "User-Agent": "dev-lead-wecom-notifier/1.1",
+    }
+    req = urllib.request.Request(safe_url, data=data, headers=headers, method="POST")
+    # Bypass system HTTP(S) proxy so local loopback IPC traffic is never hijacked.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            status, raw_resp = int(getattr(resp, "status", 200)), resp.read(4096)
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = exc.read(256).decode("utf-8", errors="replace").strip()
+        except Exception:
+            err_body = ""
+        detail = redact_secret(
+            f"wb-wecom IPC 返回 HTTP {exc.code}" + (f"：{err_body}" if err_body else ""),
+            ipc_token,
+        )
+        raise IpcError(f"HTTP_{exc.code}", detail) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise IpcError("IPC_TIMEOUT", redact_secret(f"连接 wb-wecom IPC 超时（{timeout_sec}s）", ipc_token)) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise IpcError("IPC_TIMEOUT", redact_secret(f"连接 wb-wecom IPC 超时（{timeout_sec}s）", ipc_token)) from exc
+        raise IpcError("IPC_UNREACHABLE", redact_secret(f"无法连接 wb-wecom IPC：{reason}", ipc_token)) from exc
+
+    if not (200 <= status < 300):
+        raise IpcError(f"HTTP_{status}", f"wb-wecom IPC 返回非 2xx 状态码：{status}")
+    try:
+        parsed = json.loads(raw_resp.decode("utf-8")) if raw_resp.strip() else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        parsed = {}
+    return status, parsed if isinstance(parsed, dict) else {}

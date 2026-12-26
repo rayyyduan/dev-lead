@@ -1,5 +1,5 @@
 /**
- * Infrastructure Layer — Antigravity `ConversationService/GetConversation` client.
+ * Host Layer — Antigravity `ConversationService/GetConversation` client.
  *
  * Calls Connect HTTP+JSON directly over Node's `http`/`https` (bypassing system
  * HTTP proxies) with strict timeout and graceful degradation when host env vars

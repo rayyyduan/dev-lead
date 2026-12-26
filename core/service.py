@@ -265,6 +265,7 @@ def query_service_status(home: str | Path, *, socket_path: str | Path | None = N
             "uptimeMs": resp.get("uptimeMs"),
             "requestsServed": resp.get("requestsServed"),
             "latencyMs": latency_ms,
+            "comm": resp.get("comm"),
         }
     except Exception as exc:
         return {
@@ -322,7 +323,15 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, home: str | Path, *, socket_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        home: str | Path,
+        *,
+        socket_path: str | Path | None = None,
+        enable_comm_transports: bool | None = None,
+        enable_wecom_http: bool | None = None,
+        channel_deliverer: Any = None,
+    ) -> None:
         self.home = resolve_home(home)
         self.home.mkdir(parents=True, exist_ok=True)
         self.socket_path = socket_path_for(self.home, socket_path)
@@ -343,8 +352,16 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         self.hook_mod = _load_hook_module()
         from plugins import harnesses as _harnesses  # noqa: F401
         from . import cli as _cli, cli_handlers as _cli_handlers
+        from .message_center.rpc import MessageCenterSupervisor
         self._cli_parser = _cli.build_parser()
         self._cli_dispatch = _cli_handlers.dispatch_cli_command
+        self.comm_supervisor = MessageCenterSupervisor(
+            self.home,
+            socket_dir=self.socket_path.parent,
+            enable_transports=enable_comm_transports,
+            enable_wecom_http=enable_wecom_http,
+            channel_deliverer=channel_deliverer,
+        )
 
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         old_umask = os.umask(0o077)
@@ -353,6 +370,11 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             chmod_private(self.socket_path, 0o600)
         finally:
             os.umask(old_umask)
+        try:
+            self.comm_supervisor.start()
+        except Exception:
+            self.cleanup()
+            raise
         atomic_write_text(self.pid_path, f"{os.getpid()}\n", mode=0o600)
 
     def _inc_requests(self) -> int:
@@ -364,6 +386,12 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         self._executor.submit(self.process_request_thread, request, client_address)
 
     def cleanup(self) -> None:
+        comm_sup = getattr(self, "comm_supervisor", None)
+        if comm_sup is not None:
+            try:
+                comm_sup.stop()
+            except Exception:
+                pass
         try:
             self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception:
@@ -391,6 +419,7 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         self._inc_requests()
         op = str(req.get("op") or "").strip().lower()
         if op == "health":
+            tr = self.comm_supervisor.transports
             return {
                 "ok": True,
                 "pid": os.getpid(),
@@ -400,6 +429,12 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 "kernelVersion": KERNEL_VERSION,
                 "schemaVersion": SCHEMA_VERSION,
                 "requestsServed": self._req_count,
+                "comm": {
+                    "onlineRuntimes": len(self.comm_supervisor.runtime_manager.registry.list_online()),
+                    "wecomBridgePublished": bool(tr is not None and tr.wecom_bridge_path.is_file()),
+                    "runtimeSocket": str(tr.runtime_sock_path) if tr is not None else "",
+                    "channelSocket": str(tr.channel_sock_path) if tr is not None else "",
+                },
             }
         if op == "shutdown":
             threading.Thread(target=self.shutdown, daemon=True).start()
@@ -414,6 +449,10 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             return self._op_policy_eval(req)
         if op == "cli":
             return self._op_cli(req)
+        if op.startswith("comm_"):
+            from .message_center.rpc import COMM_RPC_OPS, handle_comm_rpc
+            if op in COMM_RPC_OPS:
+                return handle_comm_rpc(self.comm_supervisor, req)
         return {"ok": False, "errorCode": "INVALID_ARGS", "error": f"Unknown RPC op: {op!r}"}
 
     def _op_hook(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -557,6 +596,11 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             if parsed.subcmd == "x":
                 from .cli_plugin_handlers import handle_plugin_extension_command
                 result = handle_plugin_extension_command(eff_home, parsed)
+            elif parsed.subcmd == "comm":
+                from .message_center.rpc import handle_comm_cli_command
+                sup = self.comm_supervisor if eff_home == self.home else None
+                caller_env = req.get("env") if isinstance(req.get("env"), dict) else {}
+                result = handle_comm_cli_command(eff_home, parsed, supervisor=sup, env=caller_env)
             else:
                 result = self._cli_dispatch(eff_home, parsed)
             return {"ok": True, "result": result}
@@ -590,6 +634,9 @@ class _DevLeadRPCHandler(socketserver.StreamRequestHandler):
                     resp = self.server.handle_rpc(req)  # type: ignore[attr-defined]
             except Exception as exc:
                 resp = {"ok": False, "errorCode": classify_error_code(exc), "error": str(exc)}
+                details = getattr(exc, "details", None)
+                if isinstance(details, dict) and details:
+                    resp["details"] = details
         encoded = (json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         try:
             self.wfile.write(encoded)
@@ -598,9 +645,20 @@ class _DevLeadRPCHandler(socketserver.StreamRequestHandler):
             pass
 
 
-def serve_forever(home: str | Path, *, socket_path: str | Path | None = None) -> int:
+def serve_forever(
+    home: str | Path,
+    *,
+    socket_path: str | Path | None = None,
+    enable_comm_transports: bool | None = None,
+    enable_wecom_http: bool | None = None,
+) -> int:
     """Start the UDS control plane server in the foreground with graceful SIGINT/SIGTERM handling."""
-    server = DevLeadServiceServer(home, socket_path=socket_path)
+    server = DevLeadServiceServer(
+        home,
+        socket_path=socket_path,
+        enable_comm_transports=enable_comm_transports,
+        enable_wecom_http=enable_wecom_http,
+    )
     stopping = threading.Event()
 
     def _on_signal(_signum: int, _frame: Any) -> None:
@@ -627,9 +685,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m core.service", description="dev-lead local UDS control plane")
     parser.add_argument("--home", default=None, help="Override DEV_LEAD_HOME directory.")
     parser.add_argument("--socket", default=None, help="Override Unix domain socket path.")
+    parser.add_argument("--no-wecom-http", action="store_true", help="Disable loopback WeCom HTTP inbound listener.")
+    parser.add_argument("--no-comm-transports", action="store_true", help="Disable Message Center UDS/HTTP listeners.")
     args = parser.parse_args(argv)
     home = resolve_home(args.home)
-    return serve_forever(home, socket_path=args.socket)
+    return serve_forever(
+        home,
+        socket_path=args.socket,
+        enable_comm_transports=False if args.no_comm_transports else None,
+        enable_wecom_http=False if args.no_wecom_http else None,
+    )
 
 
 __all__ = [

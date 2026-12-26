@@ -32,6 +32,7 @@ if __package__ in (None, ""):
 from .cli_handlers import _cmd_doctor
 from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
+from .mcp_message_tools import MESSAGE_TOOL_NAMES, handle_message_tool
 from .mcp_tools import (
     LEAD_CONTEXT_URI_TEMPLATE,
     OVERVIEW_URI,
@@ -89,10 +90,12 @@ class DevLeadMCPServer:
         *,
         socket_path: str | Path | None = None,
         prefer_uds: bool = True,
+        actor_env: dict[str, str] | None = None,
     ) -> None:
         self.home = resolve_home(home)
         self.socket_path = socket_path
         self.prefer_uds = prefer_uds
+        self.actor_env = dict(actor_env) if actor_env is not None else None
         self.protocol_version = SUPPORTED_PROTOCOL_VERSIONS[0]
 
     def _call_uds(self, payload: dict[str, Any], *, timeout: float = 4.0) -> dict[str, Any] | None:
@@ -178,6 +181,7 @@ class DevLeadMCPServer:
                 "summary": doc.get("summary"),
                 "database": doc.get("database"),
                 "service": doc.get("service"),
+                "comm": doc.get("comm"),
             }
         return result
 
@@ -582,6 +586,8 @@ class DevLeadMCPServer:
         if tool_def is None:
             raise KernelError(ERROR_NOT_FOUND, f"Unknown tool: {name}")
         validated = validate_args_against_schema(arguments, tool_def["inputSchema"])
+        if name in MESSAGE_TOOL_NAMES:
+            return handle_message_tool(self, name, validated)
         dispatch: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "devlead_overview": self._tool_overview,
             "devlead_task_capture": self._tool_task_capture,

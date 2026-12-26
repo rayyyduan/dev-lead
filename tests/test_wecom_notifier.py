@@ -12,6 +12,8 @@ Covers:
   - UTF-8 byte-safe truncation (<= 4000 bytes) on oversized CJK + emoji payloads
   - Secret redaction: `ipc_token` never leaks in HTTP errors, exception messages, or effects
   - Isolated `--home` CLI `plugin sync`, `plugin doctor`, `pump_events`, and `test_ping` action
+  - Modular `formatting.py` & `ipc.py` unit coverage (code fence closing, non-web link rewrite, probe)
+  - Unified `channel.v1` `channel.describe` and fail-closed `channel.deliver` contract
 """
 
 from __future__ import annotations
@@ -46,7 +48,13 @@ from core.plugins import (  # noqa: E402
 CLI_PATH = REPO_ROOT / "core" / "cli.py"
 BUILTIN_DIR = REPO_ROOT / "plugins" / "builtin"
 PLUGIN_DIR = BUILTIN_DIR / "wecom-notifier"
-RUN_PY = PLUGIN_DIR / "bin" / "run.py"
+PLUGIN_BIN_DIR = PLUGIN_DIR / "bin"
+RUN_PY = PLUGIN_BIN_DIR / "run.py"
+if str(PLUGIN_BIN_DIR) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_BIN_DIR))
+
+import formatting as wecom_formatting  # noqa: E402
+import ipc as wecom_ipc  # noqa: E402
 
 
 def _find_unused_port() -> int:
@@ -566,6 +574,217 @@ class TestWecomNotifierPlugin(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_formatting_module_katex_code_protection_links_and_fence_safe_truncation(self) -> None:
+        raw = (
+            r"$$\color{#c8b89d}{\texttt{12-26}\;\text{14:00}}$$" + "\n"
+            r"查看 [设计文档](file:///Users/demo/design.md) 与 [会话](conversation://abc) 与 [官网](https://example.com/a)" + "\n"
+            "```python\n"
+            r"x = '$\color{#fff}{keep_inside_fence}$'" + "\n"
+            "```\n"
+            r"行内 `$\color{#fff}{keep_inline}$` 与 $$a^2 + b^2 = c^2$$"
+        )
+        cleaned = wecom_formatting.strip_katex(raw)
+        self.assertIn("12-26 14:00", cleaned)
+        self.assertIn("`设计文档`", cleaned)
+        self.assertIn("`会话`", cleaned)
+        self.assertIn("[官网](https://example.com/a)", cleaned)
+        self.assertIn(r"$\color{#fff}{keep_inside_fence}$", cleaned)
+        self.assertIn(r"`$\color{#fff}{keep_inline}$`", cleaned)
+        self.assertIn("$$a^2 + b^2 = c^2$$", cleaned)
+
+        # Truncating inside an open fenced code block closes the fence and stays <= max_bytes
+        fenced = "说明行\n```python\n" + ("print('中文日志测试')\n" * 40) + "```"
+        truncated = wecom_formatting.truncate_utf8(fenced, max_bytes=200)
+        self.assertLessEqual(len(truncated.encode("utf-8")), 200)
+        self.assertEqual(truncated.encode("utf-8").decode("utf-8"), truncated)
+        self.assertEqual(truncated.count("```") % 2, 0)
+        self.assertTrue(truncated.endswith("...(内容已截断)"))
+
+    def test_ipc_module_loopback_probe_and_secret_redaction(self) -> None:
+        self.assertTrue(wecom_ipc.is_loopback_host("127.0.0.1"))
+        self.assertTrue(wecom_ipc.is_loopback_host("localhost"))
+        self.assertTrue(wecom_ipc.is_loopback_host("::1"))
+        self.assertFalse(wecom_ipc.is_loopback_host("0.0.0.0"))
+        self.assertFalse(wecom_ipc.is_loopback_host("192.168.1.5"))
+
+        probe_missing = wecom_ipc.probe_wecom_ipc_config({})
+        self.assertEqual(probe_missing, {"ready": False, "reason": "config_not_found"})
+
+        self._write_wecom_config(token=self.fake_token)
+        probe_ready = wecom_ipc.probe_wecom_ipc_config({})
+        self.assertEqual(probe_ready, {"ready": True, "reason": ""})
+        self.assertNotIn(self.fake_token, json.dumps(probe_ready))
+
+        redacted = wecom_ipc.redact_secret(f"err {self.fake_token} Bearer other-secret", self.fake_token)
+        self.assertNotIn(self.fake_token, redacted)
+        self.assertNotIn("other-secret", redacted)
+
+    def test_channel_describe_reports_provider_capabilities_and_readiness(self) -> None:
+        # Not configured -> ready=False with reason, never leaks secret
+        desc_missing = self._invoke_script({"protocolVersion": "1.0", "operation": "channel.describe", "config": {}})
+        self.assertTrue(desc_missing["ok"], desc_missing)
+        res_m = desc_missing["result"]
+        self.assertEqual(res_m["provider"], "wecom")
+        self.assertEqual(res_m["protocol"], "channel.v1")
+        self.assertEqual(res_m["ready"], False)
+        self.assertEqual(res_m["reason"], "config_not_found")
+        self.assertEqual(res_m["capabilities"], ["inbound.text", "outbound.markdown", "outbound.owner"])
+        self.assertEqual(res_m["limits"]["maxBytes"], 4000)
+
+        # Configured -> ready=True
+        self._write_wecom_config(token=self.fake_token)
+        desc_ready = self._invoke_script({"protocolVersion": "1.0", "operation": "channel.describe", "config": {}})
+        self.assertTrue(desc_ready["ok"], desc_ready)
+        self.assertEqual(desc_ready["result"]["ready"], True)
+        self.assertEqual(desc_ready["result"]["reason"], "")
+        self.assertNotIn(self.fake_token, json.dumps(desc_ready, ensure_ascii=False))
+
+    def test_channel_deliver_standard_outbound_and_fail_closed_errors(self) -> None:
+        # 1. Fail-closed when config is missing (never silently skipped!)
+        deliver_req = {
+            "protocolVersion": "1.0",
+            "operation": "channel.deliver",
+            "config": {},
+            "payload": {
+                "channelId": "wecom-personal",
+                "deliveryId": "del-01",
+                "idempotencyKey": "idem-del-01",
+                "destination": {"conversationId": "owner", "recipientId": "user-001", "replyToExternalId": "wc-123"},
+                "content": {
+                    "type": "markdown",
+                    "text": r"$\color{#2563EB}{\text{当前内核运行正常}}$，详见 [报告](file:///tmp/r.md)。",
+                },
+            },
+        }
+        missing_resp = self._invoke_script(deliver_req)
+        self.assertFalse(missing_resp["ok"])
+        self.assertEqual(missing_resp["errorCode"], "CONFIG_MISSING")
+
+        # 2. Succeeds with valid config and returns standard channel.v1 receipt
+        self._write_wecom_config(token=self.fake_token)
+        ok_resp = self._invoke_script(deliver_req)
+        self.assertTrue(ok_resp["ok"], ok_resp)
+        res = ok_resp["result"]
+        self.assertEqual(res["deliveryId"], "del-01")
+        self.assertEqual(res["channelId"], "wecom-personal")
+        self.assertEqual(res["state"], "accepted")
+        self.assertEqual(res["provider"], "wecom")
+        self.assertEqual(res["providerMessageId"], "stub-msg-001")
+        self.assertEqual(res["dedupeKey"], "idem-del-01")
+        self.assertEqual(res["httpStatus"], 200)
+        self.assertGreater(res["acceptedAtMs"], 0)
+
+        sent = self.stub.requests[-1]
+        self.assertEqual(sent["path"], "/v1/send/report")
+        self.assertEqual(sent["auth"], f"Bearer {self.fake_token}")
+        self.assertEqual(sent["body"]["dedupe_key"], "idem-del-01")
+        self.assertIn("当前内核运行正常", sent["body"]["markdown"])
+        self.assertIn("`报告`", sent["body"]["markdown"])
+        self.assertNotIn(r"\color", sent["body"]["markdown"])
+
+        # 3. Also accepts top-level channel.v1 fields (no nested payload wrapper)
+        top_level_req = {
+            "v": 1,
+            "op": "channel.deliver",
+            "channelId": "wecom-personal",
+            "deliveryId": "del-02",
+            "idempotencyKey": "idem-del-02",
+            "content": {"type": "markdown", "title": "内核回复", "text": "任务 T15-2 已完成。"},
+        }
+        top_resp = self._invoke_script(top_level_req)
+        self.assertTrue(top_resp["ok"], top_resp)
+        self.assertEqual(top_resp["result"]["deliveryId"], "del-02")
+        self.assertIn("### 内核回复", self.stub.requests[-1]["body"]["markdown"])
+
+        # 4. Empty content, disabled env, HTTP failure with token redaction, and unsupported op fail closed
+        empty_resp = self._invoke_script(
+            {"protocolVersion": "1.0", "operation": "channel.deliver", "payload": {"deliveryId": "del-empty", "content": {"text": "   "}}}
+        )
+        self.assertFalse(empty_resp["ok"])
+        self.assertEqual(empty_resp["errorCode"], "EMPTY_CONTENT")
+
+        disabled_resp = self._invoke_script(deliver_req, extra_env={"DEV_LEAD_WECOM_NOTIFY": "0"})
+        self.assertFalse(disabled_resp["ok"])
+        self.assertEqual(disabled_resp["errorCode"], "DISABLED")
+
+        self.stub.fail_status = 502
+        self.stub.fail_body = f"upstream error token={self.fake_token}"
+        err_resp = self._invoke_script(deliver_req)
+        self.assertFalse(err_resp["ok"])
+        self.assertEqual(err_resp["errorCode"], "HTTP_502")
+        self.assertNotIn(self.fake_token, json.dumps(err_resp, ensure_ascii=False))
+        self.assertIn("[REDACTED]", err_resp["error"])
+
+        bad_op = self._invoke_script({"protocolVersion": "1.0", "operation": "channel.unknown"})
+        self.assertFalse(bad_op["ok"])
+        self.assertEqual(bad_op["errorCode"], "UNSUPPORTED_OPERATION")
+
+    def test_manifest_declares_channel_v1_and_works_with_plugin_channel_runner(self) -> None:
+        from core.plugins.compat import evaluate_compatibility
+        from core.plugins.manifest import load_manifest
+        from core.plugins.runner import run_subprocess_stdio
+
+        manifest = load_manifest(PLUGIN_DIR)
+        self.assertEqual(manifest.min_kernel_version, "0.0.1")
+        self.assertIn("channel.v1", manifest.required_capabilities)
+        self.assertEqual(manifest.unknown_contributes, ())
+        channels = manifest.contributes.get("channels")
+        self.assertIsInstance(channels, list)
+        self.assertEqual(len(channels), 1)
+        self.assertEqual(channels[0]["id"], "wecom")
+        self.assertEqual(channels[0]["provider"], "wecom")
+        self.assertEqual(channels[0]["ingress"], "external_gateway")
+        self.assertEqual(channels[0]["egress"], "subprocess_stdio")
+        self.assertEqual(channels[0]["capabilities"], ["inbound.text", "outbound.markdown", "outbound.owner"])
+
+        compat = evaluate_compatibility(manifest)
+        self.assertEqual(compat.status, "enabled")
+        self.assertTrue(compat.compatible)
+        self.assertIn("channel.v1", compat.granted_capabilities)
+
+        # End-to-end: sync plugin into isolated home, verify channel.v1 manifest in DB, and invoke via run_subprocess_stdio
+        self._write_wecom_config(token=self.fake_token)
+        sync_plugins(self.home)
+        conn = open_db(self.home)
+        try:
+            rec = get_plugin_record(conn, "builtin.wecom-notifier")
+            self.assertIsNotNone(rec)
+            assert rec is not None
+            self.assertEqual(rec["status"], "enabled")
+            saved_manifest = rec["manifest"]
+            self.assertIn("channel.v1", saved_manifest["compatibility"]["requiredCapabilities"])
+            self.assertEqual(saved_manifest["contributes"]["channels"][0]["provider"], "wecom")
+
+            desc_out = run_subprocess_stdio(conn, self.home, rec, operation="channel.describe", apply_effects=False, payload={})
+            self.assertTrue(desc_out["ok"], desc_out)
+            self.assertEqual(desc_out["result"]["provider"], "wecom")
+            self.assertEqual(desc_out["result"]["ready"], True)
+
+            out = run_subprocess_stdio(
+                conn,
+                self.home,
+                rec,
+                operation="channel.deliver",
+                apply_effects=False,
+                payload={
+                    "channelId": "wecom-personal",
+                    "deliveryId": "del-p14-01",
+                    "idempotencyKey": "del-p14-01",
+                    "destination": {"conversationId": "owner", "recipientId": "owner"},
+                    "content": {"type": "markdown", "text": r"$\color{#2563EB}{\text{通道直连成功}}$"},
+                },
+            )
+            self.assertTrue(out["ok"], out)
+            res = out["result"]
+            self.assertEqual(res["state"], "accepted")
+            self.assertEqual(res["providerMessageId"], "stub-msg-001")
+            self.assertEqual(len(self.stub.requests), 1)
+            self.assertEqual(self.stub.requests[0]["body"]["dedupe_key"], "del-p14-01")
+            self.assertIn("通道直连成功", self.stub.requests[0]["body"]["markdown"])
+            self.assertNotIn(r"\color", self.stub.requests[0]["body"]["markdown"])
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

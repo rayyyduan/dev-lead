@@ -3,7 +3,7 @@
  * (SQLite WAL kernel), async `transport.mjs`, and `agentapi.mjs`.
  */
 
-import { execAgentApi } from '../infra/agentapi.mjs';
+import { execAgentApi } from '../host/agentapi.mjs';
 import {
   computeSnoozeUntilMs,
   formatDecisionMessage,

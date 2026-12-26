@@ -105,7 +105,6 @@ export function createRequestHandler({
   onBeforeRestart = null,
   restartDelayMs,
   supervised,
-  wecomBridge = null,
 }) {
   const staticAssets = buildStaticAssetMap(panelDir);
 
@@ -219,14 +218,6 @@ export function createRequestHandler({
         res.writeHead(200, headers);
         res.end(readFileSync(asset.path, 'utf-8'));
         return;
-      }
-
-      if (req.method === 'POST' && pathname === '/_sidecar/wecom/inbound') {
-        if (!wecomBridge) {
-          sendJson(res, 503, { ok: false, error: 'wecom bridge unavailable' });
-          return;
-        }
-        return await wecomBridge.handleInbound(req, res);
       }
 
       const isProtected = pathname.startsWith('/api/') || pathname.startsWith('/_sidecar/');

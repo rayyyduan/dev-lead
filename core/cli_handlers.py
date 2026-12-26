@@ -615,16 +615,22 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             active_memories = int(conn.execute("SELECT COUNT(*) FROM memories WHERE status = 'active'").fetchone()[0])
         except Exception:
             active_memories = 0
+        from .message_center.rpc import build_comm_doctor_status
+        comm_status = build_comm_doctor_status(home, svc_status=svc_status, conn=conn)
     finally:
         conn.close()
 
     db_healthy = journal_mode == "wal" and db_user_ver >= SCHEMA_VERSION
     overall_healthy = bool(plugin_report.get("healthy")) and db_healthy and bool(harnesses)
     svc_label = f"运行中 ({svc_status.get('latencyMs')}ms)" if svc_status.get("running") else "未启动（Hook 将自动回退 Python）"
+    bridge_label = "已发布" if comm_status.get("wecomBridgePublished") else "未发布"
     summary = (
         f"系统体检{'健康' if overall_healthy else '存在异常'}："
         f"SQLite WAL v{db_user_ver}（{inst_cnt} 实例 / {active_tasks} 活跃任务 / {pending_dec} 待拍板 / {active_leases} 活跃租约 / {active_memories} 长期记忆），"
-        f"UDS 服务{svc_label}，已识别 {len(harnesses)} 端能力台账，{plugin_report.get('summary', '')}"
+        f"UDS 服务{svc_label}，"
+        f"通信中心（{comm_status['onlineRuntimes']} 在线 runtime / {comm_status['channels']} 通道 / {comm_status['bindings']} 绑定 / "
+        f"{comm_status['pendingDeliveries']} 待投递 / {comm_status['unknownDeliveries']} unknown / wecom-bridge.json {bridge_label}），"
+        f"已识别 {len(harnesses)} 端能力台账，{plugin_report.get('summary', '')}"
     )
     return {
         "ok": True,
@@ -653,6 +659,7 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             "nativeHook": bool(install_meta.get("nativeHook", False)),
             "nativeHookBin": str(install_meta.get("nativeHookBin") or ""),
         },
+        "comm": comm_status,
         "plugins": plugin_report,
     }
 
@@ -742,4 +749,7 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
     if cmd == "sync":
         from .cli_sync_handlers import handle_sync_command
         return handle_sync_command(home, args)
+    if cmd == "comm":
+        from .message_center.rpc import handle_comm_cli_command
+        return handle_comm_cli_command(home, args)
     raise ValueError(f"Unknown subcommand: {cmd}")

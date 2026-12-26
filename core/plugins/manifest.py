@@ -26,7 +26,7 @@ KNOWN_TOP_LEVEL_FIELDS: frozenset[str] = frozenset({
     "activation", "contributes", "configSchema", "rules",
 })
 KNOWN_CONTRIBUTES_KEYS: frozenset[str] = frozenset({
-    "harnesses", "gateRules", "intakeSources", "notifiers", "patrols", "cliCommands", "panelSlots", "syncBackends",
+    "harnesses", "gateRules", "intakeSources", "notifiers", "patrols", "cliCommands", "panelSlots", "syncBackends", "channels",
 })
 MAX_INPROC_TIMEOUT_MS = 5000
 MAX_SUBPROCESS_TIMEOUT_MS = 60000
