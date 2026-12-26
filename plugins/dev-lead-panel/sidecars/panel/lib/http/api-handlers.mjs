@@ -15,8 +15,6 @@ import { dispatchDecision, normalizeHarnessId, resolveTransport } from '../infra
 import { readJsonBody, sendJson } from './security.mjs';
 import { createUpdateHandlers } from './update-handlers.mjs';
 
-const DECIDE_DEDUP_WINDOW_MS = 5_000;
-
 function formatLegacyPendingLine(dec) {
   const raw = typeof dec?.rawMarkdown === 'string' ? dec.rawMarkdown.trim() : '';
   if (raw) {
@@ -38,7 +36,6 @@ export function createApiHandlers({
   supervised,
   broadcastStateChanged,
 }) {
-  const decideDedupMap = new Map();
   const { handleUpdateStatus, handleUpdateApply } = createUpdateHandlers({
     devLeadHome,
     getUpdateMode,
@@ -243,43 +240,89 @@ export function createApiHandlers({
       return;
     }
 
-    const nowMs = Date.now();
-    for (const [k, ts] of decideDedupMap.entries()) {
-      if (nowMs - ts >= DECIDE_DEDUP_WINDOW_MS) decideDedupMap.delete(k);
-    }
-    const dedupKey = leadName && decisionId ? `${leadName}::${decisionId}` : `${leadName || conversationId}::${finalMessage}`;
-    const prevTs = decideDedupMap.get(dedupKey);
-    if (prevTs !== undefined && nowMs - prevTs < DECIDE_DEDUP_WINDOW_MS) {
-      sendJson(res, 409, { ok: false, duplicate: true, error: 'Duplicate decision submitted within 5s window' });
-      return;
-    }
-    decideDedupMap.set(dedupKey, nowMs);
+    const requestId = typeof body.requestId === 'string' && body.requestId.trim() ? body.requestId.trim() : '';
+    const expectedVersion =
+      typeof body.expectedVersion === 'number' && Number.isInteger(body.expectedVersion)
+        ? body.expectedVersion
+        : null;
+    const undoWindowMs =
+      typeof body.undoWindowMs === 'number' && Number.isFinite(body.undoWindowMs) && body.undoWindowMs >= 0
+        ? Math.round(body.undoWindowMs)
+        : null;
 
     try {
       const dispatched = await dispatchDecision({
         devLeadHome, leadName, conversationId, harness, message: finalMessage, decisionId, title,
-        selectedOption, note, asUser, model,
+        selectedOption, note, requestId, expectedVersion, undoWindowMs, asUser, model,
         projectId: typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : '',
         cwd: ownerCwd, kernelClient,
       });
+      let kernelMeta = dispatched.result || {};
       if (!dispatched.persistedByKernel && leadName && hasLeadInDb) {
-        await kernelClient.submitDecision({
+        kernelMeta = await kernelClient.submitDecision({
           lead: leadName, decisionId, title, option: selectedOption, note, message: finalMessage,
-          delivery: dispatched.delivery, owner: conversationId, harness: dispatched.harness, enqueueInbox: false,
+          delivery: dispatched.delivery, owner: conversationId, harness: dispatched.harness,
+          requestId, expectedVersion, undoWindowMs, enqueueInbox: false,
         });
       }
       if (leadName) broadcastStateChanged('decide');
       sendJson(res, 200, {
-        ok: true, conversationId, leadName: leadName || null, decisionId: decisionId || null,
-        message: finalMessage, asUser, harness: dispatched.harness, delivery: dispatched.delivery,
-        projectId: dispatched.projectId || null, result: dispatched.result,
+        ok: true,
+        idempotent: Boolean(kernelMeta?.idempotent),
+        conversationId,
+        leadName: leadName || null,
+        decisionId: decisionId || null,
+        deliveryId: kernelMeta?.deliveryId || null,
+        requestId: kernelMeta?.requestId || requestId || null,
+        version: kernelMeta?.version ?? null,
+        undoUntilMs: kernelMeta?.undoUntilMs ?? null,
+        message: finalMessage,
+        asUser,
+        harness: dispatched.harness,
+        delivery: dispatched.delivery,
+        projectId: dispatched.projectId || null,
+        result: dispatched.result,
       });
     } catch (err) {
-      decideDedupMap.delete(dedupKey);
       const status = err.statusCode && Number.isInteger(err.statusCode) ? err.statusCode : 502;
       sendJson(res, status, {
-        ok: false, harness, error: err.message || 'decision dispatch failed',
-        exitCode: err.exitCode ?? 1, stdout: err.stdout || '', stderr: err.stderr || '',
+        ok: false,
+        errorCode: err.errorCode || err.code || '',
+        harness,
+        error: err.message || 'decision dispatch failed',
+        exitCode: err.exitCode ?? 1,
+        stdout: err.stdout || '',
+        stderr: err.stderr || '',
+      });
+    }
+  }
+
+  async function handleDecisionUndo(req, res) {
+    const body = await readJsonBody(req);
+    const deliveryId = String(body.deliveryId || '').trim();
+    const leadName = String(body.leadName || '').trim();
+    const decisionId = String(body.decisionId || '').trim();
+    const key = String(body.key || (leadName && decisionId ? `${leadName}::${decisionId}` : '')).trim();
+    const reason = String(body.reason || '').trim();
+    if (!deliveryId && !key) {
+      sendJson(res, 400, { ok: false, errorCode: 'INVALID_ARGS', error: 'Missing deliveryId or decision key' });
+      return;
+    }
+    try {
+      const result = await kernelClient.undoDecision({ deliveryId, lead: leadName, decisionId, key, reason });
+      broadcastStateChanged('decision_undo');
+      sendJson(res, 200, {
+        ok: true,
+        alreadyUndone: Boolean(result.alreadyUndone),
+        delivery: result.delivery || null,
+        decision: result.decision || null,
+      });
+    } catch (err) {
+      const status = err.statusCode && Number.isInteger(err.statusCode) ? err.statusCode : 500;
+      sendJson(res, status, {
+        ok: false,
+        errorCode: err.errorCode || err.code || '',
+        error: err.message || 'decision undo failed',
       });
     }
   }
@@ -306,7 +349,7 @@ export function createApiHandlers({
 
   return {
     handleUpdateStatus, handleUpdateApply, handleGetDecisions, handleGetOverview, handleGetState,
-    handleSnooze, handleUnsnooze, handleClearPendingAck, handleDecisionSubmit,
+    handleSnooze, handleUnsnooze, handleClearPendingAck, handleDecisionSubmit, handleDecisionUndo,
     handleSidecarMetadata, handleSidecarSendMessage,
   };
 }

@@ -78,6 +78,7 @@
   - 超过 30 秒尚未被消化会提示「确认较慢」；
   - 一旦大管家执行完毕调用 `core/cli.py decision resolve` 结单，内核推进 `.rev`，面板经 `rev-watcher.mjs`（80ms 防抖）收到 SSE `state_changed` 后自动核销；
   - 若确认投递中断或卡住，点开右上角徽章点击「**放回队列**」即可立即释放并记入 SQLite 审计表。
+  - 面板提交拍板时透传 `requestId` 幂等键与 `expectedVersion` 乐观锁给内核，不再使用进程内 5 秒内存去重；5 秒内改选其他选项（如 A→B）可直接生效，也可通过 `POST /api/decisions/undo` 在服务端撤销窗内持久撤回（刷新或重启不丢失）。
 
 ## 「在途总览」Tab
 

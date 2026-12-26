@@ -127,12 +127,38 @@ def _is_rename_confirmed(
     return False
 
 
-def _drain_inbox_msg(conn: sqlite3.Connection, home: Path, lead: str) -> str | None:
-    items = core.drain_inbox(conn, home, lead)
-    if not items:
+def _drain_inbox_msg(conn: sqlite3.Connection, home: Path, lead: str, session_id: str = "") -> str | None:
+    claimed_deliveries = core.claim_deliveries(conn, home, lead, claimed_by=session_id or "hook")
+    legacy_items = core.drain_inbox(conn, home, lead, exclude_delivery_backed=True)
+    combined: list[dict[str, Any]] = [
+        {
+            "id": d["delivery_id"],
+            "source": "panel",
+            "sender": "",
+            "title": d.get("title") or "",
+            "message": d.get("message") or "",
+            "decision_id": d.get("decision_id") or "",
+            "task_id": "",
+            "ext_ref": "",
+            "depends_on": [],
+            "meta": {"deliveryId": d["delivery_id"], "attempt": d.get("attempt_count", 1)},
+            "createdAt": cu.ms_to_iso(int(d["created_at_ms"])),
+        }
+        for d in claimed_deliveries
+    ]
+    combined.extend(legacy_items)
+    if not combined:
         return None
-    core.append_event(conn, home, lead, "inbox_delivered", {"count": len(items), "ids": [i["id"] for i in items]}, bump=False)
-    return _hm().format_inbox_message(lead, items)
+    core.append_event(
+        conn, home, lead, "inbox_delivered",
+        {
+            "count": len(combined),
+            "ids": [i["id"] for i in combined],
+            "deliveryIds": [d["delivery_id"] for d in claimed_deliveries],
+        },
+        bump=False,
+    )
+    return _hm().format_inbox_message(lead, combined)
 
 
 def _check_handoff(
@@ -301,7 +327,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
                 needs_rename=needs_rename, prefs_path=prefs_path, prefs_text=prefs_text,
                 recovery_rules=load_recovery_rules(), layers=layers,
             ))
-            if inb := _drain_inbox_msg(conn, home, target):
+            if inb := _drain_inbox_msg(conn, home, target, session_id=ev.session_id):
                 msgs.append(inb)
             return plugin.format_pre_invocation_output(msgs, raw_event_name=ev.raw_event_name, event_kind=ev.kind)
 
@@ -334,7 +360,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
             if not confirmed and hs.get("rename_prompted_for") != bound:
                 hs["rename_prompted_for"] = bound
                 msgs.append(f"[dev-lead 会话名牌 | 实例={bound} | 会话={ev.session_id[:8]}]\n" + plugin.format_rename_hint(title, session_id=ev.session_id, confirm_cmd=hm.build_rename_confirm_cmd(home, bound, ev)))
-            if inb := _drain_inbox_msg(conn, home, bound):
+            if inb := _drain_inbox_msg(conn, home, bound, session_id=ev.session_id):
                 msgs.append(inb)
             core.bind_session(conn, home, ev.session_id, bound, harness=ev.harness, hook_state=hs)
             return plugin.format_pre_invocation_output(msgs, raw_event_name=ev.raw_event_name, event_kind=ev.kind)
@@ -367,7 +393,7 @@ def _handle_pre_turn(plugin: HarnessPlugin, ev: NormalizedEvent, home: Path) -> 
                         msgs.append(f"[dev-lead 插件巡检提醒 | 实例={bound}] {items_txt}"[:780])
                 except Exception:
                     pass
-        if inb := _drain_inbox_msg(conn, home, bound):
+        if inb := _drain_inbox_msg(conn, home, bound, session_id=ev.session_id):
             msgs.append(inb)
         raw_th = os.environ.get("DEV_LEAD_TOKEN_WARN", "").strip()
         th = int(raw_th) if raw_th.isdigit() else DEFAULT_TOKEN_WARN_THRESHOLD

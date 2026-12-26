@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **硬内核状态机、证据门禁与确定性直跑存证（Schema v4，`core/schema.py`、`core/store_runs.py`、`core/verification.py`、`core/cli.py`）**：
+  - 数据库幂等升至 `SCHEMA_VERSION = 4`（仍保持 `MIN_READER_SCHEMA_VERSION = 1` 双向兼容，升级前自动热备 `dev-lead.db.bak-v3`），新增 5 张核心表：`task_runs`、`evidences`、`leases`、`decision_deliveries`、`outbox_events`；为 `tasks` 补齐 `lifecycle_state`（10 态：`captured`/`queued`/`running`/`waiting_decision`/`waiting_external`/`failed`/`awaiting_review`/`delivered`/`archived`/`cancelled`，与旧 `status` 双向同步）、`task_type`、`verification_level`、`current_run_id`、`revision`，为 `decisions` 补齐 `version` 乐观锁与 `delivery_state`。
+  - 新增 `python3 core/cli.py run --lead <lead> [--task-id <id>] --kind test|runtime|check [--cwd <dir>] -- <cmd...>`：确定性直跑命令，全量日志按 SHA-256 写入 `<home>/<lead>/evidences/<sha256[:16]>.log`（0600 权限）并入库 `evidences`，stdout 仅输出紧凑 JSON（含 `evidence_id`、`exit_code`、`result`、`revision`、≤10 行摘要与 `log_path`）。
+  - 新增证据验收门禁与交付凭据 `python3 core/cli.py task receipt --task-id <id> [--cwd <dir>]`：`code` 任务结单至少需要匹配当前 git 工作区指纹的 `TEST_VERIFIED`，`ui` 任务至少需要 `RUNTIME_VERIFIED`；代码改动导致 `revision` 变化时旧证据自动标为过期（`stale=True`），缺证据结单返回 `EVIDENCE_MISSING`（传 `--force` 强制放行时记录 `completion_gate_bypassed` 审计事件）。
+  - 新增单调递增 `Lease(epoch)` 租约命令 `python3 core/cli.py lease acquire|renew|release|verify|list`（覆盖 `task`/`device`/`worktree`），接管递增 `epoch`，旧 `epoch` 写操作一律返回 `LEASE_EXPIRED`。
+  - 新增双态决策投递与服务端 5 秒撤销窗：`decision-submit` 支持 `--request-id` 幂等键、`--expected-version` 乐观锁与 `--undo-window-ms`；新增 `core/cli.py decision-undo`、`core/cli.py delivery claim|ack|finish|retry|list` 与面板接口 `POST /api/decisions/undo`，Hook 改为租约领取（超时自动重领，不再一读即永久消费）。
+
+### Changed
+
+- **事务后置投影、禁止绕过终态与诚实 Watchdog（`core/schema.py`、`core/store.py`、`core/watchdog.py`、`plugins/dev-lead-panel/`）**：
+  - 将 `state.md` 投影渲染与 `.rev` 原子写入统一移至 SQLite `COMMIT` 之后执行，回滚时自动丢弃，消除写锁期间的同步 `fsync` 阻塞。
+  - 禁止通用 `update_task` / `task update --status done` 直接改任务为完成态，统一拦截并返回 `INVALID_STATE_TRANSITION`（须走 `task complete` / `task deliver` 通过证据门禁）。
+  - `core/watchdog.py` 新增 5 态诚实健康观察字段 `healthObservation`（`observed_running`/`idle`/`unreachable`/`unknown`/`overdue`）与 `lastSeenMs`（无真实运行心跳时诚实输出 `unknown`），并校核简报 `mtime` 晚于任务/run 的 `started_at_ms`，防止同名历史残留简报误判 `ready_to_collect`。
+  - 移除面板 `api-handlers.mjs` 中会吞掉 3 秒内 A→B 真实改选的进程内 5 秒 `Map` 去重，改由内核 `request_id` 幂等与 `expected_version` 乐观锁控制。
+
 - **低阻力 `decision create --opt` 与自动 `P#` 编号分配（`core/cli.py`、`core/cli_handlers.py`、`core/store_decisions.py`）**：
   - `core/cli.py decision create`（及 `decision update`）新增可重复短参数 `--opt`，支持 `"A*: 推荐方案标题 | 可选详细说明"`、`"B: 备选方案"`、中英文冒号（`:`/`：`）、`（推荐）`/`(recommended)` 标记，以及省略前缀（`--opt "直接写文案"` / `--opt "*直接写推荐文案"`）时自动按 `A`/`B`/`C` 顺次分配 key；与 `--options-json` 互斥（同时传入返回清晰报错并退出非零），单传 `--options-json` 保持完全兼容。
   - `create_decision` 在未传 `--decision-id` 时，在同一写事务内扫描当前实例 `decisions` 表全部历史与在途记录，取 `P<正整数>` 最大值递增分配 `P{max_n + 1}`（无记录从 `P1` 起），彻底避免编号碰撞或覆盖旧记录。

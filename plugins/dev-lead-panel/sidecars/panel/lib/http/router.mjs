@@ -250,6 +250,9 @@ export function createRequestHandler({
       if (req.method === 'POST' && (pathname === '/api/decide' || pathname === '/api/decision')) {
         return await api.handleDecisionSubmit(req, res);
       }
+      if (req.method === 'POST' && (pathname === '/api/decisions/undo' || pathname === '/api/decision/undo')) {
+        return await api.handleDecisionUndo(req, res);
+      }
       if (req.method === 'POST' && pathname === '/api/snooze') return await api.handleSnooze(req, res);
       if (req.method === 'POST' && pathname === '/api/unsnooze') return await api.handleUnsnooze(req, res);
       if (req.method === 'POST' && pathname === '/api/pending-ack/clear') return await api.handleClearPendingAck(req, res);

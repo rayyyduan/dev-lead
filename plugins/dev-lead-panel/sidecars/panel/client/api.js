@@ -118,25 +118,53 @@ export function createPanelApi({ isInHost }) {
     return data;
   }
 
+  function makeRequestId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `req-${crypto.randomUUID()}`;
+    }
+    return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   async function submitDecision(entry, { keepalive = false } = {}) {
+    if (!entry.requestId) entry.requestId = makeRequestId();
+    const payload = {
+      leadName: entry.item.leadName,
+      decisionId: entry.item.decisionId,
+      title: entry.item.title,
+      selectedOption: entry.selectedOption,
+      note: entry.note,
+      requestId: entry.requestId,
+      conversationId: entry.item.owner || getConversationId(),
+    };
+    if (typeof entry.item.version === 'number' && Number.isInteger(entry.item.version)) {
+      payload.expectedVersion = entry.item.version;
+    }
     const res = await sidecarFetch('/api/decide', {
       method: 'POST',
       keepalive,
-      body: JSON.stringify({
-        leadName: entry.item.leadName,
-        decisionId: entry.item.decisionId,
-        title: entry.item.title,
-        selectedOption: entry.selectedOption,
-        note: entry.note,
-        conversationId: entry.item.owner || getConversationId(),
-      }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      if (res.status === 409 && data.duplicate) {
-        return { ok: true, duplicate: true };
-      }
-      throw new Error(data.error || `HTTP ${res.status}`);
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.errorCode = data.errorCode || '';
+      throw err;
+    }
+    return data;
+  }
+
+  async function undoDecision({ deliveryId = '', leadName = '', decisionId = '', key = '', reason = '' } = {}) {
+    const res = await sidecarFetch('/api/decisions/undo', {
+      method: 'POST',
+      body: JSON.stringify({ deliveryId, leadName, decisionId, key, reason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.errorCode = data.errorCode || '';
+      throw err;
     }
     return data;
   }
@@ -303,6 +331,7 @@ export function createPanelApi({ isInHost }) {
     fetchDecisions,
     fetchOverview,
     submitDecision,
+    undoDecision,
     snoozeDecision,
     unsnoozeDecision,
     clearPendingAck,

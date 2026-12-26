@@ -500,26 +500,82 @@ process.exit(1);
     assert.equal(unsn.status, 200);
     assert.equal(unsn.json.restoredCount, 1);
 
-    // 2. POST /api/decision alias + 5s dedup lock + failure lock release
+    // 2. POST /api/decision alias + requestId idempotency + A->B change (never swallowed by 5s Map!) + server undo
     const dec1 = await reqJson(baseUrl, '/api/decision', {
       method: 'POST',
       headers: auth,
-      body: { leadName: 'backend', decisionId: 'P1', title: '数据库连接池上限调整？', selectedOption: '调大到 50', note: '先压测验证' },
+      body: {
+        leadName: 'backend', decisionId: 'P1', title: '数据库连接池上限调整？',
+        selectedOption: '调大到 50', note: '先压测验证', requestId: 'req-backend-p1-a',
+      },
     });
     assert.equal(dec1.status, 200);
     assert.equal(dec1.json.projectId, 'proj-backend-222');
     assert.equal(dec1.json.message, '[拍板 P1 · 数据库连接池上限调整？] 调大到 50；补充：先压测验证');
+    assert.ok(dec1.json.deliveryId);
+    assert.equal(dec1.json.version, 2);
     assert.equal(existsSync(join(devLeadHome, '.pending-ack.json')), false, 'Must persist in SQLite, not .pending-ack.json');
 
-    const dup = await reqJson(baseUrl, '/api/decide', {
+    // Same requestId retry is idempotent (HTTP 200, idempotent=true)
+    const idemp = await reqJson(baseUrl, '/api/decide', {
       method: 'POST',
       headers: auth,
-      body: { leadName: 'backend', decisionId: 'P1', selectedOption: '调大到 50' },
+      body: {
+        leadName: 'backend', decisionId: 'P1', selectedOption: '调大到 50', requestId: 'req-backend-p1-a',
+      },
     });
-    assert.equal(dup.status, 409);
-    assert.equal(dup.json.duplicate, true);
+    assert.equal(idemp.status, 200);
+    assert.equal(idemp.json.idempotent, true);
+    assert.equal(idemp.json.deliveryId, dec1.json.deliveryId);
 
-    // Failure with DEV_LEAD_INBOX_FALLBACK=0 returns 502 and releases dedup lock
+    // Different requestId changing A -> B within 5s succeeds (NEVER swallowed by 409!)
+    const changed = await reqJson(baseUrl, '/api/decide', {
+      method: 'POST',
+      headers: auth,
+      body: {
+        leadName: 'backend', decisionId: 'P1', selectedOption: '维持现状',
+        requestId: 'req-backend-p1-b', expectedVersion: dec1.json.version,
+      },
+    });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.json.idempotent, false);
+    assert.equal(changed.json.version, 3);
+
+    // Stale expectedVersion returns HTTP 409 DECISION_CONFLICT
+    const stale = await reqJson(baseUrl, '/api/decide', {
+      method: 'POST',
+      headers: auth,
+      body: {
+        leadName: 'backend', decisionId: 'P1', selectedOption: '旧版本提交',
+        requestId: 'req-backend-p1-stale', expectedVersion: 1,
+      },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.json.errorCode, 'DECISION_CONFLICT');
+
+    // Server-side 5s undo window via POST /api/decisions/undo rolls back to pending cleanly
+    const undone = await reqJson(baseUrl, '/api/decisions/undo', {
+      method: 'POST',
+      headers: auth,
+      body: { deliveryId: changed.json.deliveryId, reason: 'panel_undo_test' },
+    });
+    assert.equal(undone.status, 200);
+    assert.equal(undone.json.ok, true);
+    assert.equal(undone.json.delivery.state, 'undone');
+    assert.equal(undone.json.decision.status, 'pending');
+
+    // Re-submit backend::P1 so downstream inFlight & resolve assertions remain covered
+    const reSub = await reqJson(baseUrl, '/api/decision', {
+      method: 'POST',
+      headers: auth,
+      body: {
+        leadName: 'backend', decisionId: 'P1', title: '数据库连接池上限调整？',
+        selectedOption: '调大到 50', note: '先压测验证', requestId: 'req-backend-p1-final',
+      },
+    });
+    assert.equal(reSub.status, 200);
+
+    // Failure with DEV_LEAD_INBOX_FALLBACK=0 returns 502 and allows clean retry
     writeFileSync(mockFailFlagFile, '1');
     const failed = await reqJson(baseUrl, '/api/decide', {
       method: 'POST',

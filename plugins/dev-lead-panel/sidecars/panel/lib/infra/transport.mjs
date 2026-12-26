@@ -205,7 +205,8 @@ export function spawnDetachedWakeup(bin, args, { env = process.env, cwd = '' } =
 async function enqueueIntoSqliteInbox(ctx, { harness, projectId = null, fallback = false, fallbackReason = '' }) {
   const {
     devLeadHome = '', leadName = '', conversationId = '', message = '', decisionId = '',
-    title = '', selectedOption = '', note = '', kernelClient = null, env = process.env,
+    title = '', selectedOption = '', note = '', requestId = '', expectedVersion = null,
+    undoWindowMs = null, kernelClient = null, env = process.env,
   } = ctx;
 
   if (!devLeadHome || !isValidInstanceName(leadName)) {
@@ -216,9 +217,19 @@ async function enqueueIntoSqliteInbox(ctx, { harness, projectId = null, fallback
   const kernelRes = await client.enqueueInbox({
     lead: leadName, decisionId, title, option: selectedOption, note, message,
     owner: conversationId, harness, delivery: 'inbox_queued',
+    requestId, expectedVersion, undoWindowMs,
   });
 
-  const result = { queued: true, inboxId: kernelRes?.inboxId || null, key: kernelRes?.key || null };
+  const result = {
+    queued: true,
+    inboxId: kernelRes?.inboxId || null,
+    key: kernelRes?.key || null,
+    deliveryId: kernelRes?.deliveryId || null,
+    requestId: kernelRes?.requestId || requestId || null,
+    version: kernelRes?.version ?? null,
+    undoUntilMs: kernelRes?.undoUntilMs ?? null,
+    idempotent: Boolean(kernelRes?.idempotent),
+  };
   if (fallback) {
     result.fallback = true;
     result.fallbackReason = fallbackReason || 'direct transport unavailable';
@@ -377,6 +388,9 @@ export async function dispatchDecision({
   title = '',
   selectedOption = '',
   note = '',
+  requestId = '',
+  expectedVersion = null,
+  undoWindowMs = null,
   asUser = true,
   model = '',
   projectId = '',
@@ -396,7 +410,8 @@ export async function dispatchDecision({
   const transport = resolveTransport(harness, { harnessSpecs, devLeadHome, env, transportSpec });
   return transport.dispatch({
     devLeadHome, leadName, conversationId, harness: transport.harness, message: finalMessage,
-    decisionId, title, selectedOption, note, asUser, model, projectId, cwd, env, kernelClient,
+    decisionId, title, selectedOption, note, requestId, expectedVersion, undoWindowMs,
+    asUser, model, projectId, cwd, env, kernelClient,
     execAgentApiFn, resolveProjectIdFn, spawnWakeupFn,
   });
 }

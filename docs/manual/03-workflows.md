@@ -77,7 +77,7 @@ python3 core/cli.py decision create \
 ```text
 ~/.local/share/dev-lead/
 ├── dev-lead.db                 # SQLite WAL Schema v3（7 张核心表含 instances.rules_md + 4 张隔离插件表，0600）
-├── dev-lead.db.bak-v2          # 从 Schema v2 升级时自动通过 conn.backup() 生成的热备（0600）
+├── dev-lead.db.bak-v3          # 从 Schema v3 升级到 v4 时自动通过 conn.backup() 生成的热备（0600）
 ├── dev-lead.db.bak-pre-sync    # 每次云同步拉取/离线导入落盘前自动生成的滚动热备（0600）
 ├── .rev                        # 单文件变更信号（内核事务提交后原子递增，驱动面板 80ms 防抖推送 SSE）
 ├── .pump.lock                  # 异步事件泵非阻塞单工锁（0600）
@@ -90,12 +90,46 @@ python3 core/cli.py decision create \
 ├── plugins/                    # 用户级私有插件目录（含 <plugin-id>/dev-lead-plugin.json，与 ./update.sh 隔离）
 └── <name>/
     ├── state.md                # 单向只读 Markdown 投影（含 <!-- dev-lead:projection:readonly --> 标记，禁止直接手改）
+    ├── evidences/
+    │   └── <sha256[:16]>.log   # `core/cli.py run` 留存的 0600 原始执行日志（按内容 SHA-256 寻址）
     └── reports/
         ├── <id>.md             # 子代理完整调查/验证报告（纯 Markdown，主对话禁读全文）
         └── <id>.summary.md     # ≤ 8 行简短结论（主对话只读此文件）
 ```
 
 > 所有受支持客户端的会话绑定均统一记录在 `dev-lead.db` 的 `session_bindings` 表中（Antigravity 仍兼容旧的 `<artifactDirectoryPath>/scratch/.dev-lead` 自动导入）；普通未绑定对话不会触发任何干扰。
+
+## 硬内核命令：证据门禁、`run` 存证、`lease` 租约与可靠投递
+
+为杜绝任务虚假完成、跨会话覆写和拍板丢单，Schema v4 新增了四组常用内核命令：
+
+```bash
+# 1. 创建带类型的任务（general / code / ui / investigation / docs / ops）
+python3 core/cli.py task create --lead work --code T42 --title "修复登录态刷新" --type code
+
+# 2. 确定性直跑并自动存证（全量日志写 evidences/<sha256>.log，stdout 只输出紧凑 JSON）
+python3 core/cli.py run --lead work --task-id <task_id> --kind test --cwd /path/to/repo -- python3 -m unittest
+
+# 3. 验收结单与查看交付凭据（code 至少需 TEST_VERIFIED，ui 至少需 RUNTIME_VERIFIED；改代码后旧证据自动作废）
+python3 core/cli.py task deliver --task-id <task_id> --cwd /path/to/repo
+python3 core/cli.py task receipt --task-id <task_id> --cwd /path/to/repo
+python3 core/cli.py task archive --task-id <task_id>
+
+# 4. 独占租约 Lease(epoch)（task / device / worktree；接管递增 epoch，旧 epoch 写入直接拒）
+python3 core/cli.py lease acquire --resource-type task --resource-id <task_id> --owner-session <sid> --owner-lead work
+python3 core/cli.py lease renew --resource-type task --resource-id <task_id> --epoch 1
+python3 core/cli.py lease release --resource-type task --resource-id <task_id> --epoch 1
+python3 core/cli.py lease list
+
+# 5. 双态决策投递、服务端 5 秒撤回与租约领取（超时自动重领，防崩溃丢指令）
+python3 core/cli.py decision-submit --key work::P1 --option "方案 A" --request-id req-001 --expected-version 1
+python3 core/cli.py decision-undo --delivery-id <delivery_id>
+python3 core/cli.py delivery claim --lead work --session-id <sid>
+python3 core/cli.py delivery ack --delivery-id <delivery_id> --session-id <sid>
+python3 core/cli.py delivery finish --delivery-id <delivery_id> --state applied --resolve
+```
+
+> 通用 `core/cli.py task update --status done` 已被硬拦截（返回 `INVALID_STATE_TRANSITION`），结单必须走 `task complete` 或 `task deliver`。确需人工跳过证据门禁时可显式加 `--force`，内核会自动落库 `completion_gate_bypassed` 审计事件。
 
 ## 微内核插件体系与内置 12 个插件
 
@@ -158,7 +192,7 @@ python3 core/cli.py x health-patrol                      # 执行 repo-health-pa
 python3 core/cli.py x daily-brief --lead dev-lead-core   # 执行 local-daily-brief 日报命令
 ```
 
-> 内核锁定了 `task`、`decision`、`gate`、`intake`、`plugin`、`sync`、`x` 等 17 个保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
+> 内核锁定了 `task`、`decision`、`run`、`lease`、`delivery`、`gate`、`intake`、`plugin`、`sync`、`x` 等保留命令，任何插件都不能劫持核心命令；自定义命令统一收口在 `core/cli.py x <cmd>` 命名空间下。
 
 ## 多机云端状态同步（GitHub / S3 / WebDAV 与离线导入导出）
 

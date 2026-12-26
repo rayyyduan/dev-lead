@@ -63,6 +63,7 @@ export const ERROR_CODE_TO_HTTP_STATUS = Object.freeze({
   OWNER_CHANGED: 403,
   NOT_FOUND: 404,
   DECISION_CONFLICT: 409,
+  INVALID_STATE_TRANSITION: 409,
   DUPLICATE: 409,
   LEASE_EXPIRED: 409,
   DATA_DOWNGRADE: 409,
@@ -213,7 +214,10 @@ export function createKernelClient({
     };
   }
 
-  function submitDecision({ lead, decisionId, key, title, option, note, message, delivery, owner, harness, enqueueInbox, resolve } = {}) {
+  function submitDecision({
+    lead, decisionId, key, title, option, note, message, delivery, owner, harness,
+    requestId, expectedVersion, undoWindowMs, enqueueInbox, resolve,
+  } = {}) {
     const args = ['decision-submit'];
     pushArg(args, '--lead', lead);
     pushArg(args, '--decision-id', decisionId);
@@ -225,8 +229,25 @@ export function createKernelClient({
     pushArg(args, '--delivery', delivery);
     pushArg(args, '--owner', owner);
     pushArg(args, '--harness', harness);
+    pushArg(args, '--request-id', requestId);
+    if (typeof expectedVersion === 'number' && Number.isInteger(expectedVersion)) {
+      pushArg(args, '--expected-version', expectedVersion);
+    }
+    if (typeof undoWindowMs === 'number' && Number.isFinite(undoWindowMs) && undoWindowMs >= 0) {
+      pushArg(args, '--undo-window-ms', Math.round(undoWindowMs));
+    }
     if (enqueueInbox) args.push('--enqueue-inbox');
     if (resolve) args.push('--resolve');
+    return execKernel(args);
+  }
+
+  function undoDecision({ deliveryId, lead, decisionId, key, reason } = {}) {
+    const args = ['decision-undo'];
+    pushArg(args, '--delivery-id', deliveryId);
+    pushArg(args, '--lead', lead);
+    pushArg(args, '--decision-id', decisionId);
+    pushArg(args, '--key', key);
+    pushArg(args, '--reason', reason);
     return execKernel(args);
   }
 
@@ -289,6 +310,7 @@ export function createKernelClient({
     getOverviewSnapshot,
     getOwner,
     submitDecision,
+    undoDecision,
     enqueueInbox,
     snoozeDecision,
     clearPendingAck,

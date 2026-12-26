@@ -271,7 +271,15 @@ def format_inbox_message(lead: str, items: list[dict[str, Any]]) -> str:
             continue
         lines = [header.format(n=len(sub))]
         for idx, it in enumerate(sub, 1):
-            pairs = (("from", it.get("sender")), ("id", it.get("decision_id")), ("task", it.get("task_id")), ("ref", it.get("ext_ref")), ("at", it.get("createdAt")))
+            meta_dict = it.get("meta") if isinstance(it.get("meta"), dict) else {}
+            pairs = (
+                ("from", it.get("sender")),
+                ("id", it.get("decision_id")),
+                ("delivery", meta_dict.get("deliveryId")),
+                ("task", it.get("task_id")),
+                ("ref", it.get("ext_ref")),
+                ("at", it.get("createdAt")),
+            )
             meta = [f"{k}={v}" for k, v in pairs if v]
             if it.get("depends_on"):
                 meta.append(f"depends={','.join(str(d) for d in it['depends_on'])}")
