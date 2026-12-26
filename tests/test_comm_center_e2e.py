@@ -44,7 +44,13 @@ from core.message_center.models import (  # noqa: E402
     ERR_SESSION_MISMATCH,
     ERR_UNAUTHORIZED,
 )
-from core.service import send_service_request, stop_service  # noqa: E402
+from core.service import (  # noqa: E402
+    DevLeadServiceServer,
+    LOCK_FILENAME,
+    lock_path_for,
+    send_service_request,
+    stop_service,
+)
 
 CLI_PATH = REPO_ROOT / "core" / "cli.py"
 HOST_DRIVER_MJS = REPO_ROOT / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "lib" / "host" / "driver.mjs"
@@ -940,6 +946,168 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
                 {"request_id": req_id, "text": "replay", "reply_token": reply_token},
             )
         self.assertIn(replay_ctx.exception.error_code, (ERR_DUPLICATE_TERMINAL, ERR_UNAUTHORIZED))
+
+    # ------------------------------------------------------------------
+    # Scenario 7: OS Exclusive Flock Prevents Split-Brain Daemons & Token Orphaning
+    # ------------------------------------------------------------------
+
+    def test_scenario_7_single_instance_flock_prevents_split_brain(self) -> None:
+        self._seed_lead("dev-lead-core", "sess-ag-lock", role="lead")
+        ipc_token = "wecom-ipc-s7-token"
+        ipc_srv, _, ipc_received = _start_mock_wecom_ipc(ipc_token)
+        self._http_servers.append(ipc_srv)
+        wecom_cfg_path = self.root / "wecom_s7.json"
+        wecom_cfg_path.write_text(
+            json.dumps({"ipc_host": "127.0.0.1", "ipc_port": ipc_srv.server_port, "ipc_token": ipc_token}),
+            encoding="utf-8",
+        )
+        wecom_cfg_path.chmod(0o600)
+
+        proc1 = self._start_service_process(
+            enable_wecom_http=True,
+            extra_env={"DEV_LEAD_WECOM_CONFIG": str(wecom_cfg_path)},
+        )
+        lock_file = lock_path_for(self.home)
+        self.assertEqual(lock_file, self.home / LOCK_FILENAME)
+        self.assertTrue(lock_file.is_file())
+        self.assertEqual(stat.S_IMODE(lock_file.stat().st_mode), 0o600)
+        self.assertEqual(int(lock_file.read_text(encoding="utf-8").strip()), proc1.pid)
+
+        self._run_cli(
+            "comm", "bind",
+            "--channel-id", "wecom-default",
+            "--plugin-id", "builtin.wecom-notifier",
+            "--lead", "dev-lead-core",
+            "--channel-config-json", json.dumps({"configPath": str(wecom_cfg_path)}),
+            "--default",
+        )
+
+        capture_file = self.root / "agentapi_s7.jsonl"
+        self._start_driver(
+            [{"sessionId": "sess-ag-lock", "projectId": "proj-s7", "state": "idle"}],
+            capture_file,
+        )
+
+        # Trigger an active invocation with a real one-time reply_token
+        bridge_doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
+        status, ingest_resp = _http_post_json(
+            bridge_doc["url"],
+            {"msg_id": "wx-s7-001", "from_userid": "rayyyduan", "text": "验证单实例锁不误杀活跃 invocation"},
+            token=bridge_doc["token"],
+        )
+        self.assertEqual(status, 202)
+        req_id = ingest_resp["correlationId"]
+        calls = _wait_until(lambda: _read_jsonl(capture_file), timeout_s=8.0, label="s7 agentapi wake")
+        m_tok = re.search(r"replyToken:\s*(\S+)", calls[0]["argv"][4])
+        self.assertIsNotNone(m_tok)
+        reply_token = m_tok.group(1)
+
+        # 1. Second in-process DevLeadServiceServer targeting same home/socket MUST fail-closed immediately
+        with self.assertRaises(RuntimeError) as dup_inproc:
+            DevLeadServiceServer(self.home, enable_comm_transports=False, enable_wecom_http=False)
+        self.assertIn("already running", str(dup_inproc.exception))
+
+        # 2. Second cross-process `python3 -m core.service` MUST fail-closed immediately (no zombie!)
+        dup_env = dict(os.environ)
+        dup_env["DEV_LEAD_COMM_TRANSPORTS"] = "1"
+        dup_env["DEV_LEAD_WECOM_BRIDGE_HTTP"] = "0"
+        dup_proc = subprocess.run(
+            [sys.executable, "-m", "core.service", "--home", str(self.home)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            env=dup_env,
+            timeout=5,
+            check=False,
+        )
+        self.assertNotEqual(dup_proc.returncode, 0, f"Duplicate daemon unexpectedly succeeded: {dup_proc.stdout!r}")
+        self.assertIn("already running", dup_proc.stderr)
+
+        # 3. Original daemon socket, registered runtime, and active invocation remain 100% intact
+        health1 = send_service_request(self.home, {"op": "health"})
+        self.assertTrue(health1["ok"])
+        self.assertEqual(health1["pid"], proc1.pid)
+        rt_resp = send_service_request(self.home, {"op": "comm_runtimes"})
+        self.assertGreaterEqual(rt_resp["result"]["onlineCount"], 1)
+
+        rec = self._run_cli("comm", "reconcile")
+        self.assertTrue(rec["ok"])
+
+        zero_env_mcp = DevLeadMCPServer(self.home, actor_env={})
+        rep = zero_env_mcp.call_tool(
+            "devlead_message_reply",
+            {
+                "request_id": req_id,
+                "text": "单实例排他锁生效，reply_token 正常回传",
+                "reply_token": reply_token,
+            },
+        )
+        self.assertTrue(rep["ok"])
+        _wait_until(lambda: len(ipc_received) >= 1, timeout_s=5.0, label="s7 WeCom reply delivery")
+        self.assertIn("单实例排他锁生效", ipc_received[0]["body"]["markdown"])
+
+        # 4. Custom --socket uses <socket>.lock without conflicting with default instance or clobbering .service.pid
+        custom_sock = self.root / "alt.sock"
+        custom_lock = lock_path_for(self.home, custom_sock)
+        self.assertEqual(custom_lock, Path(f"{custom_sock}.lock"))
+        custom_srv = DevLeadServiceServer(
+            self.home,
+            socket_path=custom_sock,
+            enable_comm_transports=False,
+            enable_wecom_http=False,
+        )
+        try:
+            self.assertTrue(custom_lock.is_file())
+            self.assertEqual(stat.S_IMODE(custom_lock.stat().st_mode), 0o600)
+            with self.assertRaises(RuntimeError) as dup_custom:
+                DevLeadServiceServer(
+                    self.home,
+                    socket_path=custom_sock,
+                    enable_comm_transports=False,
+                    enable_wecom_http=False,
+                )
+            self.assertIn("already running", str(dup_custom.exception))
+        finally:
+            custom_srv.cleanup()
+        self.assertFalse(custom_lock.exists())
+        self.assertEqual(int((self.home / ".service.pid").read_text(encoding="utf-8").strip()), proc1.pid)
+
+        # 5. Stopping first instance releases the lock cleanly so a second instance starts normally
+        stop_res = stop_service(self.home, timeout=3.0)
+        self.assertTrue(stop_res["stopped"])
+        proc1.wait(timeout=5.0)
+
+        proc2 = self._start_service_process(enable_wecom_http=False)
+        self.assertNotEqual(proc2.pid, proc1.pid)
+        health2 = send_service_request(self.home, {"op": "health"})
+        self.assertTrue(health2["ok"])
+        self.assertEqual(health2["pid"], proc2.pid)
+        self.assertEqual(int(lock_file.read_text(encoding="utf-8").strip()), proc2.pid)
+
+        # 6. Unmanaged `dev-lead-service.sh restart` waits for old PID exit and starts cleanly without race
+        if os.name != "nt":
+            service_sh = REPO_ROOT / "scripts" / "dev-lead-service.sh"
+            sh_env = {**os.environ, "DEV_LEAD_HOME": str(self.home)}
+            try:
+                restart_proc = subprocess.run(
+                    ["bash", str(service_sh), "restart", "--home", str(self.home)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    env=sh_env,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(restart_proc.returncode, 0, restart_proc.stderr + restart_proc.stdout)
+                proc2.wait(timeout=5.0)
+                health3 = send_service_request(self.home, {"op": "health"})
+                self.assertTrue(health3["ok"])
+                self.assertNotEqual(health3["pid"], proc2.pid)
+                self.assertEqual(int(lock_file.read_text(encoding="utf-8").strip()), health3["pid"])
+            finally:
+                stop_service(self.home, timeout=3.0)
+                _terminate_proc(proc2)
+                self._service_proc = None
 
 
 if __name__ == "__main__":

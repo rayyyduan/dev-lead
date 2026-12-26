@@ -79,6 +79,34 @@ mkdir -p "${DEV_LEAD_HOME_DIR}"
 LOG_FILE="${DEV_LEAD_HOME_DIR}/.service.log"
 PID_FILE="${DEV_LEAD_HOME_DIR}/.service.pid"
 EFF_SOCKET="${SOCKET_PATH:-${DEV_LEAD_HOME_DIR}/dev-lead.sock}"
+LAUNCHD_LABEL="com.dev-lead.service"
+LAUNCHD_DOMAIN="gui/$(id -u)"
+LAUNCHD_TARGET="${LAUNCHD_DOMAIN}/${LAUNCHD_LABEL}"
+LAUNCHD_PLIST="${DEV_LEAD_LAUNCHD_DIR:-${HOME}/Library/LaunchAgents}/${LAUNCHD_LABEL}.plist"
+
+canonical_path() {
+  local target="$1"
+  if [ -d "${target}" ]; then
+    (cd "${target}" 2>/dev/null && pwd -P) || printf '%s' "${target}"
+  else
+    "${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${target}" 2>/dev/null || printf '%s' "${target}"
+  fi
+}
+
+is_launchd_managed() {
+  [ "$(uname -s)" = "Darwin" ] || return 1
+  command -v launchctl >/dev/null 2>&1 || return 1
+  [ -z "${SOCKET_PATH}" ] || return 1
+  local default_home="${HOME}/.local/share/dev-lead"
+  local norm_home norm_default
+  norm_home="$(canonical_path "${DEV_LEAD_HOME_DIR}")"
+  norm_default="$(canonical_path "${default_home}")"
+  [ "${norm_home}" = "${norm_default}" ] || return 1
+  if launchctl print "${LAUNCHD_TARGET}" >/dev/null 2>&1; then
+    return 0
+  fi
+  launchctl list "${LAUNCHD_LABEL}" >/dev/null 2>&1
+}
 
 cli_status() {
   if [ -n "${SOCKET_PATH}" ]; then
@@ -88,10 +116,40 @@ cli_status() {
   fi
 }
 
+extract_pid_from_status() {
+  local raw="$1"
+  printf '%s\n' "${raw}" | sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+running_pid() {
+  local out
+  out="$(cli_status 2>/dev/null || true)"
+  if printf '%s' "${out}" | grep -q '"running": true'; then
+    extract_pid_from_status "${out}"
+  fi
+}
+
 is_running() {
   local out
   out="$(cli_status 2>/dev/null || true)"
   printf '%s' "${out}" | grep -q '"running": true'
+}
+
+wait_for_pid_exit() {
+  local pid="$1"
+  [ -n "${pid}" ] || return 0
+  case "${pid}" in
+    *[!0-9]*) return 0 ;;
+  esac
+  local i=0
+  while [ "${i}" -lt 100 ]; do
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 1
 }
 
 cmd_start() {
@@ -99,6 +157,24 @@ cmd_start() {
     echo "dev-lead-service is already running (${EFF_SOCKET})"
     cli_status
     return 0
+  fi
+
+  if is_launchd_managed; then
+    launchctl kickstart "${LAUNCHD_TARGET}"
+    local i=0 out="" new_pid=""
+    while [ "${i}" -lt 120 ]; do
+      out="$(cli_status 2>/dev/null || true)"
+      if printf '%s' "${out}" | grep -q '"running": true'; then
+        new_pid="$(extract_pid_from_status "${out}")"
+        echo "dev-lead-service started via launchd (PID: ${new_pid:-unknown}, socket: ${EFF_SOCKET})"
+        return 0
+      fi
+      sleep 0.05
+      i=$((i + 1))
+    done
+    echo "Error: timed out waiting for launchd-managed dev-lead-service at ${EFF_SOCKET}" >&2
+    tail -n 20 "${LOG_FILE}" >&2 || true
+    exit 1
   fi
 
   (umask 077 && : > "${LOG_FILE}")
@@ -134,11 +210,70 @@ cmd_start() {
 }
 
 cmd_stop() {
-  if [ -n "${SOCKET_PATH}" ]; then
-    "${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop --socket "${SOCKET_PATH}"
-  else
-    "${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop
+  if is_launchd_managed; then
+    local old_pid=""
+    old_pid="$(running_pid)"
+    if ! launchctl bootout "${LAUNCHD_TARGET}" >/dev/null 2>&1; then
+      if [ -f "${LAUNCHD_PLIST}" ]; then
+        launchctl unload "${LAUNCHD_PLIST}" >/dev/null 2>&1 || true
+      fi
+    fi
+    if [ -n "${old_pid}" ]; then
+      wait_for_pid_exit "${old_pid}" || true
+    fi
+    if is_running; then
+      "${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop >/dev/null 2>&1 || true
+      if [ -n "${old_pid}" ]; then
+        wait_for_pid_exit "${old_pid}" || true
+      fi
+    fi
+    echo "dev-lead-service stopped via launchd (${LAUNCHD_TARGET})"
+    return 0
   fi
+
+  local old_pid="" fallback_pid="" stop_out=""
+  old_pid="$(running_pid)"
+  if [ -z "${old_pid}" ] && [ -f "${PID_FILE}" ]; then
+    fallback_pid="$(tr -dc '0-9' < "${PID_FILE}" 2>/dev/null || true)"
+  fi
+  if [ -n "${SOCKET_PATH}" ]; then
+    stop_out="$("${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop --socket "${SOCKET_PATH}")"
+  else
+    stop_out="$("${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop)"
+  fi
+  printf '%s\n' "${stop_out}"
+  if [ -n "${old_pid}" ]; then
+    wait_for_pid_exit "${old_pid}" || true
+  elif [ -n "${fallback_pid}" ] && printf '%s' "${stop_out}" | grep -q '"stopped": true'; then
+    wait_for_pid_exit "${fallback_pid}" || true
+  fi
+}
+
+cmd_restart() {
+  if is_launchd_managed; then
+    local old_pid=""
+    old_pid="$(running_pid)"
+    launchctl kickstart -k "${LAUNCHD_TARGET}"
+    local i=0 out="" new_pid=""
+    while [ "${i}" -lt 120 ]; do
+      out="$(cli_status 2>/dev/null || true)"
+      if printf '%s' "${out}" | grep -q '"running": true'; then
+        new_pid="$(extract_pid_from_status "${out}")"
+        if [ -z "${old_pid}" ] || { [ -n "${new_pid}" ] && [ "${new_pid}" != "${old_pid}" ]; }; then
+          echo "dev-lead-service restarted via launchd (PID: ${new_pid:-unknown}, socket: ${EFF_SOCKET})"
+          return 0
+        fi
+      fi
+      sleep 0.05
+      i=$((i + 1))
+    done
+    echo "Error: timed out waiting for launchd-managed dev-lead-service restart at ${EFF_SOCKET}" >&2
+    tail -n 20 "${LOG_FILE}" >&2 || true
+    exit 1
+  fi
+
+  cmd_stop >/dev/null 2>&1 || true
+  cmd_start
 }
 
 cmd_install_launchd() {
@@ -238,8 +373,7 @@ case "${ACTION}" in
     cmd_stop
     ;;
   restart)
-    cmd_stop >/dev/null 2>&1 || true
-    cmd_start
+    cmd_restart
     ;;
   status)
     cli_status

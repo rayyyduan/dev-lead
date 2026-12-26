@@ -49,6 +49,7 @@ from .utils import (
 
 SOCKET_FILENAME = "dev-lead.sock"
 PID_FILENAME = ".service.pid"
+LOCK_FILENAME = ".service.lock"
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -68,6 +69,109 @@ def socket_path_for(home: str | Path, socket_override: str | Path | None = None)
 
 def pid_path_for(home: str | Path) -> Path:
     return resolve_home(home) / PID_FILENAME
+
+
+def lock_path_for(home: str | Path, socket_override: str | Path | None = None) -> Path:
+    home_path = resolve_home(home)
+    sock_p = socket_path_for(home_path, socket_override)
+    if sock_p == home_path / SOCKET_FILENAME:
+        return home_path / LOCK_FILENAME
+    return Path(f"{sock_p}.lock")
+
+
+def _acquire_service_lock(lock_path: Path) -> int:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    old_umask = os.umask(0o077)
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        chmod_private(lock_path, 0o600)
+    finally:
+        os.umask(old_umask)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError, OSError) as exc:
+        holder_pid = ""
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            holder_pid = os.read(fd, 64).decode("utf-8", errors="ignore").strip()
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        pid_hint = f" (pid {holder_pid})" if holder_pid.isdigit() else ""
+        raise RuntimeError(
+            f"dev-lead-service is already running{pid_hint}; exclusive lock held at {lock_path}"
+        ) from exc
+    try:
+        pid_bytes = f"{os.getpid()}\n".encode("utf-8")
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, pid_bytes)
+        os.ftruncate(fd, len(pid_bytes))
+    except OSError:
+        pass
+    return fd
+
+
+def _release_service_lock(lock_fd: int | None) -> None:
+    if lock_fd is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(lock_fd, 0, os.SEEK_SET)
+            msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+
+
+def _is_service_lock_held(lock_path: Path) -> bool:
+    if not lock_path.is_file():
+        return False
+    try:
+        fd = os.open(str(lock_path), os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except (BlockingIOError, PermissionError, OSError):
+        return True
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _load_hook_module() -> Any:
@@ -283,6 +387,7 @@ def stop_service(home: str | Path, *, socket_path: str | Path | None = None, tim
     """Gracefully stop a running `dev-lead-service` via UDS `shutdown` (fallback SIGTERM)."""
     home_path = resolve_home(home)
     sock_p = socket_path_for(home_path, socket_path)
+    lock_p = lock_path_for(home_path, socket_path)
     pid_p = pid_path_for(home_path)
     stopped = False
     method = "none"
@@ -296,18 +401,23 @@ def stop_service(home: str | Path, *, socket_path: str | Path | None = None, tim
         except Exception:
             pass
 
-    if not stopped and pid_p.is_file():
-        try:
-            pid = int(pid_p.read_text(encoding="utf-8").strip())
-            os.kill(pid, signal.SIGTERM)
-            stopped = True
-            method = "sigterm"
-        except (OSError, ValueError):
-            pass
+    if not stopped:
+        for candidate in (pid_p, lock_p):
+            if not candidate.is_file():
+                continue
+            try:
+                pid = int(candidate.read_text(encoding="utf-8").strip())
+                if pid > 0 and pid != os.getpid():
+                    os.kill(pid, signal.SIGTERM)
+                    stopped = True
+                    method = "sigterm"
+                    break
+            except (OSError, ValueError):
+                pass
 
     if stopped:
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and sock_p.exists():
+        while time.monotonic() < deadline and (sock_p.exists() or _is_service_lock_held(lock_p)):
             time.sleep(0.02)
     return {"ok": True, "stopped": stopped, "method": method, "socket": str(sock_p)}
 
@@ -336,48 +446,58 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         self.home = resolve_home(home)
         self.home.mkdir(parents=True, exist_ok=True)
         self.socket_path = socket_path_for(self.home, socket_path)
+        self.lock_path = lock_path_for(self.home, socket_path)
+        self._is_custom_lock = self.lock_path != self.home / LOCK_FILENAME
         self.pid_path = pid_path_for(self.home)
-        self.started_at = time.monotonic()
-        self._req_count = 0
-        self._count_lock = threading.Lock()
-        self._env_lock = threading.Lock()
-        self.db_pool = _SQLiteConnPool()
-        self.turn_tracker = TurnBudgetTracker()
-        self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dev-lead-rpc")
+        self._lock_release_lock = threading.Lock()
+        self._socket_bound = False
+        self._pid_written = False
+        self._lock_fd: int | None = _acquire_service_lock(self.lock_path)
 
-        if self.socket_path.exists():
-            if _is_socket_alive(self.socket_path):
-                raise RuntimeError(f"dev-lead-service is already running at {self.socket_path}")
-            self.socket_path.unlink(missing_ok=True)
-
-        # Pre-warm hot-path modules before accepting connections.
-        self.hook_mod = _load_hook_module()
-        from plugins import harnesses as _harnesses  # noqa: F401
-        from . import cli as _cli, cli_handlers as _cli_handlers
-        from .message_center.rpc import MessageCenterSupervisor
-        self._cli_parser = _cli.build_parser()
-        self._cli_dispatch = _cli_handlers.dispatch_cli_command
-        self.comm_supervisor = MessageCenterSupervisor(
-            self.home,
-            socket_dir=self.socket_path.parent,
-            enable_transports=enable_comm_transports,
-            enable_wecom_http=enable_wecom_http,
-            channel_deliverer=channel_deliverer,
-        )
-
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-        old_umask = os.umask(0o077)
         try:
-            super().__init__(str(self.socket_path), _DevLeadRPCHandler)
-            chmod_private(self.socket_path, 0o600)
-        finally:
-            os.umask(old_umask)
-        try:
+            self.started_at = time.monotonic()
+            self._req_count = 0
+            self._count_lock = threading.Lock()
+            self._env_lock = threading.Lock()
+            self.db_pool = _SQLiteConnPool()
+            self.turn_tracker = TurnBudgetTracker()
+            self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dev-lead-rpc")
+
+            if self.socket_path.exists():
+                if _is_socket_alive(self.socket_path):
+                    raise RuntimeError(f"dev-lead-service is already running at {self.socket_path}")
+                self.socket_path.unlink(missing_ok=True)
+
+            # Pre-warm hot-path modules before accepting connections.
+            self.hook_mod = _load_hook_module()
+            from plugins import harnesses as _harnesses  # noqa: F401
+            from . import cli as _cli, cli_handlers as _cli_handlers
+            from .message_center.rpc import MessageCenterSupervisor
+            self._cli_parser = _cli.build_parser()
+            self._cli_dispatch = _cli_handlers.dispatch_cli_command
+            self.comm_supervisor = MessageCenterSupervisor(
+                self.home,
+                socket_dir=self.socket_path.parent,
+                enable_transports=enable_comm_transports,
+                enable_wecom_http=enable_wecom_http,
+                channel_deliverer=channel_deliverer,
+            )
+
+            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+            old_umask = os.umask(0o077)
+            try:
+                super().__init__(str(self.socket_path), _DevLeadRPCHandler)
+                chmod_private(self.socket_path, 0o600)
+            finally:
+                os.umask(old_umask)
+            self._socket_bound = True
             self.comm_supervisor.start()
+            if not self._is_custom_lock:
+                atomic_write_text(self.pid_path, f"{os.getpid()}\n", mode=0o600)
+                self._pid_written = True
         except Exception:
             self.cleanup()
             raise
-        atomic_write_text(self.pid_path, f"{os.getpid()}\n", mode=0o600)
 
     def _inc_requests(self) -> int:
         with self._count_lock:
@@ -387,6 +507,23 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
     def process_request(self, request: Any, client_address: Any) -> None:
         self._executor.submit(self.process_request_thread, request, client_address)
 
+    def _release_lock(self) -> None:
+        with self._lock_release_lock:
+            lock_fd = self._lock_fd
+            self._lock_fd = None
+        if lock_fd is None:
+            return
+        # Keep the default `.service.lock` inode stable across restarts to avoid
+        # flock unlink races; custom socket locks are cleaned up after teardown.
+        if self._is_custom_lock and os.name != "nt":
+            self.lock_path.unlink(missing_ok=True)
+        _release_service_lock(lock_fd)
+        if self._is_custom_lock and os.name == "nt":
+            try:
+                self.lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def cleanup(self) -> None:
         comm_sup = getattr(self, "comm_supervisor", None)
         if comm_sup is not None:
@@ -394,17 +531,26 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 comm_sup.stop()
             except Exception:
                 pass
-        try:
-            self._executor.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
-        self.db_pool.close_all()
-        try:
-            self.server_close()
-        except Exception:
-            pass
-        self.socket_path.unlink(missing_ok=True)
-        self.pid_path.unlink(missing_ok=True)
+        executor = getattr(self, "_executor", None)
+        if executor is not None:
+            try:
+                executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+        db_pool = getattr(self, "db_pool", None)
+        if db_pool is not None:
+            db_pool.close_all()
+        if getattr(self, "_socket_bound", False):
+            try:
+                self.server_close()
+            except Exception:
+                pass
+            self.socket_path.unlink(missing_ok=True)
+            self._socket_bound = False
+        if getattr(self, "_pid_written", False):
+            self.pid_path.unlink(missing_ok=True)
+            self._pid_written = False
+        self._release_lock()
 
     def _resolve_req_home(self, req: dict[str, Any]) -> Path:
         raw_h = req.get("home")
@@ -750,18 +896,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-comm-transports", action="store_true", help="Disable Message Center UDS/HTTP listeners.")
     args = parser.parse_args(argv)
     home = resolve_home(args.home)
-    return serve_forever(
-        home,
-        socket_path=args.socket,
-        enable_comm_transports=False if args.no_comm_transports else None,
-        enable_wecom_http=False if args.no_wecom_http else None,
-    )
+    try:
+        return serve_forever(
+            home,
+            socket_path=args.socket,
+            enable_comm_transports=False if args.no_comm_transports else None,
+            enable_wecom_http=False if args.no_wecom_http else None,
+        )
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        return 1
 
 
 __all__ = [
     "DevLeadServiceServer",
+    "LOCK_FILENAME",
     "PID_FILENAME",
     "SOCKET_FILENAME",
+    "lock_path_for",
     "pid_path_for",
     "query_service_status",
     "send_service_request",
