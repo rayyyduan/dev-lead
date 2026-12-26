@@ -14,9 +14,16 @@ import {
   cleanupPanelUrl, computeSnoozeUntilMs, formatDecisionMessage, getDevLeadHome, writePanelUrlAtomic,
 } from './lib/infra/runtime-utils.mjs';
 import { createAutoUpdateScheduler, isSupervisedMode, resolveAutoUpdateMode } from './lib/infra/updater-bridge.mjs';
+import {
+  cleanupWecomBridgeDiscovery,
+  generateBridgeToken,
+  shouldPublishWecomBridge,
+  writeWecomBridgeDiscovery,
+} from './lib/infra/wecom-bridge-discovery.mjs';
 import { loadPreloadJs } from './lib/http/preload.mjs';
 import { createRequestHandler } from './lib/http/router.mjs';
 import { createSseHub } from './lib/http/sse.mjs';
+import { createWecomBridgeHandler } from './lib/http/wecom-bridge-handler.mjs';
 
 export { computeSnoozeUntilMs, formatDecisionMessage };
 
@@ -48,8 +55,25 @@ export function startServer(options = {}) {
   const autoUpdateEnabled =
     options.enableAutoUpdate !== false && (process.env.DEV_LEAD_AUTO_UPDATE || '').trim().toLowerCase() !== 'off';
 
-  let actualPort = requestedPort, panelUrl = '', panelUrlFile = '', shuttingDown = false, activeRequests = 0;
+  const runtimeEnv = options.env ?? process.env;
+  const wecomBridgeEnabled = shouldPublishWecomBridge({ enabled: options.enableWecomBridge, env: runtimeEnv });
+  const bridgeToken = wecomBridgeEnabled ? (options.wecomBridgeToken || generateBridgeToken()) : '';
+  const wecomBridge = wecomBridgeEnabled
+    ? createWecomBridgeHandler({
+        bridgeToken,
+        kernelClient,
+        env: runtimeEnv,
+        ...(options.wecomBridgeOptions || {}),
+      })
+    : null;
+
+  let actualPort = requestedPort, panelUrl = '', panelUrlFile = '', wecomBridgeFile = '', shuttingDown = false, activeRequests = 0;
   let updateScheduler = null, server;
+
+  function cleanupDiscovery() {
+    wecomBridge?.close?.();
+    cleanupWecomBridgeDiscovery(wecomBridgeFile, { pid: process.pid, token: bridgeToken });
+  }
 
   function shutdown() {
     if (shuttingDown) return;
@@ -58,6 +82,7 @@ export function startServer(options = {}) {
     revWatcher.close();
     sseHub.closeAll();
     cleanupPanelUrl(panelUrlFile, panelUrl);
+    cleanupDiscovery();
     const shouldExit = options.exitOnShutdown !== false;
     if (server?.listening) server.close(() => { if (shouldExit) process.exit(0); });
     else if (shouldExit) process.exit(0);
@@ -69,7 +94,7 @@ export function startServer(options = {}) {
     panelDir: __dirname, devLeadHome, uiToken, serviceName: SERVICE_NAME, serviceVersion: SERVICE_VERSION,
     bindHost: BIND_HOST, startTime: START_TIME, preloadJs: loadPreloadJs(), kernelClient, revWatcher, sseHub,
     getActualPort: () => actualPort, getPanelUrl: () => panelUrl, getUpdateMode,
-    onBeforeRestart, restartDelayMs: options.autoUpdateRestartDelayMs, supervised,
+    onBeforeRestart, restartDelayMs: options.autoUpdateRestartDelayMs, supervised, wecomBridge,
   });
 
   server = createServer((req, res) => {
@@ -82,13 +107,14 @@ export function startServer(options = {}) {
     }
     return handler(req, res);
   });
+  server.once('close', cleanupDiscovery);
 
   if (autoUpdateEnabled) {
     updateScheduler = createAutoUpdateScheduler({
       devLeadHome, supervised, initialDelayMs: options.autoUpdateInitialDelayMs ?? 15_000,
       intervalMs: options.autoUpdateIntervalMs, busyRetryMs: options.autoUpdateBusyRetryMs,
       restartDelayMs: options.autoUpdateRestartDelayMs,
-      hasActiveUndoOrBusy: () => activeRequests > 0 || Boolean(options.hasActiveUndoOrBusy?.()),
+      hasActiveUndoOrBusy: () => activeRequests > 0 || Boolean(wecomBridge?.hasActiveJobs?.()) || Boolean(options.hasActiveUndoOrBusy?.()),
       onUpdateReady: (st) => sseHub.broadcast('update_available', { ts: Date.now(), ...st, mode: st.mode || getUpdateMode() }),
       onRequestRestart: (r) => {
         sseHub.broadcast('update_available', { ts: Date.now(), status: r.status, available: false, restarting: true, toVersion: r.toVersion || '', toCommit: r.toCommit || '' });
@@ -104,12 +130,19 @@ export function startServer(options = {}) {
       const baseUrl = `http://${BIND_HOST}:${actualPort}`;
       panelUrl = uiToken ? `${baseUrl}/?token=${encodeURIComponent(uiToken)}` : `${baseUrl}/`;
       try { panelUrlFile = writePanelUrlAtomic(devLeadHome, panelUrl); } catch (e) { console.error(`[${SERVICE_NAME}] .panel-url error: ${e.message}`); }
+      if (wecomBridgeEnabled && bridgeToken) {
+        try {
+          wecomBridgeFile = writeWecomBridgeDiscovery(devLeadHome, { port: actualPort, host: BIND_HOST, token: bridgeToken }).path;
+        } catch (e) {
+          console.error(`[${SERVICE_NAME}] wecom-bridge.json error: ${e.message}`);
+        }
+      }
       console.log(`[${SERVICE_NAME}] listening on ${baseUrl}`);
     });
   }
 
   if (options.registerSignals !== false) { process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); }
-  return { server, shutdown, getPanelUrl: () => panelUrl, updateScheduler, kernelClient };
+  return { server, shutdown, getPanelUrl: () => panelUrl, updateScheduler, kernelClient, wecomBridge, getWecomBridgeFile: () => wecomBridgeFile };
 }
 
 const argv1 = process.argv[1] ? resolvePath(process.argv[1]) : '';

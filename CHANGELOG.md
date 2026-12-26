@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **内置企微异步通知插件 `builtin.wecom-notifier` 与企微双向桥接文档（`plugins/builtin/wecom-notifier/`、`tests/test_wecom_notifier.py`、`docs/manual/05-ops-and-standards.md`）**：
+  - 新增零外部依赖内置 `notifier.v1` 插件 `builtin.wecom-notifier`（`dev-lead-plugin.json` + `bin/run.py`，`subprocess_stdio`、`fail_open`），订阅 `decision_created`、`task_completed`、`task_stalled` 与 `patrol_alert` 事件，并向面板「在途总览」贡献 `wecom-notifier-health` 状态卡与 `test_ping` 白名单动作。
+  - 运行时按需读取本机 `~/.config/workbuddy-app-tools/wecom.json`（支持 `DEV_LEAD_WECOM_CONFIG` / `WB_WECOM_CONFIG_DIR` / `DEV_LEAD_WECOM_IPC_URL` 与 `DEV_LEAD_WECOM_NOTIFY=0` 覆写），配置或 `ipc_token` 缺失时礼貌返回 `skipped` 且不触发熔断；强制校验回环地址（仅放行 `127.0.0.1` / `localhost` / `::1`）防止 SSRF 与凭据泄漏；通过 `urllib.request.ProxyHandler({})` 绕过系统代理直连本机 `/v1/send/report`（`format: "markdown"`），自动剥离 KaTeX 语法、按 UTF-8 字节安全截断至 ≤ 4000 字节，并对所有异常文案脱敏抹除 `ipc_token`。
+  - 新增 `tests/test_wecom_notifier.py`（本地 `ThreadingHTTPServer` 桩服务验证 Bearer 鉴权、代理绕过、非回环拦截、配置缺失 `skipped`、CJK/Emoji 超长 UTF-8 截断、token 脱敏，以及隔离 `--home` 下 `plugin sync` / `plugin doctor` / `pump_events` / `test_ping` 闭环），并同步更新 `docs/manual/05-ops-and-standards.md` 的企微双向桥接与插件清单说明。
+
 - **记忆候选晋升、连续失败换思路、Teardown 租约核对与派单审查纪律（`core/memory.py`、`core/watchdog.py`、`core/store.py`、`core/verification.py`、`skills/dev-lead/SKILL.md`）**：
   - **记忆 `candidate` 候选态与显式晋升**：`core/utils.py` 与 `core/schema.py`（自动无损兼容迁移存量 v5 `memories` 表约束）允许 `"candidate"` 状态；`distill_task_memory` 默认写入 `"candidate"`（传 `auto_promote=True` 可直接生效），`search_memories` 默认仅召回 `active`（传 `include_candidates=True` 可检索候选）；新增 `promote_memory`（`candidate` → `active`）与 `reject_memory`（`candidate` → `archived`），CLI `core/cli.py memory` 新增 `promote`/`reject`/`candidates` 与 `distill --auto-promote`，MCP `devlead_memory_add` 支持可选 `candidate: boolean`。
   - **连续失败换思路提示**：`core/store_runs.py` 在 `finish_run(status="failed")` 与跨 `start_run` 间连续记录失败次数（`succeeded` 或 `progress` 时清零）；`core/watchdog.py` 在最新 `task_runs.consecutive_errors >= 2` 时附带 `"pivotRecommended": true` 与人话 `pivotHint`（`>= 3` 提示先列出已排除路径再续派），`< 2` 时保持零噪音。

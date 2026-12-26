@@ -472,6 +472,7 @@ class TestStagedHygiene(unittest.TestCase):
             "certs/server.pem",
             "secrets/signing.key",
             ".pending-ack.json",
+            "wecom-bridge.json",
             "nested/.DS_Store",
             "keys/id_ed25519",
         ]

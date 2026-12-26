@@ -41,6 +41,7 @@ FORBIDDEN_STAGED_BASENAMES: frozenset[str] = frozenset(
         ".owner.json",
         ".env",
         ".panel-url",
+        "wecom-bridge.json",
         ".snooze.json",
         ".pending-ack.json",
         ".install-meta.json",

@@ -273,6 +273,10 @@ export function createKernelClient({
     return execKernel(args);
   }
 
+  function listInstances() {
+    return execKernel(['instance', 'list']);
+  }
+
   async function getOwner(leadName) {
     if (!isValidInstanceName(leadName)) return null;
     const res = await execKernel(['instance', 'get-owner', `--name=${leadName}`]);
@@ -380,6 +384,7 @@ export function createKernelClient({
     execKernel,
     getDecisionsSnapshot,
     getOverviewSnapshot,
+    listInstances,
     getOwner,
     submitDecision,
     undoDecision,

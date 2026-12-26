@@ -65,8 +65,21 @@
 | `DEV_LEAD_CODEX_CLI_DISPATCH` / `DEV_LEAD_CODEX_BIN` / `DEV_LEAD_CODEX_WAKEUP_ARGS` | `0` / `codex` / 空 | 设为 `1` 时，写入 SQLite `inbox` 后以非阻塞方式唤醒 `codex exec resume --skip-git-repo-check --dangerously-bypass-hook-trust <id> ...` |
 | `DEV_LEAD_DISABLE_ASYNC_PUMP` | `0` | 设为 `1` 时关闭 `append_event` 提交后自动拉起的短命异步事件泵 |
 | `DEV_LEAD_WEBHOOK_URL` / `DEV_LEAD_WEBHOOK_KIND` / `DEV_LEAD_WEBHOOK_SECRET` | 无 / `auto` / 无 | `builtin.webhook-notifier` 通知目标地址、通道类型（`feishu`/`slack`/`generic`）与签名密钥 |
+| `WB_WECOM_CONFIG_DIR` / `DEV_LEAD_WECOM_CONFIG` / `DEV_LEAD_WECOM_IPC_URL` / `DEV_LEAD_WECOM_NOTIFY` | `~/.config/workbuddy-app-tools` / 空 / `wecom.json` / 开启 | `builtin.wecom-notifier` 企微配置目录/文件路径覆写、回环 IPC 地址覆写，以及设为 `0` 关闭推送 |
+| `DEV_LEAD_WECOM_TARGET_LEAD` | `大总管`（自动回退首个 `meta` 实例） | Sidecar 企微入站桥接（`/_sidecar/wecom/inbound`）默认路由的目标大管家实例名 |
 | `DEV_LEAD_GITHUB_REPOS` / `DEV_LEAD_STALE_PR_HOURS` / `DEV_LEAD_GH_BIN` | 无 / `24` / `gh` | `builtin.github-intake` 同步目标仓库、滞留 PR 小时阈值与 `gh` 可执行路径 |
 | `DEV_LEAD_PATROL_REPO` | 当前工作区 | `builtin.repo-health-patrol` 巡检的目标仓库路径 |
+
+### 企微双向桥接与 `builtin.wecom-notifier` 异步通知
+
+当你在本机运行 `wb-wecom` 长连接网关时，可同时打通企微入站指令与主动推送提醒，且无需把任何密钥写入 `dev-lead` 数据库或插件配置：
+
+- **入站桥接（Sidecar `/_sidecar/wecom/inbound`）**：在 Antigravity 宿主环境下启动面板 Sidecar 时，会自动以 `0600` 权限向 `~/.local/share/dev-lead/wecom-bridge.json` 写入本机监听地址与独立随机 32 字节 `bridgeToken`（仅授权该入站端点，与面板 `uiToken` 隔离）。`wb-wecom` 收到企微消息后携带 `Authorization: Bearer <token>` 转发至该端点，Sidecar 立即返回 `202 Accepted` 并在后台按会话串行注入目标大管家，等待本轮完成后剥离 KaTeX 语法并通过本机 `wb-wecom` IPC 回推纯 Markdown 回复。
+- **主动出站通知（`builtin.wecom-notifier`）**：通过 `core/cli.py plugin sync` 自动注册为内置 `notifier.v1` 插件，按事件游标异步订阅 `decision_created`、`task_completed`、`task_stalled` 与 `patrol_alert`：
+  - 运行时按需读取 `~/.config/workbuddy-app-tools/wecom.json` 中的 `ipc_host`、`ipc_port` 与 `ipc_token`（配置或 `ipc_token` 缺失时礼貌返回 `skipped`，不报错也不触发熔断）；
+  - 仅放行回环地址（`127.0.0.1`、`localhost`、`::1`），直接拒绝公网或局域网目标以防 `ipc_token` 外泄；
+  - 使用标准库 `urllib.request.ProxyHandler({})` 绕过系统代理直连本机 `/v1/send/report`（`format: "markdown"`），自动剥离 KaTeX 公式并按 UTF-8 字节安全截断至 ≤ 4000 字节；
+  - 所有异常文案自动脱敏抹除 `ipc_token`，面板「在途总览」挂载 `wecom-notifier-health` 状态卡并支持白名单 `test_ping` 连通性测试。
 
 ### 私有共享协调服务（`core/hub.py`）与增量 Outbox 同步
 
@@ -259,7 +272,7 @@ python3 core/cli.py plugin uninstall local.daily-brief --purge-data
 
 ### 零历史豁免单文件行数上限、插件清单机检与三道门禁
 
-全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端全部源码文件严格 **≤ 1000 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **13 份 `dev-lead-plugin.json` 清单**（含 `contributes.syncBackends` 字段校验）。克隆仓库后执行一次即可启用本地门禁：
+全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端全部源码文件严格 **≤ 1000 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **14 份 `dev-lead-plugin.json` 清单**（含 `contributes.syncBackends` 字段校验）。克隆仓库后执行一次即可启用本地门禁：
 
 ```bash
 git config core.hooksPath .githooks
@@ -269,5 +282,5 @@ git config core.hooksPath .githooks
 |---|---|
 | **`.githooks/pre-commit`** | 运行 `scripts/check-standards.py --staged`，阻断 `.owner`、`.owner.json`、`.env`、`*.pem`、`*.key` 等敏感/运行态文件、> 1 MiB 大文件、Shell CRLF 换行，并对暂存 Shell 脚本执行 `bash -n`。 |
 | **`.githooks/commit-msg`** | 运行 `scripts/check-standards.py --commit-msg`，校验 Conventional Commits 标题格式。 |
-| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、四处版本号强一致及插件 `minKernelVersion`、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、全仓源码 ≤ 1000 行零豁免上限、13 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
+| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、四处版本号强一致及插件 `minKernelVersion`、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、全仓源码 ≤ 1000 行零豁免上限、14 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
 | **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（含插件清单与提交范围检查）、全部 7 份 Shell 脚本 `bash -n`、3 份面板 JSON 清单校验、双页官网构建烟雾测试、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |
