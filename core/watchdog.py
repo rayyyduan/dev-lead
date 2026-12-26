@@ -504,6 +504,7 @@ def evaluate_instance_health(
             "healthObservation": health_obs,
             "lastSeenMs": last_seen_ms,
             "currentRunId": str((latest_run or {}).get("run_id") or task.get("current_run_id") or "") or None,
+            "lastError": str((latest_run or {}).get("last_error") or ""),
             "lifecycleState": str(task.get("lifecycle_state") or "running"),
             "taskType": str(task.get("task_type") or "general"),
             "verificationLevel": str(task.get("verification_level") or "UNVERIFIED"),

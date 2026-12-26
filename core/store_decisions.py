@@ -186,6 +186,28 @@ def create_decision(
             ts_ms=ts,
             bump=False,
         )
+        append_outbox_event(
+            conn,
+            entity_type="decision",
+            entity_id=stable_id,
+            op="created",
+            payload={
+                "leadName": lead,
+                "decisionId": dec_code,
+                "key": f"{lead}::{dec_code}",
+                "title": clean_title,
+                "body": body_text,
+                "bodyLines": lines,
+                "issueId": str(issue_id or "").strip(),
+                "issueUrl": str(issue_url or "").strip(),
+                "options": options or [],
+                "evidences": evidences or [],
+                "status": "pending",
+                "version": 1,
+                "sinceMs": int(since_ms) if since_ms is not None else ts,
+            },
+            created_at_ms=ts,
+        )
         bump_rev(conn, home)
         if project:
             schedule_projection(conn, home, lead)
@@ -224,10 +246,28 @@ def update_decision(
                 vals.append(jdumps(fields[key]))
         vals.append(row["id"])
         conn.execute(f"UPDATE decisions SET {', '.join(sets)} WHERE id = ?", vals)
+        updated = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
+        append_outbox_event(
+            conn,
+            entity_type="decision",
+            entity_id=str(row["id"]),
+            op="updated",
+            payload={
+                "leadName": updated["lead_name"],
+                "decisionId": updated["decision_id"],
+                "key": f"{updated['lead_name']}::{updated['decision_id']}",
+                "title": updated["title"],
+                "body": updated["body"],
+                "bodyLines": jloads(updated["body_lines_json"], []),
+                "options": jloads(updated["options_json"], []),
+                "status": updated["status"],
+                "version": int(updated["version"] or 1),
+            },
+            created_at_ms=ts,
+        )
         bump_rev(conn, home)
         if project:
             schedule_projection(conn, home, row["lead_name"])
-        updated = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
     return row_to_decision(updated)
 
 
@@ -267,10 +307,28 @@ def resolve_decision(
             (next_delivery_state, ts, row["id"]),
         )
         _consume_compat_inbox_for_decision(conn, row["lead_name"], row["decision_id"], ts)
+        updated = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
+        append_outbox_event(
+            conn,
+            entity_type="decision",
+            entity_id=str(row["id"]),
+            op=status,
+            payload={
+                "leadName": updated["lead_name"],
+                "decisionId": updated["decision_id"],
+                "key": f"{updated['lead_name']}::{updated['decision_id']}",
+                "title": updated["title"],
+                "status": updated["status"],
+                "version": int(updated["version"] or 1),
+                "deliveryState": updated["delivery_state"],
+                "resolvedOption": updated["resolved_option"],
+                "resolvedNote": updated["resolved_note"],
+            },
+            created_at_ms=ts,
+        )
         bump_rev(conn, home)
         if project:
             schedule_projection(conn, home, row["lead_name"])
-        updated = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
     return row_to_decision(updated)
 
 

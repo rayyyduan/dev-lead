@@ -256,10 +256,25 @@ def upsert_instance(
                     clean_name,
                 ),
             )
+        row = conn.execute("SELECT * FROM instances WHERE name = ?", (clean_name,)).fetchone()
+        append_outbox_event(
+            conn,
+            entity_type="instance",
+            entity_id=clean_name,
+            op="upserted",
+            payload={
+                "leadName": clean_name,
+                "name": clean_name,
+                "role": row["role"],
+                "scope": row["scope"],
+                "header": row["header"],
+                "updatedAtMs": ts,
+            },
+            created_at_ms=ts,
+        )
         bump_rev(conn, home)
         if project:
             schedule_projection(conn, home, clean_name)
-        row = conn.execute("SELECT * FROM instances WHERE name = ?", (clean_name,)).fetchone()
     return _row_to_instance(row)
 
 
@@ -541,10 +556,30 @@ def update_task(
         vals.append(task_id)
         conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
         conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, row["lead_name"]))
+        updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        append_outbox_event(
+            conn,
+            entity_type="task",
+            entity_id=task_id,
+            op="updated",
+            epoch=int(lease_epoch or 0),
+            expected_revision=str(updated["revision"] or ""),
+            payload={
+                "leadName": updated["lead_name"],
+                "code": updated["code"],
+                "title": updated["title"],
+                "status": updated["status"],
+                "lifecycleState": updated["lifecycle_state"],
+                "taskType": updated["task_type"],
+                "verificationLevel": updated["verification_level"],
+                "summaryPath": updated["summary_path"],
+                "updatedAtMs": ts,
+            },
+            created_at_ms=ts,
+        )
         bump_rev(conn, home)
         if project:
             schedule_projection(conn, home, row["lead_name"])
-        updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return _row_to_task(updated)
 
 

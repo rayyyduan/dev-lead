@@ -716,6 +716,9 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
         return _cmd_policy(home, args)
     if cmd == "doctor":
         return _cmd_doctor(home, args)
+    if cmd == "hub":
+        from .cli_hub_handlers import handle_hub_command
+        return handle_hub_command(home, args)
     if cmd == "plugin":
         from .cli_plugin_handlers import handle_plugin_command
         return handle_plugin_command(home, args)
