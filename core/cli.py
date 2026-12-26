@@ -19,6 +19,7 @@ if __package__ in (None, ""):
 from .cli_handlers import dispatch_cli_command
 from .cli_plugin_handlers import register_plugin_subparser
 from .cli_sync_handlers import register_sync_subparser
+from .errors import classify_error_code
 from .utils import DEFAULT_HARNESS, configure_utf8_stdio, resolve_home
 
 
@@ -85,6 +86,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workspace", default=None)
     p.add_argument("--monitor", action="append", default=None)
     p.add_argument("--key-decision", action="append", default=None)
+    p.add_argument("--add-key-decision", action="append", default=None)
+    p.add_argument("--replace-key-decisions", action="store_true", default=False)
     rules_group = p.add_mutually_exclusive_group()
     rules_group.add_argument("--rules", default=None)
     rules_group.add_argument("--rules-file", default=None)
@@ -185,7 +188,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        err_payload: dict[str, object] = {
+            "ok": False,
+            "errorCode": classify_error_code(exc),
+            "error": str(exc),
+        }
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict) and details:
+            err_payload["details"] = details
+        print(json.dumps(err_payload, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

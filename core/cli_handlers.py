@@ -157,13 +157,25 @@ def _cmd_instance(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 rules_md = sys.stdin.read()
             else:
                 rules_md = Path(rules_file).expanduser().read_text(encoding="utf-8")
+        replace_kd = bool(getattr(args, "replace_key_decisions", False))
+        add_kd_args = getattr(args, "add_key_decision", None)
+        kd_args = getattr(args, "key_decision", None)
+        if replace_kd and add_kd_args is not None:
+            raise ValueError("--add-key-decision and --replace-key-decisions are mutually exclusive")
+        key_decisions_param: list[str] | None = None
+        add_key_decisions_param: list[str] | None = None
+        if replace_kd:
+            key_decisions_param = list(kd_args) if kd_args is not None else []
+        elif add_kd_args is not None or kd_args is not None:
+            add_key_decisions_param = [*(add_kd_args or []), *(kd_args or [])]
         inst = upsert_instance(
             conn, home, args.name, role=args.role, scope=args.scope,
             repos=_split_csv(args.repo) if args.repo is not None else None,
             keywords=_split_csv(args.keyword) if args.keyword is not None else None,
             header=args.header, workspace=args.workspace,
             monitors=args.monitor if args.monitor is not None else None,
-            key_decisions=args.key_decision if args.key_decision is not None else None,
+            key_decisions=key_decisions_param,
+            add_key_decisions=add_key_decisions_param,
             rules_md=rules_md,
         )
         return {"ok": True, "instance": inst}

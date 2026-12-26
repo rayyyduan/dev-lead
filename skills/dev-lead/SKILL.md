@@ -95,7 +95,7 @@ description: >-
 
 1. **收到新任务 / 派发执行者**：调用 `python3 core/cli.py task create --lead <lead> --code T17-1 --title "..." --agent-id <ID> [--model-tier flash] [--ext-ref <ref>] [--depends-on T16] --started-at "YYYY-MM-DD HH:MM" --summary-path reports/T17-1.summary.md`；调查完成后保留任务号，替换执行者用 `task update`，完成交付用 `task complete` / `task delete`。
 2. **需要用户拍板（先入账再提问、回复必带 `P#`）**：严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」先调 `python3 core/cli.py decision create --lead <lead> --title "..." --body "..." --opt "A*: ..." --opt "B: ..."`（省略 `--decision-id` 时按当前实例历史最大 `P<n>` 自动分配下一个 `P#`，也兼容 `--options-json` / `--evidences-json`），拿到真实 `P#` 编号后再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）。**待拍板永不因时间久或条数多而被自动淘汰**，仅在用户决策或作废后通过 `decision resolve` / `decision delete` 移除。收到来自决策面板的 `[拍板 <id> · <标题>] ...` 消息时，精准按用户结论推进执行，并立即调 `decision resolve`、必要时同步记入关键决策。首次出现待拍板且侧栏面板已启用时，可在回复末尾轻附一次 `[Dev Lead](sidecar://dev-lead-panel/panel/)`。
-3. **用户拍板或拒绝方案**：通过 `python3 core/cli.py instance upsert --name <lead> --key-decision "..."` 沉淀关键决策，防止旧方案反复冒头。
+3. **用户拍板或拒绝方案**：通过 `python3 core/cli.py instance upsert --name <lead> --add-key-decision "..."` 追加并去重沉淀关键决策，防止旧方案反复冒头（`--key-decision` 默认也安全追加，仅在显式传 `--replace-key-decisions` 时整体替换）。
 4. **用户提出长期偏好、本机红线或单管家专属角色**：通用习惯写入全局 `preferences.md`（可云同步）；本机受保护设备 UDID、本地路径或本机覆写写入 `local.md`（永不云同步）；项目共享规范写入仓库根 `.dev-lead.md`（个人习惯放 `.dev-lead.local.md`，已 gitignore）；单大管家专属角色与审查规则通过 `python3 core/cli.py instance upsert --name <lead> --rules "..."`（或 `--rules-file`）写入内核并自动投影至 `state.md`。
 5. **后台监听变更**：通过 `python3 core/cli.py instance upsert --name <lead> --monitor "..."` 记入环境与监听（不搞系统常驻守护进程）；会话重启或换窗口时按此恢复。
 6. **完成交付**：确认合入、清理 worktree 并释放设备后，调用 `python3 core/cli.py task complete --task-id <id>` 关闭任务，保持只读投影 `state.md` 精炼清晰。

@@ -171,7 +171,7 @@ class TestSchemaAndProjection(unittest.TestCase):
             "https://gitlab.com/Group/Repo/-/merge_requests/99/diffs": "gitlab:group/repo!99",
             "https://cnb.cool/Org/Repo/-/issues/88": "cnb:org/repo#88",
             "https://cnb.cool/Org/Repo/-/pulls/88": "cnb:org/repo!88",
-            "Owner/Repo#123": "owner/repo#123",
+            "Owner/Repo#123": "github:owner/repo#123",
             "Owner/Repo!45": "owner/repo!45",
             "Issue #42": "#42",
             "#42": "#42",

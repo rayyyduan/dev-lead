@@ -10,7 +10,7 @@ from typing import Any
 
 from .projection import render_state_md
 from .schema import bump_rev, tx
-from .store_comms import record_sync_tombstone
+from .store_comms import append_event as _append_event_raw, record_sync_tombstone
 from .utils import (
     PENDING_ACK_TTL_MS,
     compute_snooze_until_ms,
@@ -136,10 +136,32 @@ def create_decision(
             ),
         )
         conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, lead))
+        _append_event_raw(
+            conn,
+            home,
+            lead,
+            "decision_created",
+            {
+                "id": stable_id,
+                "decisionId": dec_code,
+                "key": f"{lead}::{dec_code}",
+                "title": clean_title,
+                "issueId": str(issue_id or "").strip(),
+                "optionCount": len(options or []),
+            },
+            ts_ms=ts,
+            bump=False,
+        )
         bump_rev(conn, home)
         if project:
             render_state_md(conn, home, lead)
         row = conn.execute("SELECT * FROM decisions WHERE id = ?", (stable_id,)).fetchone()
+    if not conn.in_transaction:
+        try:
+            from .plugins.pump import trigger_async_pump
+            trigger_async_pump(home, conn=conn)
+        except Exception:
+            pass
     return row_to_decision(row)
 
 
@@ -221,7 +243,7 @@ def delete_decision(
             return False
         del_ts = max(now_ms(), int(row["updated_at_ms"] or 0))
         conn.execute("DELETE FROM decisions WHERE id = ?", (row["id"],))
-        record_sync_tombstone(conn, "decision", f"{row['lead_name']}::{row['decision_id']}", deleted_at_ms=del_ts)
+        record_sync_tombstone(conn, "decision", str(row["id"]), deleted_at_ms=del_ts)
         bump_rev(conn, home)
         if project:
             render_state_md(conn, home, row["lead_name"])

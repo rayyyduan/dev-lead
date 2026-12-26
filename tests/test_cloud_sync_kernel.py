@@ -390,10 +390,10 @@ class TestCloudSyncKernel(unittest.TestCase):
             core.create_task(conn_b, self.home_b, "alpha", "共享任务", task_id="t-shared", status="done", created_at_ms=1500)
 
             # Decision: A resolved D-1 earlier, B still pending & snoozed later -> resolved must NEVER roll back!
-            d_a = core.create_decision(conn_a, self.home_a, "alpha", "上线窗口", decision_id="D-1")
+            d_a = core.create_decision(conn_a, self.home_a, "alpha", "上线窗口", decision_id="D-1", id="dec-shared-d1")
             core.resolve_decision(conn_a, self.home_a, d_a["id"], selected_option="今晚发版")
             conn_a.execute("UPDATE decisions SET updated_at_ms = 2000, resolved_at_ms = 2000 WHERE id = ?", (d_a["id"],))
-            d_b = core.create_decision(conn_b, self.home_b, "alpha", "上线窗口", decision_id="D-1")
+            d_b = core.create_decision(conn_b, self.home_b, "alpha", "上线窗口", decision_id="D-1", id="dec-shared-d1")
             conn_b.execute("UPDATE decisions SET updated_at_ms = 5000, snoozed_until_ms = 9000 WHERE id = ?", (d_b["id"],))
 
             # Inbox: same id consumed on B, unread on A -> monotonic consumed_at_ms
@@ -498,9 +498,9 @@ class TestCloudSyncKernel(unittest.TestCase):
                 core.upsert_instance(c, h, "alpha", updated_at_ms=1000)
                 core.upsert_instance(c, h, "to-drop", updated_at_ms=1000)
                 core.create_task(c, h, "alpha", "要删的任务", task_id="t-drop", created_at_ms=1000)
-                core.create_decision(c, h, "alpha", "要删的拍板", decision_id="D-drop")
+                core.create_decision(c, h, "alpha", "要删的拍板", decision_id="D-drop", id="dec-drop-1")
                 c.execute("UPDATE tasks SET updated_at_ms = 1000 WHERE id = 't-drop'")
-                c.execute("UPDATE decisions SET updated_at_ms = 1000 WHERE decision_id = 'D-drop'")
+                c.execute("UPDATE decisions SET updated_at_ms = 1000 WHERE id = 'dec-drop-1'")
 
             # Delete on A
             self.assertTrue(core.delete_task(conn_a, self.home_a, "t-drop"))
@@ -509,7 +509,7 @@ class TestCloudSyncKernel(unittest.TestCase):
 
             tombs = list_sync_tombstones(conn_a)
             self.assertEqual({(t["kind"], t["key"]) for t in tombs}, {
-                ("instance", "to-drop"), ("task", "t-drop"), ("decision", "alpha::D-drop"),
+                ("instance", "to-drop"), ("task", "t-drop"), ("decision", "dec-drop-1"),
             })
 
             # Stale snapshot from B must NOT resurrect deleted records on A
@@ -922,8 +922,8 @@ class TestCloudSyncKernel(unittest.TestCase):
                 core.upsert_instance(c, h, "lead2", updated_at_ms=future_ms)
                 core.create_task(c, h, "lead1", "时钟偏移任务", task_id="t-skew", created_at_ms=future_ms)
                 c.execute("UPDATE tasks SET updated_at_ms = ? WHERE id = 't-skew'", (future_ms,))
-                core.create_decision(c, h, "lead1", "时钟偏移决议", decision_id="D-skew")
-                c.execute("UPDATE decisions SET updated_at_ms = ? WHERE decision_id = 'D-skew'", (future_ms,))
+                core.create_decision(c, h, "lead1", "时钟偏移决议", decision_id="D-skew", id="dec-skew-1")
+                c.execute("UPDATE decisions SET updated_at_ms = ? WHERE id = 'dec-skew-1'", (future_ms,))
                 core.create_task(c, h, "lead1", "将被移交并级联删除", task_id="t-handoff", created_at_ms=1000)
                 c.execute("UPDATE tasks SET updated_at_ms = 1000 WHERE id = 't-handoff'")
                 core.enqueue_inbox(c, h, "lead2", "旧实例收件箱消息", entry_id="inb-old-lead2", created_at_ms=1500)

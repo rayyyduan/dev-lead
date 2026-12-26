@@ -23,7 +23,7 @@ from .store_decisions import (
     resolve_decision, set_pending_ack, snooze_decision, unsnooze_decision, update_decision,
 )
 from .utils import (
-    DEFAULT_HARNESS, ROLE_LEAD, is_valid_instance_name, jdumps, jloads,
+    DEFAULT_HARNESS, ROLE_LEAD, ext_refs_match, is_valid_instance_name, jdumps, jloads,
     ms_to_local_minute, normalize_ext_ref, normalize_harness, normalize_role, now_ms,
 )
 
@@ -99,6 +99,18 @@ def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _merge_key_decisions(existing: list[str], additions: list[str]) -> list[str]:
+    """Prepend new key decisions and deduplicate while preserving existing history."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for raw in (*additions, *existing):
+        clean = str(raw or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            merged.append(clean)
+    return merged
+
+
 def upsert_instance(
     conn: sqlite3.Connection,
     home: str | Path,
@@ -112,6 +124,7 @@ def upsert_instance(
     workspace: str | None = None,
     monitors: list[str] | None = None,
     key_decisions: list[str] | None = None,
+    add_key_decisions: list[str] | None = None,
     rules_md: str | None = None,
     updated_at_text: str | None = None,
     updated_at_ms: int | None = None,
@@ -120,10 +133,17 @@ def upsert_instance(
     clean_name = str(name or "").strip()
     if not is_valid_instance_name(clean_name):
         raise ValueError(f"Invalid instance name: {name!r}")
+    if key_decisions is not None and add_key_decisions is not None:
+        raise ValueError("key_decisions and add_key_decisions cannot be passed together")
     ts = now_ms() if updated_at_ms is None else int(updated_at_ms)
     with tx(conn):
         existing = conn.execute("SELECT * FROM instances WHERE name = ?", (clean_name,)).fetchone()
         if existing is None:
+            initial_kd = (
+                _merge_key_decisions([], add_key_decisions)
+                if add_key_decisions is not None
+                else [str(x).strip() for x in (key_decisions or []) if str(x).strip()]
+            )
             conn.execute(
                 """
                 INSERT INTO instances (
@@ -140,7 +160,7 @@ def upsert_instance(
                     (header or "").strip(),
                     (workspace or "").strip(),
                     jdumps(monitors or []),
-                    jdumps(key_decisions or []),
+                    jdumps(initial_kd),
                     (rules_md or "").strip(),
                     (updated_at_text or ms_to_local_minute(ts)).strip(),
                     ts,
@@ -149,6 +169,14 @@ def upsert_instance(
             )
         else:
             existing_rules = str(existing["rules_md"] or "") if "rules_md" in existing.keys() else ""
+            if key_decisions is not None:
+                next_kd_json = jdumps([str(x).strip() for x in key_decisions if str(x).strip()])
+            elif add_key_decisions is not None:
+                cur_kd = jloads(existing["key_decisions_json"], [])
+                cur_list = [str(x) for x in cur_kd] if isinstance(cur_kd, list) else []
+                next_kd_json = jdumps(_merge_key_decisions(cur_list, add_key_decisions))
+            else:
+                next_kd_json = existing["key_decisions_json"]
             conn.execute(
                 """
                 UPDATE instances SET
@@ -165,7 +193,7 @@ def upsert_instance(
                     header.strip() if header is not None else existing["header"],
                     workspace.strip() if workspace is not None else existing["workspace"],
                     jdumps(monitors) if monitors is not None else existing["monitors_json"],
-                    jdumps(key_decisions) if key_decisions is not None else existing["key_decisions_json"],
+                    next_kd_json,
                     rules_md.strip() if rules_md is not None else existing_rules,
                     updated_at_text.strip() if updated_at_text is not None else ms_to_local_minute(ts),
                     ts,
@@ -197,13 +225,13 @@ def delete_instance(conn: sqlite3.Connection, home: str | Path, name: str) -> bo
             return False
         base_now = now_ms()
         task_rows = conn.execute("SELECT id, updated_at_ms FROM tasks WHERE lead_name = ?", (clean_name,)).fetchall()
-        dec_rows = conn.execute("SELECT decision_id, updated_at_ms FROM decisions WHERE lead_name = ?", (clean_name,)).fetchall()
+        dec_rows = conn.execute("SELECT id, decision_id, updated_at_ms FROM decisions WHERE lead_name = ?", (clean_name,)).fetchall()
         inbox_max = conn.execute("SELECT COALESCE(MAX(created_at_ms), 0) FROM inbox WHERE lead_name = ?", (clean_name,)).fetchone()[0]
         child_entries: list[tuple[str, str, int]] = [
             ("task", str(r["id"]), max(base_now, int(r["updated_at_ms"] or 0))) for r in task_rows
         ]
         child_entries.extend(
-            ("decision", f"{clean_name}::{r['decision_id']}", max(base_now, int(r["updated_at_ms"] or 0))) for r in dec_rows
+            ("decision", str(r["id"]), max(base_now, int(r["updated_at_ms"] or 0))) for r in dec_rows
         )
         inst_ts = max(
             base_now,
@@ -295,13 +323,15 @@ def create_task(
     started_at_ms: int | None = None,
     started_source: str = "unknown",
     created_at_ms: int | None = None,
+    repo: str | None = None,
+    bump: bool = True,
     project: bool = True,
 ) -> dict[str, Any]:
     clean_title = str(title or "").strip()
     if not clean_title:
         raise ValueError("Task title must not be empty")
     tid = (task_id or "").strip() or f"t-{uuid.uuid4().hex[:10]}"
-    norm_ref = normalize_ext_ref(ext_ref) if ext_ref else None
+    norm_ref = normalize_ext_ref(ext_ref, repo=repo) if ext_ref else None
     ts = now_ms() if created_at_ms is None else int(created_at_ms)
     eff_source = started_source if started_at_ms is None else (started_source if started_source != "unknown" else "explicit")
     lead = lead_name.strip()
@@ -322,7 +352,8 @@ def create_task(
             ),
         )
         conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, lead))
-        bump_rev(conn, home)
+        if bump:
+            bump_rev(conn, home)
         if project:
             render_state_md(conn, home, lead)
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
@@ -371,7 +402,32 @@ def update_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, pro
 
 
 def complete_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, status: str = "done", project: bool = True) -> dict[str, Any] | None:
-    return update_task(conn, home, task_id, status=status, project=project)
+    updated: dict[str, Any] | None = None
+    with tx(conn):
+        updated = update_task(conn, home, task_id, status=status, project=project)
+        if updated is not None:
+            _append_event_raw(
+                conn,
+                home,
+                updated["lead_name"],
+                "task_completed",
+                {
+                    "taskId": updated["id"],
+                    "code": updated["code"],
+                    "title": updated["title"],
+                    "status": updated["status"],
+                    "extRef": updated["ext_ref"],
+                },
+                ts_ms=updated["updated_at_ms"],
+                bump=False,
+            )
+    if updated is not None and not conn.in_transaction:
+        try:
+            from .plugins.pump import trigger_async_pump
+            trigger_async_pump(home, conn=conn)
+        except Exception:
+            pass
+    return updated
 
 
 def delete_task(conn: sqlite3.Connection, home: str | Path, task_id: str, *, project: bool = True) -> bool:
@@ -394,12 +450,26 @@ def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
     return _row_to_task(row) if row is not None else None
 
 
-def get_active_task_by_ext_ref(conn: sqlite3.Connection, ext_ref: str) -> dict[str, Any] | None:
-    norm = normalize_ext_ref(ext_ref)
+def get_active_task_by_ext_ref(
+    conn: sqlite3.Connection,
+    ext_ref: str,
+    *,
+    repo: str | None = None,
+) -> dict[str, Any] | None:
+    norm = normalize_ext_ref(ext_ref, repo=repo)
     if not norm:
         return None
     row = conn.execute("SELECT * FROM tasks WHERE ext_ref = ? AND status = 'active'", (norm,)).fetchone()
-    return _row_to_task(row) if row is not None else None
+    if row is not None:
+        return _row_to_task(row)
+    # Backward compatibility for legacy unprefixed rows (e.g. `owner/repo#123` stored prior to canonicalization).
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE status = 'active' AND ext_ref IS NOT NULL AND ext_ref != ''"
+    ).fetchall()
+    for cand in rows:
+        if ext_refs_match(norm, str(cand["ext_ref"] or "")):
+            return _row_to_task(cand)
+    return None
 
 
 def list_tasks(conn: sqlite3.Connection, lead_name: str | None = None, *, status: str | None = None) -> list[dict[str, Any]]:

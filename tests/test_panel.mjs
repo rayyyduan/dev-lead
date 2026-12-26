@@ -30,7 +30,11 @@ import { dirname, join, resolve } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createKernelClient } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/kernel-client.mjs';
+import {
+  createKernelClient,
+  ERROR_CODE_TO_HTTP_STATUS,
+  inferStatusCode,
+} from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/kernel-client.mjs';
 import { createRevWatcher } from '../plugins/dev-lead-panel/sidecars/panel/lib/infra/rev-watcher.mjs';
 import { computeSnoozeUntilMs, formatDecisionMessage, startServer } from '../plugins/dev-lead-panel/sidecars/panel/server.mjs';
 
@@ -980,6 +984,38 @@ finally:
     } finally {
       started?.shutdown();
       rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('kernel-client maps structured errorCode directly to HTTP status codes without regex guessing', async () => {
+    assert.equal(inferStatusCode('opaque message', false, 'DECISION_CONFLICT'), 409);
+    assert.equal(inferStatusCode('opaque message', false, 'OWNER_CHANGED'), 403);
+    assert.equal(inferStatusCode('opaque message', false, 'EVIDENCE_MISSING'), 400);
+    assert.equal(inferStatusCode('opaque message', false, 'LEASE_EXPIRED'), 409);
+    assert.equal(inferStatusCode('opaque message', false, 'NOT_FOUND'), 404);
+    assert.equal(inferStatusCode('opaque message', false, 'INVALID_ARGS'), 400);
+    assert.equal(inferStatusCode('opaque message', false, 'DUPLICATE'), 409);
+    assert.equal(inferStatusCode('opaque message', false, 'PLUGIN_UNAVAILABLE'), 403);
+    assert.equal(inferStatusCode('opaque message', false, 'TIMEOUT'), 504);
+    assert.equal(inferStatusCode('opaque message', true, 'INVALID_ARGS'), 504);
+    // Fallback only when errorCode is absent
+    assert.equal(inferStatusCode('Decision not found: P9', false, ''), 404);
+    assert.equal(ERROR_CODE_TO_HTTP_STATUS.DECISION_CONFLICT, 409);
+
+    // End-to-end real core/cli.py structured errorCode propagation
+    const tmp = mkdtempSync(join(tmpdir(), 'dev-lead-errcode-'));
+    try {
+      const client = createKernelClient({ devLeadHome: tmp });
+      await assert.rejects(
+        () => client.snoozeDecision({ lead: 'ghost', decisionId: 'P99', duration: '15m' }),
+        (err) => err.errorCode === 'NOT_FOUND' && err.statusCode === 404,
+      );
+      await assert.rejects(
+        () => client.snoozeDecision({ lead: 'ghost', decisionId: 'P99', duration: 'invalid-dur' }),
+        (err) => err.errorCode === 'INVALID_ARGS' && err.statusCode === 400,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

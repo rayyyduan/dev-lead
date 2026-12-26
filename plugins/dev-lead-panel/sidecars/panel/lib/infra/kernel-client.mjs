@@ -51,8 +51,33 @@ export function resolveCoreCliPath({ coreCliPath = '', devLeadHome = '', env = p
   return candidates[0];
 }
 
-function inferStatusCode(message, timedOut) {
+export const ERROR_CODE_TO_HTTP_STATUS = Object.freeze({
+  INVALID_ARGS: 400,
+  EVIDENCE_MISSING: 400,
+  SYNC_ENVELOPE_ERROR: 400,
+  SYNC_INTEGRITY_ERROR: 400,
+  SYNC_VERSION_UNSUPPORTED: 400,
+  FORBIDDEN: 403,
+  UNTRUSTED_PLUGIN: 403,
+  PLUGIN_UNAVAILABLE: 403,
+  OWNER_CHANGED: 403,
+  NOT_FOUND: 404,
+  DECISION_CONFLICT: 409,
+  DUPLICATE: 409,
+  LEASE_EXPIRED: 409,
+  DATA_DOWNGRADE: 409,
+  TIMEOUT: 504,
+  ETIMEDOUT: 504,
+  KERNEL_ERROR: 500,
+});
+
+export function inferStatusCode(message, timedOut, errorCode = '') {
   if (timedOut) return 504;
+  const normCode = String(errorCode || '').trim().toUpperCase();
+  if (normCode && Object.prototype.hasOwnProperty.call(ERROR_CODE_TO_HTTP_STATUS, normCode)) {
+    return ERROR_CODE_TO_HTTP_STATUS[normCode];
+  }
+  // Legacy fallback only when kernel did not provide a structured `errorCode`.
   const raw = String(message || '');
   const lower = raw.toLowerCase();
   if (
@@ -126,14 +151,18 @@ export function createKernelClient({
           const parsedErr = tryJson(errText);
           if (err) {
             const timedOut = Boolean(err.killed && err.signal);
+            const errorCode = timedOut
+              ? 'ETIMEDOUT'
+              : (parsedErr && typeof parsedErr.errorCode === 'string' && parsedErr.errorCode.trim()) || '';
             const msg = timedOut
               ? `Kernel RPC timed out after ${timeout}ms`
               : (parsedErr && parsedErr.error) || errText || err.message || 'Kernel RPC failed';
             reject(
               Object.assign(new Error(String(msg)), {
-                code: timedOut ? 'ETIMEDOUT' : typeof err.code === 'string' ? err.code : 'KERNEL_ERROR',
+                code: errorCode || (timedOut ? 'ETIMEDOUT' : typeof err.code === 'string' ? err.code : 'KERNEL_ERROR'),
+                errorCode: errorCode || undefined,
                 exitCode: typeof err.code === 'number' ? err.code : 1,
-                statusCode: inferStatusCode(msg, timedOut),
+                statusCode: inferStatusCode(msg, timedOut, errorCode),
                 stdout: outText,
                 stderr: errText,
               }),

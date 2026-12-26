@@ -103,7 +103,7 @@ def export_snapshot(conn: sqlite3.Connection, home: str | Path, *, now_ms_val: i
         "preferences": read_local_preferences(home_path),
         "instances": sorted((v for r in list_instances(conn) if (v := portable_instance_view(r)) is not None), key=lambda x: x["name"]),
         "tasks": sorted((v for r in list_tasks(conn) if (v := portable_task_view(r)) is not None), key=lambda x: x["id"]),
-        "decisions": sorted((v for r in list_decisions(conn, status=None) if (v := portable_decision_view(r)) is not None), key=lambda x: (x["lead_name"], x["decision_id"])),
+        "decisions": sorted((v for r in list_decisions(conn, status=None) if (v := portable_decision_view(r)) is not None), key=lambda x: (x["lead_name"], x["decision_id"], x["id"])),
         "inbox": sorted((v for r in _list_all_inbox(conn) if (v := portable_inbox_view(r)) is not None), key=lambda x: x["id"]),
         "tombstones": list_sync_tombstones(conn, now_ms_val=ref_ms),
     }
@@ -214,6 +214,20 @@ def _apply_plan_in_tx(
 
     for dec_pk in plan["deletedDecisions"]:
         conn.execute("DELETE FROM decisions WHERE id = ?", (dec_pk,))
+    # Temporarily re-key local decisions whose `(lead_name, decision_id)` changes so renumbering/swapping
+    # never trips `UNIQUE(lead_name, decision_id)` before all merged rows are written.
+    if plan["decisions"]:
+        existing_pairs = {
+            str(r["id"]): (str(r["lead_name"]), str(r["decision_id"]))
+            for r in conn.execute("SELECT id, lead_name, decision_id FROM decisions").fetchall()
+        }
+        for dec in plan["decisions"].values():
+            cur_pair = existing_pairs.get(str(dec["id"]))
+            if cur_pair is not None and cur_pair != (str(dec["lead_name"]), str(dec["decision_id"])):
+                conn.execute(
+                    "UPDATE decisions SET decision_id = ? WHERE id = ?",
+                    (f"__sync_tmp_{dec['id']}", dec["id"]),
+                )
     for dec in plan["decisions"].values():
         pending_ack_json = jdumps(dec["pending_ack"]) if (dec["status"] == "pending" and isinstance(dec.get("pending_ack"), dict)) else None
         conn.execute(
@@ -224,7 +238,8 @@ def _apply_plan_in_tx(
                 snoozed_until_ms, snooze_duration, pending_ack_json, resolved_option,
                 resolved_note, created_at_ms, updated_at_ms, resolved_at_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(lead_name, decision_id) DO UPDATE SET
+            ON CONFLICT(id) DO UPDATE SET
+                lead_name=excluded.lead_name, decision_id=excluded.decision_id,
                 title=excluded.title, body=excluded.body, body_lines_json=excluded.body_lines_json,
                 issue_id=excluded.issue_id, issue_url=excluded.issue_url,
                 options_json=excluded.options_json, evidences_json=excluded.evidences_json,

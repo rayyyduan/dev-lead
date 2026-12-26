@@ -29,7 +29,7 @@
       {
         "id": "webhook",
         "label": "Webhook 异步通知",
-        "eventTypes": ["decision_created", "decision_sent", "task_stalled", "patrol_alert"]
+        "eventTypes": ["decision_created", "decision_sent", "task_completed", "task_stalled", "patrol_alert"]
       }
     ],
     "panelSlots": [

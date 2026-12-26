@@ -17,6 +17,7 @@ from .directory import (
     list_lead_directory,
     match_leads,
 )
+from .errors import ERROR_DUPLICATE
 from .projection import render_state_md
 from .schema import bump_rev, open_db, tx
 from .store import (
@@ -25,6 +26,7 @@ from .store import (
     enqueue_inbox,
     get_active_task_by_ext_ref,
     get_instance,
+    get_task,
 )
 from .utils import ROLE_LEAD, ROLE_META, normalize_ext_ref, now_ms, resolve_home
 
@@ -34,6 +36,7 @@ __all__ = [
     "format_meta_directory",
     "handoff",
     "intake",
+    "intake_in_tx",
     "list_lead_directory",
     "match_leads",
 ]
@@ -57,6 +60,102 @@ def _pick_intake_lead(conn: sqlite3.Connection, target_lead: str | None, query: 
     raise ValueError("No dev-lead instance registered to receive intake")
 
 
+def intake_in_tx(
+    conn: sqlite3.Connection,
+    home: str | Path,
+    ext_ref: str,
+    title: str,
+    target_lead: str | None = None,
+    body: str = "",
+    source: str = "",
+    meta: dict[str, Any] | None = None,
+    *,
+    cwd: str = "",
+    code: str = "",
+    repo: str = "",
+    plugin_id: str | None = None,
+    bump: bool = True,
+    project: bool = True,
+) -> dict[str, Any]:
+    """Single source of truth for atomic task intake inside a caller-owned or nested `tx(conn)`."""
+    clean_title = str(title or "").strip()
+    if not clean_title:
+        raise ValueError("Intake title must not be empty")
+    home_path = resolve_home(home)
+    scope_repo = str(repo or "").strip() or str(cwd or "").strip()
+    norm_ref = normalize_ext_ref(ext_ref, repo=scope_repo) if ext_ref else ""
+    eff_source = str(source or (f"plugin:{plugin_id}" if plugin_id else "intake")).strip() or "intake"
+    eff_meta = dict(meta) if isinstance(meta, dict) else {}
+    if plugin_id:
+        eff_meta["pluginId"] = plugin_id
+
+    with tx(conn):
+        chosen = _pick_intake_lead(conn, target_lead, f"{clean_title} {body} {ext_ref}", cwd)
+        if norm_ref:
+            existing = get_active_task_by_ext_ref(conn, norm_ref)
+            if existing is not None:
+                return {
+                    "ok": True,
+                    "deduped": True,
+                    "ext_ref": existing["ext_ref"] or norm_ref,
+                    "owner_lead": existing["lead_name"],
+                    "task_id": existing["id"],
+                    "task_code": existing["code"],
+                    "title": existing["title"],
+                }
+        try:
+            task = create_task(
+                conn, home_path, chosen, clean_title,
+                code=code, ext_ref=norm_ref or None,
+                sublines=[body.strip()] if body.strip() else [],
+                raw_text=f"{clean_title}\n{body}".strip(),
+                bump=False,
+                project=False,
+            )
+        except sqlite3.IntegrityError:
+            existing = get_active_task_by_ext_ref(conn, norm_ref)
+            if existing is None:
+                raise
+            return {
+                "ok": True,
+                "deduped": True,
+                "ext_ref": existing["ext_ref"] or norm_ref,
+                "owner_lead": existing["lead_name"],
+                "task_id": existing["id"],
+                "task_code": existing["code"],
+                "title": existing["title"],
+            }
+
+        msg_body = f"[新单接入 {norm_ref}] {clean_title}" if norm_ref else f"[新单接入] {clean_title}"
+        if body.strip():
+            msg_body = f"{msg_body}\n{body.strip()}"
+        inbox_item = enqueue_inbox(
+            conn, home_path, chosen, msg_body,
+            source=eff_source, title=clean_title, task_id=task["id"], ext_ref=norm_ref,
+            meta=eff_meta, bump=False,
+        )
+        ev_payload: dict[str, Any] = {
+            "taskId": task["id"], "extRef": norm_ref, "title": clean_title, "source": eff_source,
+        }
+        if plugin_id:
+            ev_payload["pluginId"] = plugin_id
+        append_event(conn, home_path, chosen, "intake_accepted", ev_payload, bump=False)
+        if bump:
+            bump_rev(conn, home_path)
+        if project:
+            render_state_md(conn, home_path, chosen)
+        return {
+            "ok": True,
+            "deduped": False,
+            "ext_ref": norm_ref,
+            "owner_lead": chosen,
+            "task_id": task["id"],
+            "task_code": task["code"],
+            "inbox_id": inbox_item["id"],
+            "title": clean_title,
+        }
+
+
 def intake(
     home: str | Path,
     ext_ref: str,
@@ -68,65 +167,18 @@ def intake(
     *,
     cwd: str = "",
     code: str = "",
+    repo: str = "",
 ) -> dict[str, Any]:
     """Single Ingress atomic intake backed by `idx_tasks_active_ext_ref` inside `BEGIN IMMEDIATE`."""
-    clean_title = str(title or "").strip()
-    if not clean_title:
-        raise ValueError("Intake title must not be empty")
-    norm_ref = normalize_ext_ref(ext_ref)
     home_path = resolve_home(home)
     conn = open_db(home_path)
     try:
         with tx(conn):
-            chosen = _pick_intake_lead(conn, target_lead, f"{clean_title} {body} {ext_ref}", cwd)
-            try:
-                task = create_task(
-                    conn, home_path, chosen, clean_title,
-                    code=code, ext_ref=norm_ref or None,
-                    sublines=[body.strip()] if body.strip() else [],
-                    raw_text=f"{clean_title}\n{body}".strip(),
-                    project=False,
-                )
-            except sqlite3.IntegrityError:
-                existing = get_active_task_by_ext_ref(conn, norm_ref)
-                if existing is None:
-                    raise
-                return {
-                    "ok": True,
-                    "deduped": True,
-                    "ext_ref": norm_ref,
-                    "owner_lead": existing["lead_name"],
-                    "task_id": existing["id"],
-                    "task_code": existing["code"],
-                    "title": existing["title"],
-                }
-
-            msg_body = f"[新单接入 {norm_ref}] {clean_title}" if norm_ref else f"[新单接入] {clean_title}"
-            if body.strip():
-                msg_body = f"{msg_body}\n{body.strip()}"
-            inbox_item = enqueue_inbox(
-                conn, home_path, chosen, msg_body,
-                source=str(source or "intake").strip() or "intake",
-                title=clean_title, task_id=task["id"], ext_ref=norm_ref,
-                meta=meta or {},
+            return intake_in_tx(
+                conn, home_path, ext_ref, title, target_lead=target_lead, body=body,
+                source=source, meta=meta, cwd=cwd, code=code, repo=repo,
+                bump=True, project=True,
             )
-            append_event(
-                conn, home_path, chosen, "intake_accepted",
-                {"taskId": task["id"], "extRef": norm_ref, "title": clean_title, "source": source or "intake"},
-                bump=False,
-            )
-            bump_rev(conn, home_path)
-            render_state_md(conn, home_path, chosen)
-            return {
-                "ok": True,
-                "deduped": False,
-                "ext_ref": norm_ref,
-                "owner_lead": chosen,
-                "task_id": task["id"],
-                "task_code": task["code"],
-                "inbox_id": inbox_item["id"],
-                "title": clean_title,
-            }
     finally:
         conn.close()
 
@@ -214,7 +266,8 @@ def dispatch_to_lead(
             if get_instance(conn, dst) is None:
                 raise FileNotFoundError(f"Target dev-lead instance not found: {dst}")
 
-            created_task_id = str(task_id or "").strip()
+            raw_task_id = str(task_id or "").strip()
+            created_task_id = raw_task_id
             if norm_ref:
                 existing = get_active_task_by_ext_ref(conn, norm_ref)
                 if existing is not None:
@@ -222,7 +275,8 @@ def dispatch_to_lead(
                         return {
                             "ok": False,
                             "collision": True,
-                            "ext_ref": norm_ref,
+                            "errorCode": ERROR_DUPLICATE,
+                            "ext_ref": existing["ext_ref"] or norm_ref,
                             "owner_lead": existing["lead_name"],
                             "task_id": existing["id"],
                             "error": (
@@ -233,23 +287,39 @@ def dispatch_to_lead(
                     return {
                         "ok": True,
                         "deduped": True,
-                        "ext_ref": norm_ref,
+                        "ext_ref": existing["ext_ref"] or norm_ref,
                         "owner_lead": dst,
                         "task_id": existing["id"],
                     }
                 created = create_task(
                     conn, home_path, dst, clean_title,
                     code=created_task_id, ext_ref=norm_ref, depends_on=deps,
-                    sublines=[body.strip()] if body.strip() else [], project=False,
+                    sublines=[body.strip()] if body.strip() else [],
+                    raw_text=f"{clean_title}\n{body}".strip(),
+                    bump=False, project=False,
                 )
                 created_task_id = created["id"]
+            else:
+                existing_task = get_task(conn, raw_task_id) if raw_task_id else None
+                if existing_task is not None and existing_task["lead_name"] == dst:
+                    created_task_id = existing_task["id"]
+                else:
+                    created = create_task(
+                        conn, home_path, dst, clean_title,
+                        code=raw_task_id, ext_ref=None, depends_on=deps,
+                        sublines=[body.strip()] if body.strip() else [],
+                        raw_text=f"{clean_title}\n{body}".strip(),
+                        bump=False, project=False,
+                    )
+                    created_task_id = created["id"]
 
             msg = f"[总管派单] {clean_title}" + (f"\n{body.strip()}" if body.strip() else "")
             entry_id = f"meta-{uuid.uuid4().hex[:12]}"
             inbox_item = enqueue_inbox(
                 conn, home_path, dst, msg,
                 source="meta_dispatch", sender=src, title=clean_title,
-                task_id=created_task_id, ext_ref=norm_ref, depends_on=deps, entry_id=entry_id,
+                task_id=created_task_id, ext_ref=norm_ref, depends_on=deps,
+                entry_id=entry_id, bump=False,
             )
             append_event(
                 conn, home_path, dst, "meta_dispatched",
@@ -257,8 +327,7 @@ def dispatch_to_lead(
                 bump=False,
             )
             bump_rev(conn, home_path)
-            if norm_ref:
-                render_state_md(conn, home_path, dst)
+            render_state_md(conn, home_path, dst)
             return {
                 "ok": True,
                 "deduped": False,

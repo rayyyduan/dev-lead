@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from core.errors import ERROR_PLUGIN_UNAVAILABLE, KernelError
 from core.schema import open_db
 from core.store import list_decisions, list_instances, list_tasks
 from core.utils import chmod_private, jloads, now_ms, resolve_home
@@ -332,7 +333,11 @@ def run_plugin_action(
         if rec is None:
             raise FileNotFoundError(f"未找到插件：{plugin_id}")
         if rec["status"] not in ("enabled", "enabled_degraded"):
-            raise RuntimeError(f"插件 {plugin_id} 当前状态为 {rec['status']}，无法执行面板动作。")
+            raise KernelError(
+                ERROR_PLUGIN_UNAVAILABLE,
+                f"插件 {plugin_id} 当前状态为 {rec['status']}，无法执行面板动作。",
+                details={"pluginId": plugin_id, "status": rec["status"]},
+            )
 
         allowed: set[str] = set()
         for slot in (((rec.get("manifest") or {}).get("contributes") or {}).get("panelSlots") or []):

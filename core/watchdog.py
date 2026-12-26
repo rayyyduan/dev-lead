@@ -16,8 +16,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .store import list_decisions, list_tasks
-from .utils import is_valid_instance_name, now_ms, parse_timestamp_ms, resolve_home
+from .store import append_event, list_decisions, list_tasks
+from .utils import is_valid_instance_name, jloads, now_ms, parse_timestamp_ms, resolve_home
 
 DEFAULT_STALL_MINUTES = 25
 DEFAULT_STALL_THRESHOLD_MS = DEFAULT_STALL_MINUTES * 60 * 1000
@@ -208,6 +208,76 @@ def _normalize_dep_list(task: dict[str, Any], raw_text: str) -> list[str]:
     return out
 
 
+def emit_stalled_task_events(
+    conn: sqlite3.Connection,
+    home: str | Path,
+    lead_name: str,
+    health: dict[str, Any],
+    *,
+    cooldown_ms: int | None = None,
+) -> list[dict[str, Any]]:
+    """Persist deduplicated `task_stalled` events for stalled tasks discovered by Watchdog."""
+    stalled_tasks = [t for t in (health.get("tasks") or []) if t.get("healthStatus") == "stalled"]
+    if not stalled_tasks:
+        return []
+
+    ref_ms = int(health.get("nowMs") or now_ms())
+    eff_cooldown = int(cooldown_ms) if cooldown_ms is not None else max(
+        int(health.get("stallThresholdMs") or DEFAULT_STALL_THRESHOLD_MS),
+        30 * 60 * 1000,
+    )
+    recent_rows = conn.execute(
+        "SELECT ts_ms, payload_json FROM events WHERE lead_name = ? AND event_type = 'task_stalled' "
+        "ORDER BY ts_ms DESC, id DESC LIMIT 100",
+        (lead_name.strip(),),
+    ).fetchall()
+    last_emitted_by_task: dict[str, int] = {}
+    for row in recent_rows:
+        payload = jloads(row["payload_json"], {})
+        if not isinstance(payload, dict):
+            continue
+        tid = str(payload.get("id") or payload.get("taskId") or "").strip()
+        if tid and tid not in last_emitted_by_task:
+            last_emitted_by_task[tid] = int(row["ts_ms"])
+
+    alerts_by_id = {
+        str(a.get("taskId") or ""): a for a in (health.get("alerts") or []) if a.get("kind") == "stalled"
+    }
+    emitted: list[dict[str, Any]] = []
+    for task in stalled_tasks:
+        db_id = str(task.get("id") or "").strip()
+        display_id = str(task.get("taskId") or db_id).strip()
+        prev_ts = last_emitted_by_task.get(db_id) or last_emitted_by_task.get(display_id)
+        started_ms = task.get("startedMs")
+        if prev_ts is not None:
+            within_cooldown = (ref_ms - prev_ts) < eff_cooldown
+            since_start = isinstance(started_ms, int) and prev_ts >= started_ms
+            if within_cooldown or since_start:
+                continue
+        alert = alerts_by_id.get(display_id) or {}
+        ev = append_event(
+            conn,
+            home,
+            lead_name,
+            "task_stalled",
+            {
+                "id": db_id,
+                "taskId": display_id,
+                "code": str(task.get("code") or ""),
+                "title": str(task.get("title") or display_id),
+                "agentId": task.get("agentId"),
+                "elapsedMs": task.get("elapsedMs"),
+                "message": str(alert.get("message") or f"任务 {display_id} 疑似停滞"),
+            },
+            ts_ms=ref_ms,
+            bump=False,
+        )
+        emitted.append(ev)
+        if db_id:
+            last_emitted_by_task[db_id] = ref_ms
+    return emitted
+
+
 def evaluate_instance_health(
     conn: sqlite3.Connection,
     home: str | Path,
@@ -217,6 +287,7 @@ def evaluate_instance_health(
     stall_threshold_ms: int | None = None,
     orphan_window_ms: int = DEFAULT_ORPHAN_WINDOW_MS,
     summary_files: list[dict[str, Any]] | None = None,
+    emit_stalled_events: bool = False,
 ) -> dict[str, Any]:
     """Reconcile active DB tasks against disk `reports/*.summary.md`, DAG deps, and elapsed time."""
     resolved_now = now_ms() if now_ms_val is None else int(now_ms_val)
@@ -399,7 +470,7 @@ def evaluate_instance_health(
         and not (s["mtimeMs"] is not None and resolved_now - s["mtimeMs"] > orphan_window_ms)
     ]
 
-    return {
+    result = {
         "leadName": lead_name,
         "nowMs": resolved_now,
         "stallThresholdMs": threshold,
@@ -415,3 +486,6 @@ def evaluate_instance_health(
         "alertCount": counts["ready_to_collect"] + counts["stalled"],
         "alerts": alerts,
     }
+    if emit_stalled_events and counts["stalled"] > 0:
+        emit_stalled_task_events(conn, home, lead_name, result)
+    return result

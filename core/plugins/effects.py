@@ -10,14 +10,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from core.directory import list_lead_directory, match_leads
 from core.projection import render_state_md
+from core.router import intake_in_tx
 from core.schema import bump_rev, tx
 from core.store import (
-    append_event, create_task, enqueue_inbox, get_active_task_by_ext_ref,
-    get_instance, list_decisions, list_instances, list_tasks,
+    append_event, list_decisions, list_instances, list_tasks,
 )
-from core.utils import ROLE_LEAD, ROLE_META, jdumps, normalize_ext_ref, now_ms
+from core.utils import jdumps, now_ms
 
 from .compat import SUPPORTED_CAPABILITIES
 from .manifest import ManifestError, compute_plugin_tree_sha256
@@ -174,24 +173,6 @@ def _has_effect_permission(approved_kernel: set[str], effect_key: str) -> bool:
     return any(alias in approved_kernel for alias in _EFFECT_PERM_ALIASES.get(effect_key, ()))
 
 
-def _pick_intake_lead_in_tx(conn: sqlite3.Connection, target_lead: str | None, query: str, cwd: str) -> str:
-    if target_lead and target_lead.strip():
-        clean = target_lead.strip()
-        if get_instance(conn, clean) is None:
-            raise FileNotFoundError(f"目标大管家实例不存在：{clean}")
-        return clean
-    leads = list_lead_directory(conn)
-    matches = match_leads(leads, query_text=query, cwd=cwd, include_meta=False)
-    if matches:
-        return str(matches[0]["name"])
-    domain = [e for e in leads if str(e.get("role") or ROLE_LEAD).lower() != ROLE_META]
-    if domain:
-        return str(domain[0]["name"])
-    if leads:
-        return str(leads[0]["name"])
-    raise ValueError("当前没有已注册的大管家实例可接收工单")
-
-
 def _apply_single_intake(
     conn: sqlite3.Connection, home_path: Path, plugin_id: str, item: dict[str, Any],
 ) -> tuple[dict[str, Any], str | None]:
@@ -199,41 +180,43 @@ def _apply_single_intake(
     if not title:
         raise ValueError("effects.intake 条目缺少非空 title")
     raw_ref = str(item.get("extRef") or item.get("ext_ref") or "").strip()
-    norm_ref = normalize_ext_ref(raw_ref) if raw_ref else ""
-    body = str(item.get("body") or "")
-    source = str(item.get("source") or f"plugin:{plugin_id}").strip()
-    chosen = _pick_intake_lead_in_tx(
-        conn, item.get("targetLead") or item.get("target_lead"), f"{title} {body} {raw_ref}", str(item.get("cwd") or ""),
+    res = intake_in_tx(
+        conn,
+        home_path,
+        raw_ref,
+        title,
+        target_lead=item.get("targetLead") or item.get("target_lead"),
+        body=str(item.get("body") or ""),
+        source=str(item.get("source") or f"plugin:{plugin_id}").strip(),
+        meta=item.get("meta") if isinstance(item.get("meta"), dict) else {},
+        cwd=str(item.get("cwd") or ""),
+        code=str(item.get("code") or ""),
+        repo=str(item.get("repo") or ""),
+        plugin_id=plugin_id,
+        bump=False,
+        project=False,
     )
-    try:
-        task = create_task(
-            conn, home_path, chosen, title, code=str(item.get("code") or ""), ext_ref=norm_ref or None,
-            sublines=[body.strip()] if body.strip() else [], raw_text=f"{title}\n{body}".strip(), project=False,
-        )
-    except sqlite3.IntegrityError:
-        existing = get_active_task_by_ext_ref(conn, norm_ref)
-        if existing is None:
-            raise
+    if res["deduped"]:
         return (
-            {"deduped": True, "extRef": norm_ref, "ownerLead": existing["lead_name"], "taskId": existing["id"], "title": existing["title"]},
+            {
+                "deduped": True,
+                "extRef": res["ext_ref"],
+                "ownerLead": res["owner_lead"],
+                "taskId": res["task_id"],
+                "title": res["title"],
+            },
             None,
         )
-    msg = f"[新单接入 {norm_ref}] {title}" if norm_ref else f"[新单接入] {title}"
-    if body.strip():
-        msg = f"{msg}\n{body.strip()}"
-    meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
-    inbox_item = enqueue_inbox(
-        conn, home_path, chosen, msg, source=source, title=title,
-        task_id=task["id"], ext_ref=norm_ref, meta={**meta, "pluginId": plugin_id},
-    )
-    append_event(
-        conn, home_path, chosen, "intake_accepted",
-        {"taskId": task["id"], "extRef": norm_ref, "title": title, "source": source, "pluginId": plugin_id},
-        bump=False,
-    )
     return (
-        {"deduped": False, "extRef": norm_ref, "ownerLead": chosen, "taskId": task["id"], "inboxId": inbox_item["id"], "title": title},
-        chosen,
+        {
+            "deduped": False,
+            "extRef": res["ext_ref"],
+            "ownerLead": res["owner_lead"],
+            "taskId": res["task_id"],
+            "inboxId": res["inbox_id"],
+            "title": res["title"],
+        },
+        str(res["owner_lead"]),
     )
 
 

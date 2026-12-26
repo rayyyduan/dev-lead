@@ -46,6 +46,19 @@ _REPO_EXTRACT_RE = re.compile(
 _HASH_EXTRACT_RE = re.compile(r"(?:^|[\s(`\"'\[（【·•\-—–])#(\d+)(?=$|[\s)`\"'\]）】,.，。;；:：·•])")
 
 
+_BUILTIN_HARNESS_ALIASES: dict[str, str] = {
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+    "claude": "claude",
+    "claude-code": "claude",
+    "claude_code": "claude",
+    "claudecode": "claude",
+    "codex": "codex",
+    "openai-codex": "codex",
+    "cursor": "cursor",
+    "cursor-ide": "cursor",
+}
+_HARNESS_ALIAS_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...], tuple[str, ...]], dict[str, str]] = {}
 _SPEC_READER_MOD: Any = None
 
 
@@ -175,6 +188,48 @@ def is_valid_conv_id(conv_id: str | None) -> bool:
     return isinstance(conv_id, str) and bool(conv_id) and ".." not in conv_id and bool(CONV_ID_RE.match(conv_id))
 
 
+def _user_plugins_dir_sig(home: str | Path | None = None) -> tuple[str, tuple[tuple[str, int, int], ...]]:
+    resolved: Path | None = None
+    if home is not None and str(home).strip():
+        resolved = Path(str(home).strip()).expanduser().resolve()
+    else:
+        env_home = os.environ.get("DEV_LEAD_HOME", "").strip()
+        if env_home:
+            resolved = Path(env_home).expanduser().resolve()
+    if resolved is None:
+        return ("", ())
+    user_dir = resolved / "plugins"
+    if not user_dir.is_dir():
+        return (str(resolved), ())
+    items: list[tuple[str, int, int]] = []
+    try:
+        for child in sorted(user_dir.iterdir(), key=lambda p: p.name):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            mf = child / "dev-lead-plugin.json"
+            if mf.is_file():
+                try:
+                    st = mf.stat()
+                    items.append((child.name, int(st.st_mtime_ns), int(st.st_size)))
+                except OSError:
+                    continue
+    except OSError:
+        return (str(resolved), ())
+    return (str(resolved), tuple(items))
+
+
+def _registry_loaded_key() -> tuple[str, ...]:
+    import sys as _sys
+
+    reg_mod = _sys.modules.get("plugins.harnesses.registry")
+    if reg_mod is None:
+        return ()
+    aliases = getattr(reg_mod, "_ALIASES", None)
+    if isinstance(aliases, dict):
+        return tuple(sorted(f"{k}={v}" for k, v in aliases.items()))
+    return ()
+
+
 def normalize_harness(
     raw: str | None,
     fallback: str = DEFAULT_HARNESS,
@@ -184,7 +239,18 @@ def normalize_harness(
     if isinstance(raw, str):
         token = raw.strip().lower()
         if token:
-            mapped = get_harness_aliases(home=home).get(token)
+            builtin = _BUILTIN_HARNESS_ALIASES.get(token)
+            if builtin is not None:
+                return builtin
+            home_key, dir_sig = _user_plugins_dir_sig(home)
+            cache_key = (home_key, dir_sig, _registry_loaded_key())
+            cached = _HARNESS_ALIAS_CACHE.get(cache_key)
+            if cached is None:
+                if len(_HARNESS_ALIAS_CACHE) >= 32:
+                    _HARNESS_ALIAS_CACHE.clear()
+                cached = get_harness_aliases(home=home)
+                _HARNESS_ALIAS_CACHE[cache_key] = cached
+            mapped = cached.get(token)
             if mapped:
                 return mapped
     return fallback
@@ -319,11 +385,57 @@ def format_decision_message(
     return f"{tag} {content}"
 
 
-def normalize_ext_ref(raw: str | None) -> str:
-    """Normalize GitHub/GitLab/CNB issue/PR URLs, `owner/repo#123`, `#123`, or ticket IDs."""
+def _normalize_repo_scope(repo: str | None, provider: str | None = None) -> str:
+    """Normalize an optional repository scope for bare `#123` external refs."""
+    raw = str(repo or "").strip().strip("`\"'<>")
+    prov_hint = str(provider or "").strip().lower()
+    if not raw:
+        return ""
+    if re.match(r"^(?:github\.com|gitlab\.com|cnb\.cool)/", raw, re.IGNORECASE):
+        raw = "https://" + raw
+    if re.match(r"^https?://", raw, re.IGNORECASE):
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.strip("/")
+        if path.endswith(".git"):
+            path = path[:-4]
+        if host in ("github.com", "www.github.com") and path.count("/") >= 1:
+            parts = path.split("/")[:2]
+            return f"github:{parts[0].lower()}/{parts[1].lower()}"
+        if host == "cnb.cool" or host.endswith(".cnb.cool"):
+            return f"cnb:{path.lower()}" if path else ""
+        if host == "gitlab.com" or "gitlab" in host:
+            return f"gitlab:{path.lower()}" if path else ""
+        return f"{host}:{path.lower()}" if (host and path) else ""
+
+    m_pref = re.match(r"^([a-z0-9.-]+):([a-z0-9._-]+(?:/[a-z0-9._-]+)+)$", raw, re.IGNORECASE)
+    if m_pref:
+        return f"{m_pref.group(1).lower()}:{m_pref.group(2).lower()}"
+    if re.match(r"^[a-z0-9._-]+/[a-z0-9._-]+$", raw, re.IGNORECASE) and not os.path.isabs(raw):
+        return f"{prov_hint or 'github'}:{raw.lower()}"
+    if re.match(r"^[a-z0-9._-]+(?:/[a-z0-9._-]+){2,}$", raw, re.IGNORECASE) and not os.path.isabs(raw):
+        return f"{prov_hint}:{raw.lower()}" if prov_hint else raw.lower()
+    # Local filesystem path or plain repo slug -> scope with `repo:<slug>` to avoid cross-repo collision.
+    slug = Path(raw).name.strip().lower()
+    slug = re.sub(r"[^a-z0-9._-]+", "-", slug).strip("-")
+    return f"repo:{slug}" if slug else ""
+
+
+def normalize_ext_ref(
+    raw: str | None,
+    *,
+    repo: str | None = None,
+    provider: str | None = None,
+) -> str:
+    """Normalize GitHub/GitLab/CNB issue/PR URLs, `owner/repo#123`, `#123`, or ticket IDs.
+
+    Unifies full GitHub URLs and `owner/repo#123` shorthand into the same canonical
+    `github:owner/repo#123` ref, and scopes bare `#123` when `repo` is provided.
+    """
     text = str(raw or "").strip().strip("`\"'<>")
     if not text:
         return ""
+    prov_hint = str(provider or "").strip().lower()
     if re.match(r"^(?:github\.com|gitlab\.com|cnb\.cool)/", text, re.IGNORECASE):
         text = "https://" + text
 
@@ -342,14 +454,14 @@ def normalize_ext_ref(raw: str | None) -> str:
                 return f"cnb:{m.group(1).lower()}{sep}{m.group(3)}"
         m_gl = re.match(r"^(.+?)/-/(issues|merge_requests|pulls)/(\d+)(?:/.*)?$", path, re.IGNORECASE)
         if m_gl:
-            provider = "gitlab" if (host == "gitlab.com" or "gitlab" in host) else (host or "gitlab")
+            prov = "gitlab" if (host == "gitlab.com" or "gitlab" in host) else (host or "gitlab")
             sep = "#" if m_gl.group(2).lower() == "issues" else "!"
-            return f"{provider}:{m_gl.group(1).lower()}{sep}{m_gl.group(3)}"
+            return f"{prov}:{m_gl.group(1).lower()}{sep}{m_gl.group(3)}"
         m_gen = re.match(r"^([^/]+/[^/]+)/(issues|pull|pulls|merge_requests)/(\d+)(?:/.*)?$", path, re.IGNORECASE)
         if m_gen and host:
-            provider = "gitlab" if "gitlab" in host else ("github" if "github" in host else host)
-            sep = "#" if m_gen.group(2).lower() == "issues" or provider == "github" else "!"
-            return f"{provider}:{m_gen.group(1).lower()}{sep}{m_gen.group(3)}"
+            prov = "gitlab" if "gitlab" in host else ("github" if "github" in host else host)
+            sep = "#" if m_gen.group(2).lower() == "issues" or prov == "github" else "!"
+            return f"{prov}:{m_gen.group(1).lower()}{sep}{m_gen.group(3)}"
         return f"{parsed.scheme.lower()}://{host}/{path}".rstrip("/")
 
     m_canon = _CANON_EXT_REF_RE.match(text)
@@ -357,10 +469,21 @@ def normalize_ext_ref(raw: str | None) -> str:
         return f"{m_canon.group(1).lower()}:{m_canon.group(2).lower()}{m_canon.group(3)}{m_canon.group(4)}"
     m_repo = _REPO_EXT_REF_RE.match(text)
     if m_repo:
-        return f"{m_repo.group(1).lower()}{m_repo.group(2)}{m_repo.group(3)}"
+        repo_part = m_repo.group(1).lower()
+        sep = m_repo.group(2)
+        num = m_repo.group(3)
+        if prov_hint:
+            return f"{prov_hint}:{repo_part}{sep}{num}"
+        if sep == "#" and repo_part.count("/") == 1:
+            return f"github:{repo_part}#{num}"
+        return f"{repo_part}{sep}{num}"
     m_bare = _BARE_ISSUE_RE.match(text)
     if m_bare:
-        return f"#{m_bare.group(1)}"
+        num = m_bare.group(1)
+        scope = _normalize_repo_scope(repo, provider=prov_hint)
+        if scope:
+            return f"{scope}#{num}"
+        return f"#{num}"
     if _TICKET_KEY_RE.match(text.upper()):
         return text.upper()
     return text

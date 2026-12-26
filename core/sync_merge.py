@@ -5,7 +5,7 @@ Pure data logic with zero SQLite or network I/O; Python 3.12 standard library on
 
 from __future__ import annotations
 
-import uuid
+import re
 from pathlib import Path
 from typing import Any
 
@@ -223,57 +223,140 @@ def _merge_tasks(
     return merged, deleted, conflicts, stats, affected
 
 
+_DISPLAY_ID_NUM_RE = re.compile(r"^([A-Za-z]+[-_]?)([1-9]\d*)$")
+
+
+def _allocate_next_display_id(original_id: str, used: set[str]) -> str:
+    """Allocate the next free display ID (e.g. `P12` -> `P13`, `D-1` -> `D-2`, `foo` -> `foo-2`)."""
+    match = _DISPLAY_ID_NUM_RE.match(original_id.strip())
+    if match:
+        prefix = match.group(1)
+        max_n = int(match.group(2))
+        for existing in used:
+            m_ex = _DISPLAY_ID_NUM_RE.match(existing.strip())
+            if m_ex and m_ex.group(1).lower() == prefix.lower():
+                max_n = max(max_n, int(m_ex.group(2)))
+        n = max_n + 1
+        while f"{prefix}{n}" in used:
+            n += 1
+        return f"{prefix}{n}"
+    suffix = 2
+    while f"{original_id}-{suffix}" in used:
+        suffix += 1
+    return f"{original_id}-{suffix}"
+
+
+def _resolve_decision_display_id_conflicts(
+    merged: dict[str, dict[str, Any]],
+    local_ids: set[str],
+    stats: dict[str, int],
+    affected: set[str],
+) -> list[dict[str, Any]]:
+    """Keep all distinct offline decisions when `(lead_name, decision_id)` collides by renumbering later ones."""
+    used_by_lead: dict[str, set[str]] = {}
+    by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for dec in merged.values():
+        lead = str(dec["lead_name"])
+        dec_id = str(dec["decision_id"])
+        used_by_lead.setdefault(lead, set()).add(dec_id)
+        by_pair.setdefault((lead, dec_id), []).append(dec)
+
+    conflicts: list[dict[str, Any]] = []
+    for (lead, orig_dec_id), group in sorted(by_pair.items()):
+        if len(group) <= 1:
+            continue
+        group.sort(
+            key=lambda d: (
+                int(d["created_at_ms"]),
+                int(d["since_ms"]),
+                -_DECISION_STATUS_RANK.get(str(d.get("status") or "pending"), 0),
+                str(d["id"]),
+            )
+        )
+        winner = group[0]
+        used = used_by_lead.setdefault(lead, set())
+        for loser in group[1:]:
+            new_dec_id = _allocate_next_display_id(orig_dec_id, used)
+            used.add(new_dec_id)
+            loser["decision_id"] = new_dec_id
+            affected.add(lead)
+            if loser["id"] in local_ids and stats["unchanged"] > 0:
+                stats["unchanged"] -= 1
+                stats["updated"] += 1
+            conflicts.append({
+                "kind": "decision_id_conflict",
+                "leadName": lead,
+                "originalDecisionId": orig_dec_id,
+                "winnerId": winner["id"],
+                "winnerTitle": winner["title"],
+                "reassignedId": loser["id"],
+                "reassignedTitle": loser["title"],
+                "newDecisionId": new_dec_id,
+                "reason": (
+                    f"多机离线各自创建了相同展示号 {lead}::{orig_dec_id}，"
+                    f"已保留两条决策：原编号归属「{winner['title']}」（{winner['id']}），"
+                    f"另一条「{loser['title']}」（{loser['id']}）已自动重编号为 {new_dec_id}。"
+                ),
+            })
+    return conflicts
+
+
 def _merge_decisions(
     local_rows: list[dict[str, Any]],
     remote_rows: list[dict[str, Any]],
     surviving_leads: set[str],
     tomb_map: dict[tuple[str, str], int],
-) -> tuple[dict[tuple[str, str], dict[str, Any]], list[str], dict[str, int], set[str]]:
-    local_full: dict[tuple[str, str], dict[str, Any]] = {}
-    local_port: dict[tuple[str, str], dict[str, Any]] = {}
+) -> tuple[dict[str, dict[str, Any]], list[str], list[dict[str, Any]], dict[str, int], set[str]]:
+    local_full: dict[str, dict[str, Any]] = {}
+    local_port: dict[str, dict[str, Any]] = {}
     for row in local_rows:
         view = portable_decision_view(row)
         if view is not None:
-            pair = (view["lead_name"], view["decision_id"])
-            local_full[pair] = row
-            local_port[pair] = view
+            dec_pk = str(view["id"])
+            local_full[dec_pk] = row
+            local_port[dec_pk] = view
     remote_port = {
-        (v["lead_name"], v["decision_id"]): v for item in remote_rows
+        v["id"]: v for item in remote_rows
         if isinstance(item, dict) and (v := portable_decision_view(item)) is not None
     }
 
-    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    merged: dict[str, dict[str, Any]] = {}
     deleted_ids: list[str] = []
     affected: set[str] = set()
-    used_pks: set[str] = {str(r["id"]) for r in local_full.values() if r.get("id")}
     stats = {"added": 0, "updated": 0, "deleted": 0, "unchanged": 0}
 
-    for pair in sorted(set(local_full) | set(remote_port)):
-        lead, dec_id = pair
-        if lead not in surviving_leads:
-            continue
-        loc_raw, loc, rem = local_full.get(pair), local_port.get(pair), remote_port.get(pair)
-        tomb_ts = max(tomb_map.get(("decision", f"{lead}::{dec_id}"), 0), tomb_map.get(("instance", lead), 0))
+    for dec_pk in sorted(set(local_full) | set(remote_port)):
+        loc_raw, loc, rem = local_full.get(dec_pk), local_port.get(dec_pk), remote_port.get(dec_pk)
+        if loc is not None and loc["lead_name"] not in surviving_leads:
+            loc = None
+        if rem is not None and rem["lead_name"] not in surviving_leads:
+            rem = None
+
+        lead_ref = rem["lead_name"] if rem else (loc["lead_name"] if loc else "")
+        dec_id_ref = rem["decision_id"] if rem else (loc["decision_id"] if loc else "")
+        tomb_ts = max(
+            tomb_map.get(("decision", dec_pk), 0),
+            tomb_map.get(("decision", f"{lead_ref}::{dec_id_ref}"), 0) if (lead_ref and dec_id_ref) else 0,
+            tomb_map.get(("instance", lead_ref), 0) if lead_ref else 0,
+        )
         if loc is not None and loc["updated_at_ms"] <= tomb_ts:
             loc = None
         if rem is not None and rem["updated_at_ms"] <= tomb_ts:
             rem = None
 
         if loc is None and rem is None:
-            if loc_raw is not None:
-                deleted_ids.append(str(loc_raw["id"]))
-                affected.add(lead)
+            if loc_raw is not None and str(loc_raw.get("lead_name") or "") in surviving_leads:
+                deleted_ids.append(dec_pk)
+                affected.add(str(loc_raw["lead_name"]))
                 stats["deleted"] += 1
             continue
         if loc is not None and rem is None:
-            merged[pair] = dict(loc_raw)  # type: ignore[arg-type]
+            merged[dec_pk] = dict(loc_raw)  # type: ignore[arg-type]
             stats["unchanged"] += 1
             continue
         if loc is None and rem is not None:
-            pk = rem["id"] if rem["id"] not in used_pks else f"dec-{uuid.uuid4().hex[:12]}"
-            used_pks.add(pk)
-            merged[pair] = {**rem, "id": pk, "pending_ack": None}
-            affected.add(lead)
+            merged[dec_pk] = {**rem, "id": dec_pk, "pending_ack": None}
+            affected.add(rem["lead_name"])
             stats["added" if loc_raw is None else "updated"] += 1
             continue
 
@@ -288,20 +371,21 @@ def _merge_decisions(
         else:
             winner = rem if canonical_json_bytes(rem) > canonical_json_bytes(loc) else loc
 
-        pk = str(loc_raw["id"])
         created_ms = _min_pos(loc["created_at_ms"], rem["created_at_ms"], winner["created_at_ms"])
-        merged[pair] = {
-            **winner, "id": pk, "created_at_ms": created_ms,
+        merged[dec_pk] = {
+            **winner, "id": dec_pk, "created_at_ms": created_ms,
             "pending_ack": loc_raw.get("pending_ack") if winner["status"] == "pending" else None,
             "snoozed_until_ms": winner["snoozed_until_ms"] if winner["status"] == "pending" else None,
             "snooze_duration": winner["snooze_duration"] if winner["status"] == "pending" else "",
         }
         if not _portable_equal(loc, winner, ignore=frozenset({"id"})) or created_ms != loc["created_at_ms"]:
-            affected.add(lead)
+            affected.update({merged[dec_pk]["lead_name"], loc["lead_name"]} & surviving_leads)
             stats["updated"] += 1
         else:
             stats["unchanged"] += 1
-    return merged, deleted_ids, stats, affected
+
+    conflicts = _resolve_decision_display_id_conflicts(merged, set(local_full), stats, affected)
+    return merged, deleted_ids, conflicts, stats, affected
 
 
 def _merge_inbox(
@@ -418,7 +502,7 @@ def merge_snapshots(
         _safe_list(local_state.get("tasks")), _safe_list(remote_payload.get("tasks")),
         surviving, tomb_map, now_ms_val=ref_ms,
     )
-    decisions, del_decisions, dec_stats, dec_affected = _merge_decisions(
+    decisions, del_decisions, dec_conflicts, dec_stats, dec_affected = _merge_decisions(
         _safe_list(local_state.get("decisions")), _safe_list(remote_payload.get("decisions")),
         surviving, tomb_map,
     )
@@ -434,7 +518,7 @@ def merge_snapshots(
         "decisions": decisions, "deletedDecisions": del_decisions, "inbox": inbox, "deletedInbox": del_inbox,
         "tombstones": merged_tombs, "preferences": pref_plan,
         "affectedLeads": sorted((inst_affected | task_affected | dec_affected) & surviving),
-        "conflicts": [*task_conflicts, *pref_conflicts],
+        "conflicts": [*task_conflicts, *dec_conflicts, *pref_conflicts],
         "changes": {"instances": inst_stats, "tasks": task_stats, "decisions": dec_stats, "inbox": inbox_stats, "preferences": pref_plan["action"]},
         "counts": {
             "instances": len(instances), "tasks": len(tasks),

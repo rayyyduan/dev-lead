@@ -18,6 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .errors import GateSecurityError
 from .projection import is_readonly_projection_file
 from .schema import open_db
 from .store import get_instance, get_owner, get_session_binding, list_tasks

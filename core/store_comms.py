@@ -158,6 +158,7 @@ def enqueue_inbox(
     meta: dict[str, Any] | None = None,
     entry_id: str | None = None,
     created_at_ms: int | None = None,
+    bump: bool = True,
 ) -> dict[str, Any]:
     clean_msg = str(message or "").strip()
     if not clean_msg:
@@ -179,7 +180,8 @@ def enqueue_inbox(
                 jdumps(depends_on or []), jdumps(meta or {}), ts,
             ),
         )
-        bump_rev(conn, home)
+        if bump:
+            bump_rev(conn, home)
         row = conn.execute("SELECT * FROM inbox WHERE id = ?", (eid,)).fetchone()
     return _row_to_inbox(row)
 
@@ -192,11 +194,19 @@ def drain_inbox(
     now_ms_val: int | None = None,
 ) -> list[dict[str, Any]]:
     """Atomically fetch and mark unread inbox entries consumed inside `BEGIN IMMEDIATE`."""
+    clean_lead = lead_name.strip()
+    # Read-only fast path: skip opening a `BEGIN IMMEDIATE` write transaction when inbox is empty.
+    has_unread = conn.execute(
+        "SELECT 1 FROM inbox WHERE lead_name = ? AND consumed_at_ms IS NULL LIMIT 1",
+        (clean_lead,),
+    ).fetchone()
+    if has_unread is None:
+        return []
     ts = now_ms() if now_ms_val is None else int(now_ms_val)
     with tx(conn):
         rows = conn.execute(
             "SELECT * FROM inbox WHERE lead_name = ? AND consumed_at_ms IS NULL ORDER BY created_at_ms ASC, rowid ASC",
-            (lead_name.strip(),),
+            (clean_lead,),
         ).fetchall()
         if not rows:
             return []

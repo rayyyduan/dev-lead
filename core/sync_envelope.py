@@ -253,8 +253,12 @@ def portable_decision_view(raw: dict[str, Any]) -> dict[str, Any] | None:
     updated_ms = max(0, as_int(raw.get("updated_at_ms"), 0))
     created_ms = max(0, as_int(raw.get("created_at_ms"), updated_ms))
     since_ms = max(0, as_int(raw.get("since_ms"), created_ms))
+    stable_id = str(raw.get("id") or "").strip()
+    if not stable_id:
+        digest = hashlib.sha256(f"{lead}::{dec_id}".encode("utf-8")).hexdigest()[:12]
+        stable_id = f"dec-legacy-{digest}"
     return {
-        "id": str(raw.get("id") or "").strip() or f"dec-{uuid.uuid4().hex[:12]}",
+        "id": stable_id,
         "lead_name": lead, "decision_id": dec_id, "title": title,
         "body": str(raw.get("body") or ""),
         "body_lines": [str(x) for x in as_list(raw.get("body_lines"), raw.get("body_lines_json"))],
