@@ -369,6 +369,7 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         if act == "create":
             task = create_task(
                 conn, home, args.lead, args.title, task_id=args.task_id or None, code=args.code or "",
+                short_title=args.short_title or "",
                 task_type=args.task_type or "general", lifecycle_state=args.lifecycle_state,
                 revision=(args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else ""),
                 ext_ref=args.ext_ref or None, agent_id=args.agent_id or "", model_tier=args.model_tier or "",
@@ -377,7 +378,7 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             )
             return {"ok": True, "task": task}
         fields: dict[str, Any] = {}
-        for k in ("code", "title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref"):
+        for k in ("code", "title", "short_title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref"):
             v = getattr(args, k, None)
             if v is not None:
                 fields[k] = v

@@ -106,7 +106,7 @@ class TestSchemaV7(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_constants_and_reexports(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertGreaterEqual(SCHEMA_VERSION, 7)
         self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
         self.assertIs(MESSAGE_CENTER_DDL_STATEMENTS, EXT_MC_DDL)
         self.assertIs(_V6_COLUMN_EXTENSIONS, EXT_V6_COLS)
@@ -118,12 +118,12 @@ class TestSchemaV7(unittest.TestCase):
     def test_fresh_db_initializes_v7_tables_indexes_and_fts_triggers(self) -> None:
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 7)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             schema_ver = conn.execute("SELECT value FROM meta_kv WHERE key = 'schema_version'").fetchone()["value"]
             min_reader = conn.execute(
                 "SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'"
             ).fetchone()["value"]
-            self.assertEqual(schema_ver, "7")
+            self.assertEqual(schema_ver, str(SCHEMA_VERSION))
             self.assertEqual(min_reader, "1")
 
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -306,7 +306,7 @@ class TestSchemaV7(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 7)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             bak = self.home / f"{DB_FILENAME}.bak-v5"
             self.assertTrue(bak.is_file())
             if os.name != "nt":
@@ -337,7 +337,7 @@ class TestSchemaV7(unittest.TestCase):
 
         conn2 = open_db(self.home)
         try:
-            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 7)
+            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertEqual(conn2.execute("SELECT COUNT(*) FROM memories WHERE id = 'mem-1'").fetchone()[0], 1)
         finally:
             conn2.close()
@@ -348,7 +348,7 @@ class TestSchemaV7(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 7)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             bak = self.home / f"{DB_FILENAME}.bak-v6"
             self.assertTrue(bak.is_file())
             if os.name != "nt":
@@ -381,7 +381,7 @@ class TestSchemaV7(unittest.TestCase):
 
         conn2 = open_db(self.home)
         try:
-            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 7)
+            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertEqual(conn2.execute("SELECT COUNT(*) FROM mc_channels WHERE channel_id = 'ch-1'").fetchone()[0], 1)
             self.assertEqual(
                 conn2.execute("SELECT COUNT(*) FROM memory_tombstones WHERE tombstone_id = 'tb-keep'").fetchone()[0], 1
@@ -412,7 +412,7 @@ class TestSchemaV7(unittest.TestCase):
             conn_writer.execute("BEGIN IMMEDIATE")
             conn_reader = open_db(self.home, busy_timeout_ms=100)
             try:
-                self.assertEqual(int(conn_reader.execute("PRAGMA user_version").fetchone()[0]), 7)
+                self.assertEqual(int(conn_reader.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
                 row = conn_reader.execute(
                     "SELECT revision FROM read_states WHERE scope_key = 'scope:ro' AND reader_id = 'r1'"
                 ).fetchone()
@@ -427,7 +427,7 @@ class TestSchemaV7(unittest.TestCase):
         for old_ver in (1, 6):
             conn_old = open_db(self.home, kernel_schema_version=old_ver)
             try:
-                self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), 7)
+                self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             finally:
                 conn_old.close()
 

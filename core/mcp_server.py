@@ -189,6 +189,7 @@ class DevLeadMCPServer:
     def _tool_task_capture(self, args: dict[str, Any]) -> dict[str, Any]:
         lead = str(args["lead"]).strip()
         title = str(args["title"]).strip()
+        short_title = str(args.get("short_title") or "").strip()
         code = str(args.get("code") or "").strip()
         task_type = str(args.get("task_type") or "general").strip()
         ext_ref = str(args.get("ext_ref") or "").strip() or None
@@ -203,6 +204,7 @@ class DevLeadMCPServer:
         cli_args = ["task", "create", "--lead", lead, "--title", title, "--type", task_type]
         for flag, val in (
             ("--code", code),
+            ("--short-title", short_title),
             ("--ext-ref", ext_ref or ""),
             ("--agent-id", agent_id),
             ("--model-tier", model_tier),
@@ -230,6 +232,7 @@ class DevLeadMCPServer:
                     lead,
                     title,
                     code=code,
+                    short_title=short_title,
                     task_type=task_type,
                     revision=rev,
                     ext_ref=ext_ref,
@@ -253,6 +256,7 @@ class DevLeadMCPServer:
         for key, flag in (
             ("code", "--code"),
             ("title", "--title"),
+            ("short_title", "--short-title"),
             ("status", "--status"),
             ("task_type", "--type"),
             ("lifecycle_state", "--lifecycle-state"),

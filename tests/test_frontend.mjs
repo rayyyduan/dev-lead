@@ -37,6 +37,7 @@ import {
   formatUpdateMenuDescriptor,
   formatWait,
   renderSafeMarkdown,
+  stripMarkdownInline,
 } from '../plugins/dev-lead-panel/sidecars/panel/client/format.js';
 import { findPreviewableEvidenceIndex } from '../plugins/dev-lead-panel/sidecars/panel/client/quicklook.js';
 import {
@@ -1756,6 +1757,360 @@ describe('T19 visual contrast & body readability guardrails', () => {
     assert.match(overviewDetailsCss, /\.ov-summary-preview\s*\{[^}]*color:\s*var\(--fg-body\)/);
     assert.match(quicklookCss, /\.md-view\s*\{[^}]*color:\s*var\(--fg-body\)/);
     assert.match(mobileCss, /\.mobile-card-brief\s*\{[^}]*color:\s*var\(--fg-body\)/);
+  });
+});
+
+describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
+  function createRichElement(tag = 'div', initialClasses = []) {
+    const cls = new Set(initialClasses);
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      _className: [...cls].join(' '),
+      get className() {
+        return this._className;
+      },
+      set className(val) {
+        this._className = String(val || '');
+        cls.clear();
+        for (const c of this._className.split(/\s+/).filter(Boolean)) cls.add(c);
+      },
+      textContent: '',
+      innerHTML: '',
+      title: '',
+      type: '',
+      open: false,
+      scrollTop: 0,
+      dataset: {},
+      style: {},
+      children: [],
+      get childElementCount() {
+        return this.children.length;
+      },
+      classList: {
+        add: (...xs) => {
+          xs.forEach((x) => cls.add(x));
+          el._className = [...cls].join(' ');
+        },
+        remove: (...xs) => {
+          xs.forEach((x) => cls.delete(x));
+          el._className = [...cls].join(' ');
+        },
+        contains: (x) => cls.has(x),
+        toggle: (x, force) => {
+          if (force === undefined) (cls.has(x) ? cls.delete(x) : cls.add(x));
+          else if (force) cls.add(x);
+          else cls.delete(x);
+          el._className = [...cls].join(' ');
+        },
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      click: () => {
+        for (const fn of listeners.get('click') || []) fn();
+      },
+      appendChild: (child) => {
+        el.children.push(child);
+        return child;
+      },
+      append: (...nodes) => {
+        for (const n of nodes) el.children.push(n);
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    return el;
+  }
+
+  function walkElements(root, predicate, out = []) {
+    if (!root || typeof root !== 'object') return out;
+    if (predicate(root)) out.push(root);
+    for (const c of root.children || []) walkElements(c, predicate, out);
+    return out;
+  }
+
+  test('stripMarkdownInline removes raw Markdown syntax while preserving identifier underscores', () => {
+    assert.equal(
+      stripMarkdownInline('- **来源**：内部自建单 `3fa503a016` 见 [详报](reports/T17.md)'),
+      '来源：内部自建单 3fa503a016 见 详报',
+    );
+    assert.equal(
+      stripMarkdownInline('1. __核查__ `feature/agent_sdk_v2` 与 ~~旧项~~'),
+      '核查 feature/agent_sdk_v2 与 旧项',
+    );
+    assert.equal(stripMarkdownInline('### > 标题'), '标题');
+    assert.equal(stripMarkdownInline(''), '');
+  });
+
+  test('renderOverview renders task shortTitle without duplicating equal title, plus summary shortTitle & cleanPreview', () => {
+    const domIds = [
+      'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
+      'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
+      'inflight-anchor', 'inflight-count', 'inflight-popover', 'plugin-drawer-wrap', 'undo-bar',
+      'error-bar', 'info-bar', 'toast-stack', 'queue-rail', 'queue-rail-count', 'queue-rail-list',
+      'queue-strip', 'queue-pos', 'queue-progress-fill', 'btn-prev', 'btn-next', 'workspace',
+      'triage-view', 'overview-view', 'overview-meta', 'overview-health-summary', 'overview-scroll',
+      'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
+    ];
+    const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
+    const openedReports = [];
+    const prevDoc = globalThis.document;
+    globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    try {
+      const store = createPanelStore({ isInHost: false });
+      store.setViewMode('overview');
+      store.applyServerOverview({
+        ok: true,
+        totalInProgress: 3,
+        totalMonitors: 0,
+        instances: [
+          {
+            name: 'dev-lead-core',
+            role: 'lead',
+            inProgress: [
+              {
+                taskId: 'T20',
+                code: 'T20',
+                title: '为每个任务与简报增加几字小标题（显式字段 + 自动提炼）',
+                shortTitle: '任务与简报小标题',
+                healthStatus: 'active',
+              },
+              {
+                taskId: 'T21',
+                code: 'T21',
+                title: '修复白屏',
+                shortTitle: '修复白屏',
+                healthStatus: 'active',
+              },
+              {
+                taskId: 'T22',
+                code: 'T22',
+                title: '旧快照无短标题字段',
+                healthStatus: 'active',
+              },
+            ],
+            recentSummaries: [
+              {
+                file: 'T17-review.summary.md',
+                mtimeMs: Date.now() - 120_000,
+                preview: '- **来源**：`3fa503a016` 审查通过',
+                cleanPreview: '来源：3fa503a016 审查通过',
+                shortTitle: '侧栏面板白屏 · 审查',
+                taskCode: 'T17',
+                taskTitle: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
+                reportFile: 'reports/T17-review.md',
+              },
+              {
+                file: 'T99-legacy.summary.md',
+                mtimeMs: Date.now() - 60_000,
+                preview: '- **旧简报**：`code_block` [详情](https://example.com)',
+                reportFile: null,
+              },
+            ],
+            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+          },
+        ],
+      });
+
+      const renderer = createRenderer({
+        $: (id) => domMap.get(id) || null,
+        store,
+        api: {},
+        isInHost: false,
+        callbacks: {
+          onClosePreviewSilent: () => {},
+          onOpenOverviewReport: (payload) => openedReports.push(payload),
+          onToggleSummary: () => {},
+          onToggleEvents: () => {},
+          onJumpToInstanceTriage: () => {},
+          onFocusConversation: () => {},
+        },
+      });
+      renderer.renderOverview();
+
+      const scrollEl = domMap.get('overview-scroll');
+      const taskItems = walkElements(scrollEl, (el) => el.classList.contains('ov-task-item'));
+      assert.equal(taskItems.length, 3);
+
+      // T20: shortTitle !== title -> renders both .ov-task-short-title and .ov-task-title.is-detail
+      const t20Short = walkElements(taskItems[0], (el) => el.classList.contains('ov-task-short-title'));
+      const t20Full = walkElements(taskItems[0], (el) => el.classList.contains('ov-task-title'));
+      assert.equal(t20Short.length, 1);
+      assert.equal(t20Short[0].textContent, '任务与简报小标题');
+      assert.equal(t20Full.length, 1);
+      assert.equal(t20Full[0].classList.contains('is-detail'), true);
+
+      // T21: shortTitle === title -> renders ONLY .ov-task-short-title (no duplicate .ov-task-title!)
+      const t21Short = walkElements(taskItems[1], (el) => el.classList.contains('ov-task-short-title'));
+      const t21Full = walkElements(taskItems[1], (el) => el.classList.contains('ov-task-title'));
+      assert.equal(t21Short.length, 1);
+      assert.equal(t21Short[0].textContent, '修复白屏');
+      assert.equal(t21Full.length, 0);
+
+      // T22: legacy task without shortTitle -> falls back to .ov-task-title
+      const t22Short = walkElements(taskItems[2], (el) => el.classList.contains('ov-task-short-title'));
+      const t22Full = walkElements(taskItems[2], (el) => el.classList.contains('ov-task-title'));
+      assert.equal(t22Short.length, 0);
+      assert.equal(t22Full.length, 1);
+      assert.equal(t22Full[0].textContent, '旧快照无短标题字段');
+
+      // Summaries: renders .ov-summary-title + clean markdown-free teaser + drawer title includes shortTitle
+      const sumToggles = walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle'));
+      assert.equal(sumToggles.length, 2);
+      assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-title">侧栏面板白屏 · 审查</span>'));
+      assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-teaser">来源：3fa503a016 审查通过</span>'));
+      assert.ok(!sumToggles[0].innerHTML.includes('**'));
+      assert.ok(!sumToggles[0].innerHTML.includes('`'));
+      assert.ok(sumToggles[1].innerHTML.includes('class="ov-summary-teaser">旧简报：code_block 详情</span>'));
+      assert.ok(!sumToggles[1].innerHTML.includes('**'));
+
+      const repBtns = walkElements(scrollEl, (el) => el.classList.contains('ov-report-btn'));
+      assert.equal(repBtns.length, 1);
+      repBtns[0].click();
+      assert.equal(openedReports.length, 1);
+      assert.equal(openedReports[0].title, 'dev-lead-core · T17-review · 侧栏面板白屏 · 审查');
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
+
+  test('renderMobileView prioritizes shortTitle in exception, review, and Zone-4 task rows', () => {
+    const mobileRoot = createRichElement('div');
+    const prevDoc = globalThis.document;
+    globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    try {
+      const store = createPanelStore({ isInHost: false });
+      store.applyServerOverview({
+        ok: true,
+        instances: [
+          {
+            name: 'core',
+            inProgress: [
+              {
+                id: 't-1',
+                code: 'T17',
+                title: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
+                shortTitle: '侧栏面板白屏',
+                lifecycleState: 'awaiting_review',
+                healthStatus: 'ready_to_collect',
+                verificationLevel: 'TEST_VERIFIED',
+                readySummaryFile: 'reports/T17.summary.md',
+              },
+              {
+                id: 't-2',
+                code: 'T18',
+                title: '超时任务',
+                shortTitle: '超时任务',
+                lifecycleState: 'failed',
+                healthStatus: 'stalled',
+                lastError: 'boom',
+              },
+            ],
+          },
+        ],
+      });
+      const renderer = createRenderer({
+        $: (id) => (id === 'mobile-view' ? mobileRoot : createRichElement('div')),
+        store,
+        api: {},
+        isInHost: false,
+        callbacks: {
+          onSwitchLayoutMode: () => {},
+          onMobileOpenReport: () => {},
+          onMobileSubmitDecision: () => {},
+          onMobileUndoDecision: () => {},
+          onMobileRetryReceipt: () => {},
+        },
+      });
+      renderer.renderMobileView();
+
+      const reviewCards = walkElements(mobileRoot, (el) => el.classList.contains('is-ready'));
+      assert.equal(reviewCards.length, 1);
+      assert.ok(reviewCards[0].innerHTML.includes('class="mobile-card-question">侧栏面板白屏</div>'));
+      assert.ok(reviewCards[0].innerHTML.includes('class="mobile-task-full">排查并修复 Dev Lead 侧栏面板主体白屏问题</div>'));
+
+      const excCards = walkElements(mobileRoot, (el) => el.classList.contains('is-danger') && el.tagName === 'ARTICLE');
+      assert.equal(excCards.length, 1);
+      assert.ok(excCards[0].innerHTML.includes('class="mobile-card-question">超时任务</div>'));
+      assert.ok(!excCards[0].innerHTML.includes('mobile-task-full'));
+
+      const miniRows = walkElements(mobileRoot, (el) => el.classList.contains('mobile-mini-task-row'));
+      assert.equal(miniRows.length, 2);
+      assert.ok(miniRows[0].innerHTML.includes('T17 · 侧栏面板白屏'));
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
+
+  test('narrow-sidebar CSS guards prevent summary horizontal overflow and XSS payloads in shortTitle/cleanPreview are escaped', async () => {
+    const { readFileSync } = await import('node:fs');
+    const detailsCss = readFileSync(
+      new URL('../plugins/dev-lead-panel/sidecars/panel/styles/overview-details.css', import.meta.url),
+      'utf-8',
+    );
+    assert.match(detailsCss, /\.ov-summary-toggle\s*\{[^}]*overflow:\s*hidden/);
+    assert.match(detailsCss, /\.ov-summary-name\.has-title\s*\{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(detailsCss, /\.ov-summary-title\s*\{[^}]*flex:\s*0 1 auto/);
+    assert.match(detailsCss, /\.ov-summary-title\s*\{[^}]*min-width:\s*0/);
+
+    const domIds = [
+      'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
+      'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
+      'inflight-anchor', 'inflight-count', 'inflight-popover', 'plugin-drawer-wrap', 'undo-bar',
+      'error-bar', 'info-bar', 'toast-stack', 'queue-rail', 'queue-rail-count', 'queue-rail-list',
+      'queue-strip', 'queue-pos', 'queue-progress-fill', 'btn-prev', 'btn-next', 'workspace',
+      'triage-view', 'overview-view', 'overview-meta', 'overview-health-summary', 'overview-scroll',
+      'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
+    ];
+    const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
+    const prevDoc = globalThis.document;
+    globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    try {
+      const store = createPanelStore({ isInHost: false });
+      store.setViewMode('overview');
+      store.applyServerOverview({
+        ok: true,
+        instances: [
+          {
+            name: 'xss-lead',
+            inProgress: [],
+            recentSummaries: [
+              {
+                file: 'T9-xss.summary.md',
+                mtimeMs: Date.now(),
+                shortTitle: '<img src=x onerror=alert(1)>',
+                cleanPreview: '<script>alert(2)</script>',
+                preview: '<script>alert(2)</script>',
+                reportFile: null,
+              },
+            ],
+            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+          },
+        ],
+      });
+      const renderer = createRenderer({
+        $: (id) => domMap.get(id) || null,
+        store,
+        api: {},
+        isInHost: false,
+        callbacks: { onClosePreviewSilent: () => {}, onToggleSummary: () => {} },
+      });
+      renderer.renderOverview();
+      const toggles = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-summary-toggle'));
+      assert.equal(toggles.length, 1);
+      assert.ok(!toggles[0].innerHTML.includes('<img '));
+      assert.ok(!toggles[0].innerHTML.includes('<script>'));
+      assert.ok(toggles[0].innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
+      assert.ok(toggles[0].innerHTML.includes('&lt;script&gt;alert(2)&lt;/script&gt;'));
+    } finally {
+      globalThis.document = prevDoc;
+    }
   });
 });
 

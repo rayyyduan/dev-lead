@@ -53,6 +53,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "lead": {"type": "string", "minLength": 1, "description": "Target dev-lead instance name."},
                     "title": {"type": "string", "minLength": 1, "description": "Concise task title."},
+                    "short_title": {"type": "string", "description": "Optional 4-12 char short title for quick scanning (<=32 chars)."},
                     "code": {"type": "string", "description": "Short task code (e.g. T17-1, W7)."},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES), "default": "general"},
                     "ext_ref": {"type": "string", "description": "External issue/PR reference for collision protection."},
@@ -80,6 +81,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "task_id": {"type": "string", "minLength": 1},
                     "code": {"type": "string"},
                     "title": {"type": "string"},
+                    "short_title": {"type": "string", "description": "Optional 4-12 char short title (<=32 chars; empty string clears override)."},
                     "status": {"type": "string", "enum": ["active", "done", "cancelled"]},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES)},
                     "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES)},

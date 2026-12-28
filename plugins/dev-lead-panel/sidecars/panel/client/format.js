@@ -6,6 +6,28 @@
 
 export { escHtml, renderSafeInline, renderSafeMarkdown } from './markdown.js';
 
+export function stripMarkdownInline(text) {
+  let s = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!s) return '';
+  for (let i = 0; i < 4; i += 1) {
+    const next = s.replace(/^(?:#{1,6}\s+|>\s*|[-*•▸►]\s+|\d+[.)、]\s+|\[[ xX]\]\s+)/, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(?<![A-Za-z0-9_])__([^_]+)__(?![A-Za-z0-9_])/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(?<!\*)\*([^\s*](?:[^*]*?[^\s*])?)\*(?!\*)/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function formatWait(sinceMs, nowMs = Date.now(), { verbose = false } = {}) {
   const diffMs = Math.max(0, nowMs - (sinceMs || nowMs));
   const totalMin = Math.floor(diffMs / 60_000);

@@ -1,4 +1,4 @@
-"""Schema v6 (Message Center) and Schema v7 (Memory Guard, Transcript Recall, Read States) DDL extensions.
+"""Schema v6 (Message Center), v7 (Memory Guard, Transcript Recall, Read States), and v8 (Task Short Titles) DDL extensions.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -13,6 +13,8 @@ __all__ = [
     "V7_CORE_DDL_STATEMENTS",
     "V7_DDL_STATEMENTS",
     "V7_FTS_DDL_STATEMENTS",
+    "V8_COLUMN_EXTENSIONS",
+    "V8_DDL_STATEMENTS",
     "apply_v7_ddl",
 ]
 
@@ -300,6 +302,12 @@ V7_FTS_DDL_STATEMENTS: tuple[str, ...] = (
 )
 
 V7_DDL_STATEMENTS: tuple[str, ...] = V7_CORE_DDL_STATEMENTS + V7_FTS_DDL_STATEMENTS
+
+# Schema v8: optional concise `short_title` on `tasks` (idempotent column extension).
+V8_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
+    ("tasks", "short_title", "ALTER TABLE tasks ADD COLUMN short_title TEXT NOT NULL DEFAULT ''"),
+)
+V8_DDL_STATEMENTS: tuple[str, ...] = ()
 
 
 def _is_fts5_unavailable_error(exc: sqlite3.OperationalError) -> bool:

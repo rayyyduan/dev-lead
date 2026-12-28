@@ -9,6 +9,7 @@ import {
   formatHarnessBadge,
   formatHealthBadge,
   formatRelativeTime,
+  stripMarkdownInline,
 } from './format.js';
 import { bindPluginSlotInteractions, renderOverviewPluginCardsHtml } from './render-plugin-slots.js';
 
@@ -20,68 +21,44 @@ const CHEV_SVG =
 export function createOverviewRenderer({ $, store, isInHost = false, callbacks }) {
   const { state } = store;
 
+  function mkEl(tag, className, text = '') {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  }
+
   function renderInstanceHeader(inst, nowMs) {
-    const head = document.createElement('div');
-    head.className = 'ov-instance-head';
+    const head = mkEl('div', 'ov-instance-head');
+    const ident = mkEl('div', 'ov-instance-ident');
+    ident.appendChild(mkEl('span', 'ov-instance-name', inst.name));
 
-    const ident = document.createElement('div');
-    ident.className = 'ov-instance-ident';
-
-    const nameEl = document.createElement('span');
-    nameEl.className = 'ov-instance-name';
-    nameEl.textContent = inst.name;
-    ident.appendChild(nameEl);
-
-    if (inst.role === 'meta') {
-      const roleEl = document.createElement('span');
-      roleEl.className = 'role-badge role-meta';
-      roleEl.textContent = '总管';
-      ident.appendChild(roleEl);
-    }
-
+    if (inst.role === 'meta') ident.appendChild(mkEl('span', 'role-badge role-meta', '总管'));
     const harnessBadge = formatHarnessBadge(inst.harness);
-    if (harnessBadge) {
-      const hEl = document.createElement('span');
-      hEl.className = `harness-badge harness-${harnessBadge.id}`;
-      hEl.textContent = harnessBadge.label;
-      ident.appendChild(hEl);
-    }
-
-    if (inst.isCurrent) {
-      const curBadge = document.createElement('span');
-      curBadge.className = 'ov-badge-current';
-      curBadge.textContent = '当前';
-      ident.appendChild(curBadge);
-    }
+    if (harnessBadge) ident.appendChild(mkEl('span', `harness-badge harness-${harnessBadge.id}`, harnessBadge.label));
+    if (inst.isCurrent) ident.appendChild(mkEl('span', 'ov-badge-current', '当前'));
 
     const relText = formatRelativeTime(inst.stateMtimeMs, nowMs) || inst.updatedAt || '';
     if (relText) {
-      const updEl = document.createElement('span');
-      updEl.className = 'ov-updated num';
+      const updEl = mkEl('span', 'ov-updated num', relText);
       if (typeof inst.stateMtimeMs === 'number' && Number.isFinite(inst.stateMtimeMs)) {
         updEl.dataset.mtimeMs = String(inst.stateMtimeMs);
       }
       if (inst.updatedAt) updEl.title = `更新时间：${inst.updatedAt}`;
-      updEl.textContent = relText;
       ident.appendChild(updEl);
     }
     head.appendChild(ident);
 
-    const actions = document.createElement('div');
-    actions.className = 'ov-instance-actions';
+    const actions = mkEl('div', 'ov-instance-actions');
     if (inst.pendingCount > 0) {
-      const pendingBtn = document.createElement('button');
+      const pendingBtn = mkEl('button', 'ov-pending-link num', `${inst.pendingCount} 项待拍板`);
       pendingBtn.type = 'button';
-      pendingBtn.className = 'ov-pending-link num';
-      pendingBtn.textContent = `${inst.pendingCount} 项待拍板`;
       pendingBtn.addEventListener('click', () => callbacks.onJumpToInstanceTriage(inst));
       actions.appendChild(pendingBtn);
     }
     if (inst.owner) {
-      const convBtn = document.createElement('button');
+      const convBtn = mkEl('button', 'ov-action-link', '看会话 ↗');
       convBtn.type = 'button';
-      convBtn.className = 'ov-action-link';
-      convBtn.textContent = '看会话 ↗';
       convBtn.addEventListener('click', () => {
         callbacks.onFocusConversation({ leadName: inst.name, owner: inst.owner, title: '' });
       });
@@ -138,60 +115,44 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
         badge.status === 'ready_to_collect' ? ' is-attention-ready' : badge.status === 'stalled' ? ' is-attention-stalled' : ''
       }`;
 
-      const main = document.createElement('div');
-      main.className = 'ov-task-main';
-      if (task.taskId) {
-        const idEl = document.createElement('span');
-        idEl.className = 'ov-task-id num';
-        idEl.textContent = task.taskId;
-        main.appendChild(idEl);
+      const main = mkEl('div', 'ov-task-main');
+      if (task.taskId) main.appendChild(mkEl('span', 'ov-task-id num', task.taskId));
+      const shortTitle = String(task.shortTitle || '').trim();
+      const fullTitle = String(task.title || '').trim();
+      if (shortTitle) {
+        main.appendChild(mkEl('span', 'ov-task-short-title', shortTitle));
+        if (fullTitle && fullTitle !== shortTitle) {
+          main.appendChild(mkEl('span', 'ov-task-title is-detail', fullTitle));
+        }
+      } else {
+        main.appendChild(mkEl('span', 'ov-task-title', fullTitle));
       }
-      const titleEl = document.createElement('span');
-      titleEl.className = 'ov-task-title';
-      titleEl.textContent = task.title;
-      main.appendChild(titleEl);
-
-      if (badge.label) {
-        const badgeEl = document.createElement('span');
-        badgeEl.className = `ov-health-badge is-${badge.tone} num`;
-        badgeEl.textContent = badge.label;
-        main.appendChild(badgeEl);
-      }
+      if (badge.label) main.appendChild(mkEl('span', `ov-health-badge is-${badge.tone} num`, badge.label));
 
       if (badge.status === 'ready_to_collect' && badge.summaryFile) {
         const sumPreviewKey = `overview::${inst.name}::${badge.summaryFile}`;
         const isSumActive = Boolean(
           state.preview && state.preview.source === 'overview' && state.preview.decisionKey === sumPreviewKey,
         );
-        const jumpBtn = document.createElement('button');
+        const jumpBtn = mkEl('button', `ov-summary-jump-btn${isSumActive ? ' is-active' : ''}`, '看简报');
         jumpBtn.type = 'button';
-        jumpBtn.className = `ov-summary-jump-btn${isSumActive ? ' is-active' : ''}`;
-        jumpBtn.textContent = '看简报';
         jumpBtn.title = `打开就绪简报 ${badge.summaryFile}`;
         jumpBtn.addEventListener('click', () => {
+          const titleLabel = [task.taskId, shortTitle || fullTitle].filter(Boolean).join(' · ');
           callbacks.onOpenOverviewReport({
             leadName: inst.name,
             reportPath: badge.summaryFile,
-            title: `${inst.name} · ${task.taskId || task.title}`,
+            title: `${inst.name} · ${titleLabel}`,
             label: badge.summaryFile.split('/').pop() || '简报',
           });
         });
         main.appendChild(jumpBtn);
       }
 
-      if (task.modelTier === 'flash') {
-        const tag = document.createElement('span');
-        tag.className = 'ov-tag-flash';
-        tag.textContent = 'flash';
-        main.appendChild(tag);
-      }
+      if (task.modelTier === 'flash') main.appendChild(mkEl('span', 'ov-tag-flash', 'flash'));
       li.appendChild(main);
-
       if (task.sublines && task.sublines.length > 0) {
-        const subEl = document.createElement('div');
-        subEl.className = 'ov-task-sub';
-        subEl.textContent = task.sublines.join(' · ');
-        li.appendChild(subEl);
+        li.appendChild(mkEl('div', 'ov-task-sub', task.sublines.join(' · ')));
       }
       ul.appendChild(li);
     }
@@ -217,8 +178,9 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       const sumKey = `${inst.name}::${sum.file}`;
       const isExpanded = state.expandedSummaries.has(sumKey);
       const shortName = sum.file.endsWith('.summary.md') ? sum.file.slice(0, -'.summary.md'.length) : sum.file;
+      const sumShortTitle = String(sum.shortTitle || '').trim();
       const firstLine = String(sum.preview || '').split(/\r?\n/).find((l) => l.trim()) || '';
-      const teaser = firstLine.replace(/^#+\s*/, '').replace(/^[-*]\s+/, '').trim();
+      const teaser = String(sum.cleanPreview || '').trim() || stripMarkdownInline(firstLine);
       const sumRelTime = formatRelativeTime(sum.mtimeMs, nowMs);
 
       const itemEl = document.createElement('div');
@@ -230,13 +192,21 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       toggleBtn.type = 'button';
       toggleBtn.className = 'ov-summary-toggle';
       toggleBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
-      toggleBtn.title = sum.file;
+      toggleBtn.title = sum.taskTitle
+        ? `${shortName} · ${sum.taskTitle}`
+        : (sumShortTitle ? `${shortName} · ${sumShortTitle}` : sum.file);
 
-      const teaserHtml = !isExpanded && teaser ? `<span class="ov-summary-teaser">${escHtml(teaser)}</span>` : '';
+      const nameCls = sumShortTitle ? 'ov-summary-name num has-title' : 'ov-summary-name num';
+      const shortTitleHtml = sumShortTitle
+        ? `<span class="ov-summary-title">${escHtml(sumShortTitle)}</span>`
+        : '';
+      const teaserHtml = !isExpanded && teaser && teaser !== sumShortTitle
+        ? `<span class="ov-summary-teaser">${escHtml(teaser)}</span>`
+        : '';
       const timeHtml = sumRelTime
         ? `<span class="ov-summary-time num" data-mtime-ms="${escHtml(sum.mtimeMs)}">${escHtml(sumRelTime)}</span>`
         : '';
-      toggleBtn.innerHTML = `${CHEV_SVG}<span class="ov-summary-name num">${escHtml(shortName)}</span>${teaserHtml}${timeHtml}`;
+      toggleBtn.innerHTML = `${CHEV_SVG}<span class="${nameCls}">${escHtml(shortName)}</span>${shortTitleHtml}${teaserHtml}${timeHtml}`;
       toggleBtn.addEventListener('click', () => callbacks.onToggleSummary(sumKey));
       rowEl.appendChild(toggleBtn);
 
@@ -253,7 +223,7 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
           callbacks.onOpenOverviewReport({
             leadName: inst.name,
             reportPath: sum.reportFile,
-            title: `${inst.name} · ${shortName}`,
+            title: sumShortTitle ? `${inst.name} · ${shortName} · ${sumShortTitle}` : `${inst.name} · ${shortName}`,
             label: sum.reportFile.split('/').pop() || '详报',
           });
         });

@@ -157,6 +157,9 @@ export function createMobileRenderer({ $, store, callbacks }) {
       section.innerHTML += '<div class="mobile-empty-card">暂无失败、超期或失联任务</div>';
     } else {
       for (const task of zones.exceptions) {
+        const shortTitle = String(task.shortTitle || '').trim();
+        const fullTitle = String(task.title || '').trim();
+        const primaryTitle = shortTitle || fullTitle;
         const card = document.createElement('article');
         card.className = 'mobile-card is-danger';
         card.innerHTML = `
@@ -167,7 +170,8 @@ export function createMobileRenderer({ $, store, callbacks }) {
             </span>
             <span class="mobile-status-pill is-danger">${escHtml(task.exceptionKind)}</span>
           </div>
-          <div class="mobile-card-question">${escHtml(task.title)}</div>
+          <div class="mobile-card-question">${escHtml(primaryTitle)}</div>
+          ${shortTitle && fullTitle && fullTitle !== shortTitle ? `<div class="mobile-task-full">${escHtml(fullTitle)}</div>` : ''}
           <div class="mobile-exc-reason">${escHtml(task.exceptionReason)}</div>
         `;
         section.appendChild(card);
@@ -193,6 +197,9 @@ export function createMobileRenderer({ $, store, callbacks }) {
       return;
     }
     for (const task of zones.awaitingReview) {
+      const shortTitle = String(task.shortTitle || '').trim();
+      const fullTitle = String(task.title || '').trim();
+      const primaryTitle = shortTitle || fullTitle;
       const card = document.createElement('article');
       card.className = 'mobile-card is-ready';
       const badge = task.verificationBadge;
@@ -204,7 +211,8 @@ export function createMobileRenderer({ $, store, callbacks }) {
           </span>
           <span class="mobile-status-pill ${escHtml(badge.cls)}">${escHtml(badge.label)}</span>
         </div>
-        <div class="mobile-card-question">${escHtml(task.title)}</div>
+        <div class="mobile-card-question">${escHtml(primaryTitle)}</div>
+        ${shortTitle && fullTitle && fullTitle !== shortTitle ? `<div class="mobile-task-full">${escHtml(fullTitle)}</div>` : ''}
       `;
       if (task.previewSummaryFile || task.previewReportFile) {
         const previewBtn = document.createElement('button');
@@ -214,7 +222,7 @@ export function createMobileRenderer({ $, store, callbacks }) {
         previewBtn.addEventListener('click', () => {
           callbacks.onMobileOpenReport({
             leadName: task.leadName,
-            title: task.title,
+            title: shortTitle ? `${task.code ? `${task.code} · ` : ''}${shortTitle}` : fullTitle,
             summaryFile: task.previewSummaryFile,
             reportFile: task.previewReportFile,
           });
@@ -258,8 +266,9 @@ export function createMobileRenderer({ $, store, callbacks }) {
         for (const t of group.tasks) {
           const row = document.createElement('div');
           row.className = 'mobile-mini-task-row';
+          const label = String(t.shortTitle || '').trim() || String(t.title || '').trim();
           row.innerHTML = `
-            <span class="mobile-mini-task-title">${escHtml(t.code ? `${t.code} · ${t.title}` : t.title)}</span>
+            <span class="mobile-mini-task-title" title="${escHtml(t.title || label)}">${escHtml(t.code ? `${t.code} · ${label}` : label)}</span>
             <span class="mobile-status-pill is-muted">${escHtml(t.lifecycleState || t.healthStatus || 'active')}</span>
           `;
           gEl.appendChild(row);

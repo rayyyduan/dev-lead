@@ -29,6 +29,7 @@ from .store_runs import (
     get_run, heartbeat_run, list_leases, list_outbox_events, list_runs, release_lease,
     renew_lease, start_run, verify_lease,
 )
+from .task_titles import normalize_short_title
 from .utils import (
     DEFAULT_HARNESS, ROLE_LEAD, TASK_LIFECYCLE_STATES, TASK_TYPES, ext_refs_match,
     is_valid_instance_name, jdumps, jloads, ms_to_local_minute, normalize_ext_ref,
@@ -133,6 +134,7 @@ def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         "lead_name": row["lead_name"],
         "code": row["code"],
         "title": row["title"],
+        "short_title": str(row["short_title"] or "") if "short_title" in keys else "",
         "status": status,
         "lifecycle_state": lifecycle,
         "task_type": str(row["task_type"] or "general") if "task_type" in keys else "general",
@@ -382,6 +384,7 @@ def create_task(
     *,
     task_id: str | None = None,
     code: str = "",
+    short_title: str = "",
     status: str = "active",
     lifecycle_state: str | None = None,
     task_type: str = "general",
@@ -406,6 +409,7 @@ def create_task(
     clean_title = str(title or "").strip()
     if not clean_title:
         raise ValueError("Task title must not be empty")
+    clean_short_title = normalize_short_title(short_title)
     clean_type = str(task_type or "general").strip().lower()
     if clean_type not in TASK_TYPES:
         raise KernelError(ERROR_INVALID_ARGS, f"Invalid task_type: {task_type!r}")
@@ -426,14 +430,14 @@ def create_task(
         conn.execute(
             """
             INSERT INTO tasks (
-                id, lead_name, code, title, status, lifecycle_state, task_type,
+                id, lead_name, code, title, short_title, status, lifecycle_state, task_type,
                 verification_level, current_run_id, revision, ext_ref, agent_id, model_tier,
                 summary_path, depends_on_json, sublines_json, raw_text, queued,
                 started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                tid, lead, str(code or "").strip(), clean_title, eff_status, eff_life, clean_type,
+                tid, lead, str(code or "").strip(), clean_title, clean_short_title, eff_status, eff_life, clean_type,
                 str(verification_level or "UNVERIFIED").strip(), str(current_run_id or "").strip(),
                 str(revision or "").strip(), norm_ref or None,
                 str(agent_id or "").strip(), str(model_tier or "").strip(), str(summary_path or "").strip(),
@@ -449,7 +453,7 @@ def create_task(
             entity_id=tid,
             op="created",
             expected_revision=str(revision or "").strip(),
-            payload={"leadName": lead, "code": str(code or "").strip(), "title": clean_title, "taskType": clean_type, "lifecycleState": eff_life},
+            payload={"leadName": lead, "code": str(code or "").strip(), "title": clean_title, "shortTitle": clean_short_title, "taskType": clean_type, "lifecycleState": eff_life},
             created_at_ms=ts,
         )
         if bump:
@@ -489,8 +493,11 @@ def update_task(
             raise KernelError(ERROR_INVALID_ARGS, f"Invalid lifecycle_state: {req_life!r}")
         fields["lifecycle_state"] = clean_life
 
+    if "short_title" in fields and fields["short_title"] is not None:
+        fields["short_title"] = normalize_short_title(fields["short_title"])
+
     col_map = {
-        "code": "code", "title": "title", "agent_id": "agent_id",
+        "code": "code", "title": "title", "short_title": "short_title", "agent_id": "agent_id",
         "model_tier": "model_tier", "summary_path": "summary_path", "raw_text": "raw_text",
         "started_at_ms": "started_at_ms", "started_source": "started_source",
         "task_type": "task_type", "revision": "revision", "current_run_id": "current_run_id",
@@ -568,6 +575,7 @@ def update_task(
                 "leadName": updated["lead_name"],
                 "code": updated["code"],
                 "title": updated["title"],
+                "shortTitle": str(updated["short_title"] or "") if "short_title" in updated.keys() else "",
                 "status": updated["status"],
                 "lifecycleState": updated["lifecycle_state"],
                 "taskType": updated["task_type"],

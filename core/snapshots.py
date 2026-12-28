@@ -14,6 +14,7 @@ from typing import Any
 from .plugins.ui_slots import build_plugin_slots
 from .schema import open_db
 from .store import get_session_binding, list_decisions, list_events, list_instances, list_tasks
+from .task_titles import enrich_recent_summaries
 from .utils import (
     DEFAULT_HARNESS,
     collect_harness_specs,
@@ -393,7 +394,9 @@ def build_overview_snapshot(
                 "workspace": inst["workspace"],
                 "monitors": inst["monitors"],
                 "inProgress": health["tasks"],
-                "recentSummaries": read_recent_summaries(home_path, name, limit=4),
+                "recentSummaries": enrich_recent_summaries(
+                    conn, home_path, name, read_recent_summaries(home_path, name, limit=4)
+                ),
                 "health": {
                     "readyToCollectCount": health["readyToCollectCount"],
                     "stalledCount": health["stalledCount"],

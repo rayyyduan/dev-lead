@@ -141,6 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lead", default="")
     p.add_argument("--code", default=None)
     p.add_argument("--title", default=None)
+    p.add_argument("--short-title", default=None)
     p.add_argument("--status", default=None)
     p.add_argument("--type", dest="task_type", choices=TASK_TYPES, default=None)
     p.add_argument("--lifecycle-state", choices=TASK_LIFECYCLE_STATES, default=None)
