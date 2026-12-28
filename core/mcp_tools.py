@@ -52,8 +52,8 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "required": ["lead", "title"],
                 "properties": {
                     "lead": {"type": "string", "minLength": 1, "description": "Target dev-lead instance name."},
-                    "title": {"type": "string", "minLength": 1, "description": "Concise task title."},
-                    "short_title": {"type": "string", "description": "建单时由大管家直接填写的 4–10 字简短小标题（例如：侧栏面板白屏、企微群聊回传，≤32 字符）。"},
+                    "title": {"type": "string", "minLength": 1, "description": "6–14 字一眼看懂的人话短标题（例如：总览重构为任务状态清单、侧栏面板白屏修复），长背景请写入简报/详报。"},
+                    "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符，向后兼容；推荐直接把 title 写简短）。"},
                     "code": {"type": "string", "description": "Short task code (e.g. T17-1, W7)."},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES), "default": "general"},
                     "ext_ref": {"type": "string", "description": "External issue/PR reference for collision protection."},
@@ -80,8 +80,8 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "task_id": {"type": "string", "minLength": 1},
                     "code": {"type": "string"},
-                    "title": {"type": "string"},
-                    "short_title": {"type": "string", "description": "大管家直接填写的 4–10 字简短小标题（例如：侧栏面板白屏、企微群聊回传，≤32 字符；传空串可清空）。"},
+                    "title": {"type": "string", "description": "6–14 字一眼看懂的人话短标题。"},
+                    "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符，向后兼容；传空串可清空）。"},
                     "status": {"type": "string", "enum": ["active", "done", "cancelled"]},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES)},
                     "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES)},

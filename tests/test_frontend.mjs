@@ -1848,7 +1848,7 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     assert.equal(stripMarkdownInline(''), '');
   });
 
-  test('renderOverview renders task shortTitle without duplicating equal title, plus summary shortTitle & cleanPreview', () => {
+  test('renderOverview renders unified task checklist with status pills, expandable details, report pills, and collapsed orphans', () => {
     const domIds = [
       'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
       'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
@@ -1865,6 +1865,7 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     try {
       const store = createPanelStore({ isInHost: false });
       store.setViewMode('overview');
+      const now = Date.now();
       store.applyServerOverview({
         ok: true,
         totalInProgress: 3,
@@ -1873,57 +1874,133 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
           {
             name: 'dev-lead-core',
             role: 'lead',
-            inProgress: [
+            completedTaskCount: 12,
+            tasks: [
               {
-                taskId: 'T20',
-                code: 'T20',
-                title: '为每个任务与简报增加几字小标题（显式字段 + 自动提炼）',
-                shortTitle: '任务与简报小标题',
-                healthStatus: 'active',
+                id: 't-ready',
+                taskId: 'T17',
+                title: '侧栏面板白屏修复',
+                fullTitle: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
+                displayStatus: 'needs_attention',
+                displayStatusLabel: '待确认',
+                displayStatusTone: 'ready',
+                displayStatusDetail: '待验收',
+                status: 'active',
+                lifecycleState: 'running',
+                updatedAtMs: now - 60_000,
+                completedAtMs: null,
+                modelTier: null,
+                sublines: ['经典脚本打包已完成'],
+                summaryFile: 'reports/T17-review.summary.md',
+                latestSummary: {
+                  file: 'T17-review.summary.md',
+                  reportFile: 'reports/T17-review.md',
+                  preview: '- **审查**：全部单测通过 `TEST_VERIFIED`',
+                  cleanPreview: '审查：全部单测通过 TEST_VERIFIED',
+                  mtimeMs: now - 60_000,
+                },
+                reports: [
+                  {
+                    file: 'T17-review.summary.md',
+                    reportFile: 'reports/T17-review.md',
+                    preview: '- **审查**：全部单测通过',
+                    cleanPreview: '审查：全部单测通过',
+                    mtimeMs: now - 60_000,
+                  },
+                  {
+                    file: 'T17-fix.summary.md',
+                    reportFile: 'reports/T17-fix.md',
+                    preview: '- **改动**：补齐经典脚本打包',
+                    cleanPreview: '改动：补齐经典脚本打包',
+                    mtimeMs: now - 120_000,
+                  },
+                ],
               },
               {
+                id: 't-prog',
                 taskId: 'T21',
-                code: 'T21',
-                title: '修复白屏',
-                shortTitle: '修复白屏',
-                healthStatus: 'active',
+                title: '总览重构为任务状态清单',
+                fullTitle: null,
+                displayStatus: 'in_progress',
+                displayStatusLabel: '处理中',
+                displayStatusTone: 'active',
+                displayStatusDetail: '',
+                status: 'active',
+                lifecycleState: 'running',
+                updatedAtMs: now - 120_000,
+                completedAtMs: null,
+                modelTier: 'flash',
+                sublines: [],
+                summaryFile: null,
+                latestSummary: null,
+                reports: [],
               },
               {
+                id: 't-todo',
                 taskId: 'T22',
-                code: 'T22',
-                title: '旧快照无短标题字段',
-                healthStatus: 'active',
+                title: '清理旧版配置迁移',
+                fullTitle: null,
+                displayStatus: 'todo',
+                displayStatusLabel: '未处理',
+                displayStatusTone: 'muted',
+                displayStatusDetail: '',
+                status: 'active',
+                lifecycleState: 'queued',
+                updatedAtMs: now - 180_000,
+                completedAtMs: null,
+                modelTier: null,
+                sublines: [],
+                summaryFile: null,
+                latestSummary: null,
+                reports: [],
+              },
+              {
+                id: 't-done',
+                taskId: 'T18',
+                title: '企微群聊自动回传原群',
+                fullTitle: null,
+                displayStatus: 'done',
+                displayStatusLabel: '已完成',
+                displayStatusTone: 'done',
+                displayStatusDetail: '',
+                status: 'done',
+                lifecycleState: 'delivered',
+                updatedAtMs: now - 300_000,
+                completedAtMs: now - 300_000,
+                modelTier: null,
+                sublines: [],
+                summaryFile: 'reports/T18.summary.md',
+                latestSummary: {
+                  file: 'T18.summary.md',
+                  reportFile: 'reports/T18.md',
+                  preview: '- 群聊原群回传已上线',
+                  cleanPreview: '群聊原群回传已上线',
+                  mtimeMs: now - 300_000,
+                },
+                reports: [
+                  {
+                    file: 'T18.summary.md',
+                    reportFile: 'reports/T18.md',
+                    preview: '- 群聊原群回传已上线',
+                    cleanPreview: '群聊原群回传已上线',
+                    mtimeMs: now - 300_000,
+                  },
+                ],
               },
             ],
-            recentSummaries: [
+            orphanSummaries: [
               {
-                file: 'T17-review.summary.md',
-                mtimeMs: Date.now() - 120_000,
-                preview: '- **来源**：`3fa503a016` 审查通过',
-                cleanPreview: '来源：3fa503a016 审查通过',
-                shortTitle: '侧栏面板白屏',
-                taskCode: 'T17',
-                taskTitle: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
-                reportFile: 'reports/T17-review.md',
-              },
-              {
-                file: 'T18-legacy.summary.md',
-                mtimeMs: Date.now() - 90_000,
-                preview: '- **历史任务**：无显式小标题时回退 taskTitle',
-                cleanPreview: '历史任务：无显式小标题时回退 taskTitle',
+                file: 'T99-orphan.summary.md',
+                mtimeMs: now - 90_000,
+                preview: '- **独立报告**：`code_block` [详情](https://example.com)',
+                cleanPreview: '独立报告：code_block 详情',
                 shortTitle: '',
-                taskCode: 'T18',
-                taskTitle: '支持企微群聊入站保真回传原群',
-                reportFile: null,
-              },
-              {
-                file: 'T99-legacy.summary.md',
-                mtimeMs: Date.now() - 60_000,
-                preview: '- **旧简报**：`code_block` [详情](https://example.com)',
-                reportFile: null,
+                taskCode: null,
+                taskTitle: '独立巡检报告',
+                reportFile: 'reports/T99-orphan.md',
               },
             ],
-            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+            health: { readyToCollectCount: 1, stalledCount: 0, nextReadyCount: 0, needsAttention: true },
           },
         ],
       });
@@ -1936,7 +2013,9 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         callbacks: {
           onClosePreviewSilent: () => {},
           onOpenOverviewReport: (payload) => openedReports.push(payload),
-          onToggleSummary: () => {},
+          onToggleTask: (key) => { store.toggleTaskExpanded(key); renderer.renderOverview(); },
+          onToggleOrphans: (lead) => { store.toggleOrphansExpanded(lead); renderer.renderOverview(); },
+          onToggleSummary: (key) => { store.toggleSummaryExpanded(key); renderer.renderOverview(); },
           onToggleEvents: () => {},
           onJumpToInstanceTriage: () => {},
           onFocusConversation: () => {},
@@ -1945,49 +2024,157 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       renderer.renderOverview();
 
       const scrollEl = domMap.get('overview-scroll');
-      const taskItems = walkElements(scrollEl, (el) => el.classList.contains('ov-task-item'));
-      assert.equal(taskItems.length, 3);
 
-      // T20: shortTitle !== title -> renders both .ov-task-short-title and .ov-task-title.is-detail
-      const t20Short = walkElements(taskItems[0], (el) => el.classList.contains('ov-task-short-title'));
-      const t20Full = walkElements(taskItems[0], (el) => el.classList.contains('ov-task-title'));
-      assert.equal(t20Short.length, 1);
-      assert.equal(t20Short[0].textContent, '任务与简报小标题');
-      assert.equal(t20Full.length, 1);
-      assert.equal(t20Full[0].classList.contains('is-detail'), true);
+      // P2-1: Topbar overview-meta uses 在途 (not 处理中) so total active count never conflicts with 6-state 处理中
+      assert.equal(domMap.get('overview-meta').textContent, '3 在途 · 12 已完成');
 
-      // T21: shortTitle === title -> renders ONLY .ov-task-short-title (no duplicate .ov-task-title!)
-      const t21Short = walkElements(taskItems[1], (el) => el.classList.contains('ov-task-short-title'));
-      const t21Full = walkElements(taskItems[1], (el) => el.classList.contains('ov-task-title'));
-      assert.equal(t21Short.length, 1);
-      assert.equal(t21Short[0].textContent, '修复白屏');
-      assert.equal(t21Full.length, 0);
+      // Section header shows unified 任务 + concise non-zero counts (no 0 counts, no standalone 最新简报)
+      const secCounts = walkElements(scrollEl, (el) => el.classList.contains('ov-section-counts'));
+      assert.equal(secCounts.length, 1);
+      assert.equal(secCounts[0].textContent, '1 待确认 · 1 处理中 · 1 未处理 · 12 已完成');
 
-      // T22: legacy task without shortTitle -> falls back to .ov-task-title
-      const t22Short = walkElements(taskItems[2], (el) => el.classList.contains('ov-task-short-title'));
-      const t22Full = walkElements(taskItems[2], (el) => el.classList.contains('ov-task-title'));
-      assert.equal(t22Short.length, 0);
-      assert.equal(t22Full.length, 1);
-      assert.equal(t22Full[0].textContent, '旧快照无短标题字段');
+      // Active vs done divider rendered between active tasks and completed tasks
+      const dividers = walkElements(scrollEl, (el) => el.classList.contains('ov-task-divider'));
+      assert.equal(dividers.length, 1);
 
-      // Summaries: explicit shortTitle, empty shortTitle -> fallback taskTitle, and legacy snapshot without both
-      const sumToggles = walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle'));
-      assert.equal(sumToggles.length, 3);
-      assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-title">侧栏面板白屏</span>'));
-      assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-teaser">来源：3fa503a016 审查通过</span>'));
-      assert.ok(!sumToggles[0].innerHTML.includes('**'));
-      assert.ok(!sumToggles[0].innerHTML.includes('`'));
-      assert.ok(sumToggles[1].innerHTML.includes('class="ov-summary-title">支持企微群聊入站保真回传原群</span>'));
-      assert.ok(sumToggles[1].innerHTML.includes('class="ov-summary-teaser">历史任务：无显式小标题时回退 taskTitle</span>'));
-      assert.ok(!sumToggles[2].innerHTML.includes('ov-summary-title'));
-      assert.ok(sumToggles[2].innerHTML.includes('class="ov-summary-teaser">旧简报：code_block 详情</span>'));
-      assert.ok(!sumToggles[2].innerHTML.includes('**'));
+      const taskRows = walkElements(scrollEl, (el) => el.classList.contains('ov-task-row'));
+      assert.equal(taskRows.length, 4);
+      assert.equal(taskRows[0].dataset.displayStatus, 'needs_attention');
+      assert.equal(taskRows[1].dataset.displayStatus, 'in_progress');
+      assert.equal(taskRows[2].dataset.displayStatus, 'todo');
+      assert.equal(taskRows[3].dataset.displayStatus, 'done');
+      assert.equal(taskRows[3].classList.contains('is-done'), true);
 
-      const repBtns = walkElements(scrollEl, (el) => el.classList.contains('ov-report-btn'));
-      assert.equal(repBtns.length, 1);
-      repBtns[0].click();
-      assert.equal(openedReports.length, 1);
-      assert.equal(openedReports[0].title, 'dev-lead-core · T17-review · 侧栏面板白屏');
+      // Verify status pills & titles rendered cleanly
+      const t17Toggle = walkElements(taskRows[0], (el) => el.classList.contains('ov-task-toggle'))[0];
+      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-pill is-ready">待确认</span>'));
+      assert.ok(t17Toggle.innerHTML.includes('class="ov-task-title">侧栏面板白屏修复</span>'));
+      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-detail is-ready">待验收</span>'));
+
+      const t21Toggle = walkElements(taskRows[1], (el) => el.classList.contains('ov-task-toggle'))[0];
+      assert.ok(t21Toggle.innerHTML.includes('class="ov-status-pill is-active">处理中</span>'));
+      assert.ok(t21Toggle.innerHTML.includes('ov-tag-flash'));
+
+      // Primary report button opens summary for ready_to_collect and full report for done task
+      const reportBtns = walkElements(scrollEl, (el) => el.classList.contains('ov-task-report-btn'));
+      assert.equal(reportBtns.length, 2);
+      assert.equal(reportBtns[0].textContent, '看简报');
+      assert.equal(reportBtns[1].textContent, '看详报');
+      reportBtns[0].click();
+      assert.equal(openedReports[0].reportPath, 'reports/T17-review.summary.md');
+      reportBtns[1].click();
+      assert.equal(openedReports[1].reportPath, 'reports/T18.md');
+
+      // Click T17 row to expand details: fullTitle, sublines, plain-text summary (no raw Markdown **/`), and 2 report pills
+      t17Toggle.click();
+      const details = walkElements(scrollEl, (el) => el.classList.contains('ov-task-details'));
+      assert.equal(details.length, 1);
+      const fullEl = walkElements(details[0], (el) => el.classList.contains('ov-task-detail-full'))[0];
+      assert.equal(fullEl.textContent, '排查并修复 Dev Lead 侧栏面板主体白屏问题');
+      const sumEl = walkElements(details[0], (el) => el.classList.contains('ov-task-detail-summary'))[0];
+      assert.equal(sumEl.textContent, '审查：全部单测通过 TEST_VERIFIED');
+      assert.ok(!sumEl.textContent.includes('**'));
+      const repPills = walkElements(details[0], (el) => el.classList.contains('ov-task-report-pill'));
+      assert.equal(repPills.length, 2);
+      assert.deepEqual(repPills.map((b) => b.textContent), ['T17-review', 'T17-fix']);
+      repPills[1].click();
+      assert.equal(openedReports[2].reportPath, 'reports/T17-fix.md');
+
+      // Orphan reports are collapsed by default under `其他未归属报告 (1)`
+      assert.equal(walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle')).length, 0);
+      const orphanToggle = walkElements(scrollEl, (el) => el.classList.contains('ov-orphans-toggle'))[0];
+      assert.ok(orphanToggle.innerHTML.includes('其他未归属报告'));
+      assert.ok(orphanToggle.innerHTML.includes('(1)'));
+      orphanToggle.click();
+
+      const expandedOrphans = walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle'));
+      assert.equal(expandedOrphans.length, 1);
+      assert.ok(expandedOrphans[0].innerHTML.includes('class="ov-summary-title">独立巡检报告</span>'));
+      assert.ok(expandedOrphans[0].innerHTML.includes('class="ov-summary-teaser">独立报告：code_block 详情</span>'));
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
+
+  test('renderOverview falls back cleanly for legacy snapshots without inst.tasks', () => {
+    const domIds = [
+      'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
+      'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
+      'inflight-anchor', 'inflight-count', 'inflight-popover', 'plugin-drawer-wrap', 'undo-bar',
+      'error-bar', 'info-bar', 'toast-stack', 'queue-rail', 'queue-rail-count', 'queue-rail-list',
+      'queue-strip', 'queue-pos', 'queue-progress-fill', 'btn-prev', 'btn-next', 'workspace',
+      'triage-view', 'overview-view', 'overview-meta', 'overview-health-summary', 'overview-scroll',
+      'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
+    ];
+    const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
+    const prevDoc = globalThis.document;
+    globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    try {
+      const store = createPanelStore({ isInHost: false });
+      store.setViewMode('overview');
+      store.applyServerOverview({
+        ok: true,
+        totalInProgress: 4,
+        totalMonitors: 0,
+        instances: [
+          {
+            name: 'legacy-lead',
+            inProgress: [
+              { taskId: 'T1', title: '旧快照运行中任务', healthStatus: 'active' },
+              { taskId: 'T2', title: '旧快照待验收任务', lifecycleState: 'awaiting_review', healthStatus: 'stalled' },
+              { taskId: 'T3', title: '旧快照待拍板任务', lifecycleState: 'waiting_decision', healthStatus: 'next_ready' },
+              { taskId: 'T4', title: '旧快照排队任务', lifecycleState: 'queued', healthStatus: 'stalled' },
+            ],
+            recentSummaries: [],
+            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+          },
+          {
+            name: 'empty-detail-guard',
+            tasks: [
+              {
+                id: 't-one-rep',
+                taskId: 'T50',
+                title: '仅 1 份报告无摘要不渲染空展开盒',
+                fullTitle: null,
+                displayStatus: 'done',
+                displayStatusLabel: '已完成',
+                displayStatusTone: 'done',
+                displayStatusDetail: '',
+                status: 'done',
+                lifecycleState: 'delivered',
+                updatedAtMs: Date.now(),
+                sublines: [],
+                latestSummary: null,
+                reports: [{ file: 'T50.summary.md', reportFile: 'reports/T50.md' }],
+              },
+            ],
+            orphanSummaries: [],
+            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+          },
+        ],
+      });
+      const renderer = createRenderer({
+        $: (id) => domMap.get(id) || null,
+        store,
+        api: {},
+        isInHost: false,
+        callbacks: { onClosePreviewSilent: () => {} },
+      });
+      renderer.renderOverview();
+      const rows = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-task-row'));
+      assert.equal(rows.length, 5);
+      // T1: active -> 处理中
+      assert.ok(rows[0].children[0].children[0].innerHTML.includes('处理中'));
+      // T2 (P1-2): awaiting_review even when stalled -> 待确认 · 待验收 (ready)
+      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-ready">待确认</span>'));
+      assert.ok(rows[1].children[0].children[0].innerHTML.includes('待验收'));
+      // T3 (P3-1): waiting_decision + next_ready -> 待拍板 (NOT 可启动)
+      assert.ok(rows[2].children[0].children[0].innerHTML.includes('待拍板'));
+      assert.ok(!rows[2].children[0].children[0].innerHTML.includes('可启动'));
+      // T4 (P3-1): queued + stalled -> 未处理 (aligned with backend)
+      assert.ok(rows[3].children[0].children[0].innerHTML.includes('未处理'));
+      // T50 (P3-1): single report + no latestSummary/fullTitle/sublines -> static non-expandable row
+      assert.equal(rows[4].children[0].children[0].classList.contains('is-static'), true);
     } finally {
       globalThis.document = prevDoc;
     }
@@ -2067,6 +2254,8 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       new URL('../plugins/dev-lead-panel/sidecars/panel/styles/overview-details.css', import.meta.url),
       'utf-8',
     );
+    assert.match(detailsCss, /\.ov-status-detail\s*\{[^}]*max-width:\s*100%/);
+    assert.match(detailsCss, /\.ov-status-detail\s*\{[^}]*text-overflow:\s*ellipsis/);
     assert.match(detailsCss, /\.ov-summary-toggle\s*\{[^}]*overflow:\s*hidden/);
     assert.match(detailsCss, /\.ov-summary-name\.has-title\s*\{[^}]*text-overflow:\s*ellipsis/);
     assert.match(detailsCss, /\.ov-summary-title\s*\{[^}]*flex:\s*0 1 auto/);
@@ -2087,13 +2276,29 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     try {
       const store = createPanelStore({ isInHost: false });
       store.setViewMode('overview');
+      store.toggleOrphansExpanded('xss-lead');
       store.applyServerOverview({
         ok: true,
         instances: [
           {
             name: 'xss-lead',
-            inProgress: [],
-            recentSummaries: [
+            tasks: [
+              {
+                id: 't-xss',
+                taskId: 'T9',
+                title: '<img src=x onerror=alert(9)>',
+                fullTitle: null,
+                displayStatus: 'needs_attention',
+                displayStatusLabel: '待确认',
+                displayStatusTone: 'amber',
+                displayStatusDetail: '<svg onload=alert(3)>',
+                status: 'active',
+                lifecycleState: 'waiting_decision',
+                updatedAtMs: Date.now(),
+                reports: [],
+              },
+            ],
+            orphanSummaries: [
               {
                 file: 'T9-xss.summary.md',
                 mtimeMs: Date.now(),
@@ -2112,9 +2317,16 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         store,
         api: {},
         isInHost: false,
-        callbacks: { onClosePreviewSilent: () => {}, onToggleSummary: () => {} },
+        callbacks: { onClosePreviewSilent: () => {}, onToggleSummary: () => {}, onToggleOrphans: () => {} },
       });
       renderer.renderOverview();
+      const taskToggles = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-task-toggle'));
+      assert.equal(taskToggles.length, 1);
+      assert.ok(!taskToggles[0].innerHTML.includes('<img '));
+      assert.ok(!taskToggles[0].innerHTML.includes('<svg '));
+      assert.ok(taskToggles[0].innerHTML.includes('&lt;img src=x onerror=alert(9)&gt;'));
+      assert.ok(taskToggles[0].innerHTML.includes('&lt;svg onload=alert(3)&gt;'));
+
       const toggles = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-summary-toggle'));
       assert.equal(toggles.length, 1);
       assert.ok(!toggles[0].innerHTML.includes('<img '));

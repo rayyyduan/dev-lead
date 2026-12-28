@@ -31,6 +31,7 @@ from core.snapshots import build_overview_snapshot
 from core.store import complete_task, create_task, get_task, update_task, upsert_instance
 from core.task_titles import (
     MAX_SHORT_TITLE_CHARS,
+    build_unified_instance_tasks,
     enrich_recent_summaries,
     normalize_short_title,
     strip_markdown_inline,
@@ -359,6 +360,234 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
         self.assertEqual(no_db[0]["shortTitle"], "")
         self.assertEqual(no_db[0]["taskTitle"], "侧栏卡片排版")
         self.assertEqual(no_db[0]["cleanPreview"], "正文第二行")
+
+    def test_t21_unified_tasks_status_mapping_sorting_and_report_mounting(self) -> None:
+        base_now = 1_770_000_000_000
+        conn = open_db(self.home)
+        try:
+            upsert_instance(conn, self.home, "core-lead")
+
+            # 1. Active `todo` (captured & queued)
+            t_cap = create_task(
+                conn, self.home, "core-lead", "收集用户反馈", code="T1",
+                lifecycle_state="captured", created_at_ms=base_now - 3_600_000,
+            )
+            t_queued = create_task(
+                conn, self.home, "core-lead", "排队等待执行", code="T2",
+                lifecycle_state="queued", created_at_ms=base_now - 3_000_000,
+            )
+
+            # 2. Active `in_progress` (running & awaiting_review without ready summary)
+            t_run = create_task(
+                conn, self.home, "core-lead", "实现总览任务状态清单", code="T3",
+                short_title="总览任务状态清单", lifecycle_state="running",
+                agent_id="sub-1", model_tier="flash",
+                started_at_ms=base_now - 60_000, created_at_ms=base_now - 60_000,
+                sublines=["正在改 render-overview.js"],
+            )
+            t_rev = create_task(
+                conn, self.home, "core-lead", "复核权限策略", code="T4",
+                lifecycle_state="awaiting_review", agent_id="sub-2",
+                started_at_ms=base_now - 45 * 60_000, created_at_ms=base_now - 45 * 60_000,
+            )
+
+            # 3. Active `needs_attention` variants: ready_to_collect, waiting_decision, waiting_external, stalled, blocked
+            t_ready = create_task(
+                conn, self.home, "core-lead", "侧栏面板白屏修复", code="T5",
+                lifecycle_state="running", agent_id="sub-3",
+                summary_path="reports/T5-review.summary.md",
+                started_at_ms=base_now - 180_000, created_at_ms=base_now - 180_000,
+            )
+            t_wait_dec = create_task(
+                conn, self.home, "core-lead", "拍板目录结构方案", code="T6",
+                lifecycle_state="waiting_decision", created_at_ms=base_now - 240_000,
+            )
+            t_wait_ext = create_task(
+                conn, self.home, "core-lead", "等企微审批回调", code="T7",
+                lifecycle_state="waiting_external", created_at_ms=base_now - 300_000,
+            )
+            t_stalled = create_task(
+                conn, self.home, "core-lead", "长耗时同步任务", code="T8",
+                lifecycle_state="running", agent_id="sub-4",
+                started_at_ms=base_now - 40 * 60_000, created_at_ms=base_now - 40 * 60_000,
+            )
+            t_blocked = create_task(
+                conn, self.home, "core-lead", "等待 T3 完成后的收尾", code="T9",
+                lifecycle_state="queued", depends_on=["T3"], created_at_ms=base_now - 60_000,
+            )
+
+            # 4. Terminal tasks: 1 failed + 1 cancelled + 6 done (> 5 terminal limit!)
+            t_fail = create_task(
+                conn, self.home, "core-lead", "打包脚本失败", code="T10",
+                lifecycle_state="failed", created_at_ms=base_now - 50_000,
+            )
+            t_cancel = create_task(
+                conn, self.home, "core-lead", "作废的旧方案", code="T11",
+                created_at_ms=base_now - 40_000,
+            )
+            complete_task(conn, self.home, t_cancel["id"], status="cancelled", force=True)
+
+            done_ids: list[str] = []
+            for idx in range(1, 7):
+                dt = create_task(
+                    conn, self.home, "core-lead", f"历史已完成任务 {idx}", code=f"D{idx}",
+                    created_at_ms=base_now - (20 - idx) * 60_000,
+                )
+                complete_task(conn, self.home, dt["id"], status="done", force=True)
+                done_ids.append(dt["id"])
+
+            # Pin deterministic updated_at_ms:
+            # Make unresolved `failed` T10 OLDER than all 6 done tasks -> P1-1 regression: MUST NOT be evicted by 5-item terminal cap!
+            # Top 5 true terminal (done/cancelled) by updated_at_ms DESC: D6, D5, D4, T11 (cancelled), D3 -> D1, D2 fall outside top 5
+            terminal_ts = [
+                (done_ids[5], base_now - 20_000),  # D6
+                (done_ids[4], base_now - 30_000),  # D5
+                (done_ids[3], base_now - 40_000),  # D4
+                (t_cancel["id"], base_now - 50_000),
+                (done_ids[2], base_now - 60_000),  # D3 (5th terminal -> kept)
+                (done_ids[1], base_now - 70_000),  # D2 (outside top 5)
+                (done_ids[0], base_now - 80_000),  # D1 (outside top 5)
+                (t_fail["id"], base_now - 90_000),  # T10 (older than all 6 done tasks, still active -> MUST be kept!)
+            ]
+            for tid, ts in terminal_ts:
+                conn.execute("UPDATE tasks SET updated_at_ms = ? WHERE id = ?", (ts, tid))
+            conn.commit()
+        finally:
+            conn.close()
+
+        reports_dir = self.home / "core-lead" / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        # Mount reports:
+        # - T5 (active ready_to_collect): 2 reports (impl + review)
+        # - D6 (in top-5 terminal): 1 report with companion .md
+        # - D1 (historical done outside top-5): 1 report -> MUST NOT leak into orphanSummaries!
+        # - 5 truly orphan summaries -> orphanSummaries capped at 4
+        report_specs = [
+            ("T5-review.summary.md", "# 复核结论\n- **通过**：全部单测绿灯", (base_now - 5_000) / 1000, True),
+            ("T5-impl.summary.md", "- **实现**：补齐经典脚本打包", (base_now - 15_000) / 1000, True),
+            ("D6.summary.md", "- **验收**：历史交付报告", (base_now - 25_000) / 1000, True),
+            ("D1.summary.md", "- **旧报告**：归属老任务 D1", (base_now - 35_000) / 1000, False),
+            ("ORPHAN-1.summary.md", "# 独立巡检 1\n- 无对应任务", (base_now - 1_000) / 1000, True),
+            ("ORPHAN-2.summary.md", "- 独立报告 2", (base_now - 2_000) / 1000, False),
+            ("ORPHAN-3.summary.md", "- 独立报告 3", (base_now - 3_000) / 1000, False),
+            ("ORPHAN-4.summary.md", "- 独立报告 4", (base_now - 4_000) / 1000, False),
+            ("ORPHAN-5.summary.md", "- 独立报告 5", (base_now - 6_000) / 1000, False),
+        ]
+        for fname, body, mtime_s, with_md in report_specs:
+            p = reports_dir / fname
+            p.write_text(body, encoding="utf-8")
+            os.utime(p, (mtime_s, mtime_s))
+            if with_md:
+                base = fname[:-len(".summary.md")]
+                (reports_dir / f"{base}.md").write_text(f"# {base}\n", encoding="utf-8")
+
+        snap = build_overview_snapshot(self.home, scope_param="all", now_ms_val=base_now)
+        inst = next(i for i in snap["instances"] if i["name"] == "core-lead")
+
+        # Historical completedTaskCount counts all 6 done tasks (excluding failed/cancelled)
+        self.assertEqual(inst["completedTaskCount"], 6)
+
+        tasks = inst["tasks"]
+        by_code = {t["taskId"]: t for t in tasks}
+
+        # Inclusion scope: 10 active (including older unresolved failed T10) + 5 most recent true terminal = 15 tasks (D1..D2 excluded)
+        self.assertEqual(len(tasks), 15)
+        for excluded in ("D1", "D2"):
+            self.assertNotIn(excluded, by_code)
+        for included in ("T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "D3", "D4", "D5", "D6"):
+            self.assertIn(included, by_code)
+
+        # Verify all 6 displayStatus mappings, tones, and details
+        self.assertEqual(
+            (by_code["T1"]["displayStatus"], by_code["T1"]["displayStatusLabel"], by_code["T1"]["displayStatusTone"]),
+            ("todo", "未处理", "muted"),
+        )
+        self.assertEqual(
+            (by_code["T2"]["displayStatus"], by_code["T2"]["displayStatusLabel"], by_code["T2"]["displayStatusTone"]),
+            ("todo", "未处理", "muted"),
+        )
+        self.assertEqual(
+            (by_code["T3"]["displayStatus"], by_code["T3"]["displayStatusLabel"], by_code["T3"]["displayStatusTone"]),
+            ("in_progress", "处理中", "active"),
+        )
+        self.assertEqual(by_code["T3"]["title"], "总览任务状态清单")
+        self.assertEqual(by_code["T3"]["fullTitle"], "实现总览任务状态清单")
+        self.assertEqual(by_code["T3"]["modelTier"], "flash")
+        self.assertEqual(by_code["T3"]["sublines"], ["正在改 render-overview.js"])
+        # P1-2: awaiting_review (even >25m elapsed without summary file) maps to 待确认 · 待验收 (ready), never 处理中 or 疑似停滞
+        self.assertEqual(
+            (by_code["T4"]["displayStatus"], by_code["T4"]["displayStatusLabel"], by_code["T4"]["displayStatusTone"], by_code["T4"]["displayStatusDetail"]),
+            ("needs_attention", "待确认", "ready", "待验收"),
+        )
+        self.assertIsNone(by_code["T4"]["fullTitle"])
+
+        self.assertEqual(
+            (by_code["T5"]["displayStatus"], by_code["T5"]["displayStatusLabel"], by_code["T5"]["displayStatusTone"], by_code["T5"]["displayStatusDetail"]),
+            ("needs_attention", "待确认", "ready", "待验收"),
+        )
+        self.assertEqual(
+            (by_code["T6"]["displayStatus"], by_code["T6"]["displayStatusLabel"], by_code["T6"]["displayStatusTone"], by_code["T6"]["displayStatusDetail"]),
+            ("needs_attention", "待确认", "amber", "待拍板"),
+        )
+        self.assertEqual(
+            (by_code["T7"]["displayStatus"], by_code["T7"]["displayStatusTone"], by_code["T7"]["displayStatusDetail"]),
+            ("needs_attention", "amber", "等外部回复"),
+        )
+        self.assertEqual(
+            (by_code["T8"]["displayStatus"], by_code["T8"]["displayStatusTone"], by_code["T8"]["displayStatusDetail"]),
+            ("needs_attention", "amber", "疑似停滞"),
+        )
+        self.assertEqual(
+            (by_code["T9"]["displayStatus"], by_code["T9"]["displayStatusTone"], by_code["T9"]["displayStatusDetail"]),
+            ("needs_attention", "amber", "等 T3"),
+        )
+        self.assertEqual(
+            (by_code["T10"]["displayStatus"], by_code["T10"]["displayStatusLabel"], by_code["T10"]["displayStatusTone"]),
+            ("failed", "失败", "danger"),
+        )
+        self.assertEqual(
+            (by_code["D6"]["displayStatus"], by_code["D6"]["displayStatusLabel"], by_code["D6"]["displayStatusTone"]),
+            ("done", "已完成", "done"),
+        )
+        self.assertEqual(
+            (by_code["T11"]["displayStatus"], by_code["T11"]["displayStatusLabel"], by_code["T11"]["displayStatusTone"]),
+            ("cancelled", "已取消", "muted"),
+        )
+
+        # Sorting group order: needs_attention -> in_progress -> todo -> failed -> done -> cancelled
+        order_rank = {"needs_attention": 0, "in_progress": 1, "todo": 2, "failed": 3, "done": 4, "cancelled": 5}
+        ranks = [order_rank[t["displayStatus"]] for t in tasks]
+        self.assertEqual(ranks, sorted(ranks))
+
+        # Report mounting on T5 (2 reports sorted mtimeMs DESC) & D6 (1 report)
+        self.assertEqual([r["file"] for r in by_code["T5"]["reports"]], ["T5-review.summary.md", "T5-impl.summary.md"])
+        self.assertEqual(by_code["T5"]["latestSummary"]["file"], "T5-review.summary.md")
+        self.assertEqual(by_code["T5"]["latestSummary"]["reportFile"], "reports/T5-review.md")
+        self.assertEqual(by_code["T5"]["latestSummary"]["cleanPreview"], "通过：全部单测绿灯")
+        self.assertEqual(by_code["T5"]["summaryFile"], "reports/T5-review.summary.md")
+        self.assertEqual(by_code["D6"]["latestSummary"]["file"], "D6.summary.md")
+        self.assertEqual(by_code["D6"]["summaryFile"], "reports/D6.summary.md")
+
+        # Orphan summaries: D1.summary.md MUST NOT appear (owned by historical task D1); capped at 4 newest orphans
+        orphan_files = [o["file"] for o in inst["orphanSummaries"]]
+        self.assertNotIn("D1.summary.md", orphan_files)
+        self.assertEqual(orphan_files, ["ORPHAN-1.summary.md", "ORPHAN-2.summary.md", "ORPHAN-3.summary.md", "ORPHAN-4.summary.md"])
+        self.assertEqual(inst["orphanSummaries"][0]["taskTitle"], "独立巡检 1")
+
+        # Legacy fields still preserved
+        self.assertIn("inProgress", inst)
+        self.assertIn("recentSummaries", inst)
+        self.assertEqual(len(inst["recentSummaries"]), 4)
+
+        # P1-1 edge: active task dict omitting `status` key MUST still be included (not dropped)
+        missing_status_view = build_unified_instance_tasks(
+            [{"id": "t-nostatus", "code": "T99", "title": "缺省 status 的活跃任务", "updated_at_ms": base_now}],
+            [],
+            [],
+        )
+        self.assertEqual(len(missing_status_view["tasks"]), 1)
+        self.assertEqual(missing_status_view["tasks"][0]["displayStatus"], "in_progress")
 
 
 if __name__ == "__main__":

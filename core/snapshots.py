@@ -14,7 +14,7 @@ from typing import Any
 from .plugins.ui_slots import build_plugin_slots
 from .schema import open_db
 from .store import get_session_binding, list_decisions, list_events, list_instances, list_tasks
-from .task_titles import enrich_recent_summaries
+from .task_titles import build_unified_instance_tasks, enrich_recent_summaries
 from .utils import (
     DEFAULT_HARNESS,
     collect_harness_specs,
@@ -376,6 +376,9 @@ def build_overview_snapshot(
 
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
             counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs)
+            all_tasks = list_tasks(conn, name) if conn is not None else []
+            scanned_summaries = read_recent_summaries(home_path, name, limit=30)
+            unified = build_unified_instance_tasks(all_tasks, health["tasks"], scanned_summaries)
             scoped_instances.append({
                 "name": name,
                 "owner": inst["owner_session"],
@@ -393,9 +396,12 @@ def build_overview_snapshot(
                 "snoozedCount": counts["snoozedCount"],
                 "workspace": inst["workspace"],
                 "monitors": inst["monitors"],
+                "tasks": unified["tasks"],
+                "completedTaskCount": unified["completedTaskCount"],
+                "orphanSummaries": unified["orphanSummaries"],
                 "inProgress": health["tasks"],
                 "recentSummaries": enrich_recent_summaries(
-                    conn, name, read_recent_summaries(home_path, name, limit=4)
+                    conn, name, scanned_summaries[:4], tasks=all_tasks
                 ),
                 "health": {
                     "readyToCollectCount": health["readyToCollectCount"],

@@ -1,84 +1,126 @@
-/* Watchdog Task Health Status Badges */
-.ov-health-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  flex-shrink: 0;
-  white-space: nowrap;
+/* Unified Task Status Pills & Report Action */
+.ov-status-pill {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1;
+  flex-shrink: 0; white-space: nowrap;
 }
+.ov-status-pill.is-active { background: var(--harness-cursor-bg); color: var(--harness-cursor-fg); border: 1px solid rgba(165, 194, 250, 0.42); }
+:root[data-theme="light"] .ov-status-pill.is-active { border-color: rgba(32, 70, 150, 0.34); }
+.ov-status-pill.is-ready,
+.ov-status-pill.is-done { background: var(--ready-soft); color: var(--ready); border: 1px solid var(--ready-border); }
+.ov-status-pill.is-amber { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+.ov-status-pill.is-muted { background: var(--hover); color: var(--fg-body); border: 1px solid var(--border); }
+.ov-status-pill.is-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
 
-.ov-health-badge.is-ready {
-  background: var(--ready-soft);
-  color: var(--ready);
-  border: 1px solid var(--ready-border);
+.ov-status-detail {
+  font-size: 11.5px; font-weight: 500; white-space: nowrap; flex-shrink: 1;
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
+.ov-status-detail.is-ready { color: var(--ready); }
+.ov-status-detail.is-amber { color: var(--amber); }
+.ov-status-detail.is-muted { color: var(--fg-secondary); }
 
-.ov-health-badge.is-amber {
-  background: var(--amber-soft);
-  color: var(--amber);
-  border: 1px solid var(--amber-border);
+.ov-task-report-btn {
+  display: inline-flex; align-items: center; min-height: 26px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--fg-secondary); font-size: 12px; font-weight: 500; cursor: pointer;
+  white-space: nowrap; transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
 }
-
-.ov-health-badge.is-muted {
-  background: var(--hover);
-  color: var(--fg-body);
-  border: 1px solid var(--border);
-}
-
-.ov-health-badge.is-accent {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--accent-border);
-}
-
-.ov-summary-jump-btn {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--ready-border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ready);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-  white-space: nowrap;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.ov-summary-jump-btn:hover,
-.ov-summary-jump-btn.is-active {
-  background: var(--ready-soft);
-}
+.ov-task-report-btn:hover { background: var(--hover); color: var(--fg); }
+.ov-task-report-btn.is-ready { border-color: var(--ready-border); color: var(--ready); font-weight: 600; }
+.ov-task-report-btn.is-ready:hover, .ov-task-report-btn.is-ready.is-active { background: var(--ready-soft); }
+.ov-task-report-btn.is-active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
 
 .ov-tag-flash {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.35;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid var(--hairline);
-  background: var(--hover);
-  color: var(--fg-secondary);
-  flex-shrink: 0;
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.35; padding: 0 5px;
+  border-radius: 4px; border: 1px solid var(--hairline); background: var(--hover);
+  color: var(--fg-secondary); flex-shrink: 0;
 }
 
-.ov-task-sub {
-  font-size: 12.5px;
-  color: var(--fg-secondary);
-  line-height: 1.5;
-  padding-left: 2px;
+/* Expandable Task Details & Attached Reports */
+.ov-task-details {
+  margin: 4px 0 8px 20px;
+  padding: 9px 12px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ov-task-detail-full {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--fg);
   word-break: break-word;
 }
 
-/* Recent Summaries */
+.ov-task-detail-sublines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+  word-break: break-word;
+}
+
+.ov-task-detail-summary {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--fg-body);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ov-task-report-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.ov-task-report-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--fg-body);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.ov-task-report-pill:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.ov-task-report-pill.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Collapsed Orphan Summaries */
+.ov-orphans-section {
+  margin-top: 10px;
+}
+
+.ov-orphans-list {
+  margin: 4px 0 0 6px;
+  padding-left: 10px;
+  border-left: 1.5px solid var(--hairline);
+}
+
+/* Recent / Orphan Summaries */
 .ov-summary-list {
   display: flex;
   flex-direction: column;

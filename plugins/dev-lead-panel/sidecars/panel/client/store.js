@@ -53,6 +53,8 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     pluginActionBusyKey: '',
     pluginDrawerExpanded: false,
     pluginDrawerTabIndex: 0,
+    expandedTasks: new Set(),
+    expandedOrphans: new Set(),
     expandedSummaries: new Set(),
     expandedEvents: new Set(),
     updateStatus: null,
@@ -122,6 +124,8 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     return true;
   }
 
+  const toggleTaskExpanded = (key) => toggleSetKey(state.expandedTasks, key);
+  const toggleOrphansExpanded = (leadName) => toggleSetKey(state.expandedOrphans, leadName);
   const toggleSummaryExpanded = (key) => toggleSetKey(state.expandedSummaries, key);
   const toggleEventsExpanded = (leadName) => toggleSetKey(state.expandedEvents, leadName);
 
@@ -348,6 +352,8 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     setLayoutPreference,
     upsertMobileReceipt,
     removeMobileReceipt,
+    toggleTaskExpanded,
+    toggleOrphansExpanded,
     toggleSummaryExpanded,
     toggleEventsExpanded,
     applyUpdateStatus,

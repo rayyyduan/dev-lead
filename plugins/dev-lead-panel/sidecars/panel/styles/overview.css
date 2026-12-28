@@ -289,12 +289,26 @@
   margin-top: 14px;
 }
 
+.ov-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  flex-wrap: wrap;
+}
+
 .ov-section-label {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--fg-secondary);
   letter-spacing: 0.02em;
-  margin-bottom: 6px;
+}
+
+.ov-section-counts {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
 }
 
 .ov-task-list {
@@ -303,74 +317,116 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 
-.ov-task-item {
+.ov-task-divider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--hairline);
+}
+
+.ov-task-row {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 10px;
-  margin: 0 -10px;
   border-radius: 7px;
   border-left: 2px solid transparent;
+  padding: 2px 6px 2px 4px;
+  margin: 0 -6px;
 }
 
-.ov-task-item.is-attention-ready {
+.ov-task-row.is-attention-ready {
   background: var(--ready-soft);
   border-left-color: var(--ready);
 }
 
-.ov-task-item.is-attention-stalled {
+.ov-task-row.is-attention-amber {
   background: var(--amber-soft);
   border-left-color: var(--amber);
 }
 
-.ov-task-main {
+.ov-task-row.is-attention-danger {
+  background: var(--danger-soft);
+  border-left-color: var(--danger);
+}
+
+.ov-task-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ov-task-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
   display: flex;
   align-items: center;
   gap: 7px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.ov-task-id {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg-secondary);
-  min-width: 3.2ch;
-  flex-shrink: 0;
-}
-
-.ov-task-short-title {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 5px;
-  background: var(--code-bg);
-  border: 1px solid var(--code-border);
-  font-size: 12.5px;
-  font-weight: 600;
+  padding: 4px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
   color: var(--fg);
-  line-height: 1.42;
+  text-align: left;
+  cursor: pointer;
+  flex-wrap: wrap;
+  transition: background-color 110ms ease;
+}
+
+.ov-task-toggle:hover {
+  background: var(--hover);
+}
+
+.ov-task-toggle.is-static {
+  cursor: default;
+}
+
+.ov-task-toggle.is-static:hover {
+  background: transparent;
+}
+
+.ov-task-toggle[aria-expanded="true"] .ov-summary-chev {
+  transform: rotate(90deg);
+}
+
+.ov-task-chev-spacer {
+  width: 11px;
+  height: 11px;
   flex-shrink: 0;
-  max-width: 100%;
-  word-break: break-word;
 }
 
 .ov-task-title {
   font-size: 13.5px;
   font-weight: 500;
   color: var(--fg);
-  line-height: 1.48;
+  line-height: 1.46;
   word-break: break-word;
   min-width: 0;
 }
 
-.ov-task-title.is-detail {
-  font-size: 12.5px;
+.ov-task-row.is-done .ov-task-title {
   font-weight: 400;
-  color: var(--fg-secondary);
+  color: var(--fg-body);
+}
+
+.ov-task-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ov-task-code,
+.ov-task-time {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.ov-task-code {
+  font-family: var(--font-mono);
 }
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **总览重构为统一任务状态清单（`core/snapshots.py`、`core/task_titles.py`、`plugins/dev-lead-panel/`、`skills/dev-lead/SKILL.md`）**：
+  - `build_overview_snapshot` 在每个实例下新增以任务为核心的 `tasks` 列表（收录全部活跃任务 + 最近 5 条终态任务，另附 `completedTaskCount` 历史已完成总数），保留原有 `inProgress` 与 `recentSummaries` 字段以完全兼容旧调用方。
+  - 按确定性状态机输出 6 类清晰人话状态：`待确认`（附 `待验收`/`待拍板`/`疑似停滞`/`等前置` 提示）、`处理中`、`未处理`、`失败`、`已完成`、`已取消`，并按紧急度与更新时间稳定排序；标题优先取 `short_title` 否则原 `title`，两者不同时另附 `fullTitle` 供展开查看。
+  - 将 `reports/*.summary.md` 按结构化关联（`summary_path` → 精确编号 → 最长前缀）挂载回所属任务的 `reports` / `latestSummary`，仅将找不到任何归属任务的独立报告收入 `orphanSummaries`（最多 4 条）。
+  - 侧栏面板「在途总览」移除割裂的「进行中」与「最新简报」原始文件名区块，改为单一「任务」清单：左侧状态胶囊 + 亮白任务标题，右侧弱化任务编号、相对时间与 `看简报`/`看详报` 快捷入口；点击任务行可展开完整描述、纯文本简报正文与多份关联报告胶囊；未归属报告默认折叠为底部一行「其他未归属报告」。
+  - 精简建单规范（`SKILL.md`、`core/cli.py`、`core/mcp_tools.py`）：直接把 `title` 写成 6–14 字一眼看懂的人话短标题，长背景写进简报/详报，`--short-title` 保留向后兼容。
+
 ### Added
 
 - **任务显式小标题、简报结构化关联与清爽总览展示（Schema v8，`core/task_titles.py`、`core/schema.py`、`core/store.py`、`core/snapshots.py`、`core/watchdog.py`、`plugins/dev-lead-panel/`）**：

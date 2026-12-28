@@ -145,6 +145,8 @@ renderer = createRenderer({
       store.setViewMode('triage');
       fetchDecisions();
     },
+    onToggleTask(taskKey) { store.toggleTaskExpanded(taskKey); renderer.renderOverview(); },
+    onToggleOrphans(leadName) { store.toggleOrphansExpanded(leadName); renderer.renderOverview(); },
     onToggleSummary(sumKey) { store.toggleSummaryExpanded(sumKey); renderer.renderOverview(); },
     onToggleEvents(leadName) { store.toggleEventsExpanded(leadName); renderer.renderOverview(); },
     onOpenOverviewReport(opts) { quickLook.openReport(opts); },
