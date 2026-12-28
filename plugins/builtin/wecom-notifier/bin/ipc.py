@@ -138,10 +138,19 @@ def post_wecom_report(
     ipc_token: str,
     body: dict[str, Any],
     *,
+    chatid: str | None = None,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
 ) -> tuple[int, dict[str, Any]]:
     safe_url = validate_and_normalize_ipc_url(url)
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    payload = dict(body)
+    effective_chatid = chatid if chatid is not None else payload.get("chatid")
+    if effective_chatid is not None:
+        clean_cid = str(effective_chatid).strip()
+        if clean_cid:
+            payload["chatid"] = clean_cid
+        else:
+            payload.pop("chatid", None)
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json; charset=utf-8",
         "Authorization": f"Bearer {ipc_token}",

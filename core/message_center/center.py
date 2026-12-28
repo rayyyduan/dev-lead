@@ -28,6 +28,7 @@ from .models import (
     VALID_MESSAGE_KINDS, ActorContext, Binding, Channel, CompletionReceipt, Delivery,
     Endpoint, Envelope, InboundEvent, IngestReceipt, Invocation, InvocationResult,
     MessageStatus, ReplyRequest, SendReceipt, SendRequest, compute_payload_hash, hash_reply_token,
+    normalize_chat_type, sanitize_inbound_id,
 )
 from .routing import (
     BindingRouter, build_inbound_idempotency_key, check_echo_loop, enforce_causal_budget,
@@ -181,18 +182,56 @@ class MessageCenter:
         self._require_authenticated(actor, ("channel_gateway", "admin", "system"))
         if actor.actor_type == "channel_gateway" and actor.channel_id != event.channel_id:
             raise KernelError(ERR_FORBIDDEN_ACTOR, f"Channel gateway {actor.channel_id!r} cannot ingest for {event.channel_id!r}.")
-        if not str(event.external_message_id or "").strip() or not str(event.sender_id or "").strip():
+        ext_msg_id = sanitize_inbound_id(event.external_message_id, field="external_message_id")
+        sender_id = sanitize_inbound_id(event.sender_id, field="sender_id")
+        if not ext_msg_id or not sender_id:
             raise KernelError(ERR_INVALID_MESSAGE, "InboundEvent requires external_message_id and sender_id.")
+        meta = dict(event.metadata or {})
+        explicit_conv_id = sanitize_inbound_id(event.conversation_id, field="conversation_id")
+        meta_chatid = sanitize_inbound_id(
+            meta.get("chatid") if "chatid" in meta else meta.get("chatId"),
+            field="chatid",
+        )
+        conv_id = explicit_conv_id or meta_chatid or sender_id
+        conv_type = normalize_chat_type(event.conversation_type, field="conversation_type") or "direct"
+        chat_type = normalize_chat_type(
+            meta.get("chattype") if "chattype" in meta else meta.get("chatType"),
+            field="chattype",
+        )
+        if chat_type and conv_type in ("group", "single") and (chat_type == "group") != (conv_type == "group"):
+            raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chattype and conversation_type.")
+        if not chat_type and conv_type in ("group", "single"):
+            chat_type = conv_type
+        elif chat_type == "group" and conv_type == "direct":
+            conv_type = "group"
+        ext_thread_id = sanitize_inbound_id(event.external_thread_id, field="external_thread_id") or None
+        reply_to_ext_id = sanitize_inbound_id(event.reply_to_external_id, field="reply_to_external_id") or None
+        norm_event = InboundEvent(
+            channel_id=event.channel_id,
+            external_message_id=ext_msg_id,
+            conversation_id=conv_id,
+            sender_id=sender_id,
+            text=event.text,
+            sender_type=event.sender_type,
+            conversation_type=conv_type,
+            external_thread_id=ext_thread_id,
+            reply_to_external_id=reply_to_ext_id,
+            event_type=event.event_type,
+            account_id=event.account_id,
+            explicit_lead=event.explicit_lead,
+            timestamp_ms=event.timestamp_ms,
+            metadata=meta,
+        )
 
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
         with self._connection(conn) as db:
             with tx(db):
-                channel = get_channel(db, event.channel_id)
+                channel = get_channel(db, norm_event.channel_id)
                 if channel is None or not channel.enabled:
-                    raise KernelError(ERR_CHANNEL_NOT_FOUND, f"Channel {event.channel_id!r} is missing or disabled.")
-                check_echo_loop(db, channel, event)
+                    raise KernelError(ERR_CHANNEL_NOT_FOUND, f"Channel {norm_event.channel_id!r} is missing or disabled.")
+                check_echo_loop(db, channel, norm_event)
 
-                source_ns, idem_key = build_inbound_idempotency_key(channel, event)
+                source_ns, idem_key = build_inbound_idempotency_key(channel, norm_event)
                 existing_env = find_message_by_idempotency(db, source_ns, idem_key)
                 if existing_env is not None:
                     d0 = (list_deliveries(db, message_id=existing_env.message_id, limit=1) or [None])[0]
@@ -203,28 +242,36 @@ class MessageCenter:
                         state=d0.state if d0 is not None else "queued", deduplicated=True, route_reason="idempotent_replay",
                     )
 
-                resolved = self.router.resolve_inbound(db, channel, event)
-                origin_ep = Endpoint.user(channel.channel_id, event.sender_id).format()
-                conv_key = str(event.external_thread_id or event.conversation_id or event.sender_id).strip()
+                resolved = self.router.resolve_inbound(db, channel, norm_event)
+                origin_ep = Endpoint.user(channel.channel_id, sender_id).format()
+                conv_key = str(ext_thread_id or conv_id or sender_id).strip()
                 if resolved.sticky_thread_id:
                     thread_id = resolved.sticky_thread_id
                     db.execute("UPDATE mc_threads SET updated_at_ms = ? WHERE thread_id = ?", (ts, thread_id))
                 else:
                     thread_id = find_or_create_thread(
                         db, lead_name=resolved.lead_name, origin_endpoint=origin_ep, channel_id=channel.channel_id,
-                        conversation_key=conv_key, participant_key=event.sender_id, now_ms_val=ts,
+                        conversation_key=conv_key, participant_key=sender_id, now_ms_val=ts,
                     ).thread_id
 
                 msg_id, corr_id = f"msg-{uuid.uuid4().hex[:12]}", f"req-{uuid.uuid4().hex[:12]}"
                 target_ep = Endpoint.lead(resolved.lead_name).format()
-                content = {"text": resolved.clean_text, "rawText": event.text}
-                reply_route = {
+                content = {"text": resolved.clean_text, "rawText": norm_event.text}
+                reply_route: dict[str, Any] = {
                     "targetEndpoint": origin_ep, "channelId": channel.channel_id,
-                    "conversationId": event.conversation_id, "recipientId": event.sender_id,
-                    "replyToExternalId": event.external_message_id, "bindingId": resolved.binding.binding_id,
+                    "conversationId": conv_id, "destination": conv_id,
+                    "conversationType": conv_type, "recipientId": sender_id,
+                    "replyToExternalId": ext_msg_id, "bindingId": resolved.binding.binding_id,
                     "bindingRevision": resolved.binding.revision,
                     "replyMode": str((resolved.binding.policy or {}).get("replyMode") or "origin"),
                 }
+                origin_doc: dict[str, Any] = {
+                    "channelId": channel.channel_id, "externalMessageId": ext_msg_id,
+                    "conversationId": conv_id, "conversationType": conv_type, "senderId": sender_id,
+                }
+                if chat_type:
+                    reply_route["chatType"] = chat_type
+                    origin_doc["chatType"] = chat_type
                 policy = load_comm_policy(db, override=self.policy_override)
                 enforce_causal_budget(
                     db, root_id=msg_id, hop=0, sender_endpoint=origin_ep, target_endpoint=target_ep,
@@ -235,7 +282,7 @@ class MessageCenter:
                         message_id=msg_id, thread_id=thread_id, root_id=msg_id, correlation_id=corr_id,
                         causation_id=None, in_reply_to=None, kind="chat.request", sender_endpoint=origin_ep,
                         target_endpoint=target_ep, content=content,
-                        origin={"channelId": channel.channel_id, "externalMessageId": event.external_message_id, "conversationId": event.conversation_id, "senderId": event.sender_id},
+                        origin=origin_doc,
                         reply_route=reply_route, source_namespace=source_ns, idempotency_key=idem_key,
                         payload_hash=compute_payload_hash(content), reply_policy="reply_expected", hop=0,
                         created_at_ms=ts,
@@ -500,6 +547,10 @@ class MessageCenter:
                     ),
                 )
                 out_route = {**reply_route, "fromLead": expected_lead}
+                if not str(out_route.get("destination") or "").strip():
+                    fallback_dest = str(out_route.get("conversationId") or "").strip()
+                    if fallback_dest:
+                        out_route["destination"] = fallback_dest
                 saved_out_del, _ = create_delivery(
                     db, Delivery(
                         delivery_id=f"del-{uuid.uuid4().hex[:12]}", message_id=saved_reply.message_id,

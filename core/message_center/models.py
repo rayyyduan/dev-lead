@@ -11,6 +11,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.errors import KernelError
 from core.utils import jdumps
 
 # Stable machine-readable Message Center error codes (usable with `KernelError`).
@@ -91,8 +92,47 @@ DEFAULT_CONSULT_TTL_MS = 10 * 60 * 1000
 DEFAULT_CHAT_TTL_MS = 24 * 60 * 60 * 1000
 DEFAULT_DELIVERY_TTL_MS = 30_000
 MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB hard cap
+MAX_INBOUND_ID_LENGTH = 256
+VALID_CONVERSATION_TYPES = frozenset({"direct", "single", "group", "channel", "thread"})
+VALID_WECOM_CHAT_TYPES = frozenset({"single", "group", "direct"})
 
 _CROSS_HOST_RE = re.compile(r"^devlead://([^/]+)/([^/]+)/(.+)$")
+
+
+def sanitize_inbound_id(raw: Any, *, field: str, max_len: int = MAX_INBOUND_ID_LENGTH) -> str:
+    """Validate and strip an optional inbound identifier; rejects non-strings, control chars, and oversized values."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise KernelError(ERR_INVALID_MESSAGE, f"Invalid {field}: expected string.")
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > max_len or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise KernelError(
+            ERR_INVALID_MESSAGE,
+            f"Invalid {field}: exceeds length limit ({max_len}) or contains control characters.",
+        )
+    return cleaned
+
+
+def normalize_chat_type(
+    raw: Any,
+    *,
+    field: str = "chattype",
+    allowed: frozenset[str] = VALID_CONVERSATION_TYPES,
+) -> str:
+    """Validate and normalize an optional conversation/chat type against an explicit allowlist."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise KernelError(ERR_INVALID_MESSAGE, f"Invalid {field}: expected string.")
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 32 or cleaned not in allowed:
+        raise KernelError(ERR_INVALID_MESSAGE, f"Invalid {field}: unsupported chat type {cleaned!r}.")
+    return cleaned
 
 
 def compute_payload_hash(content: dict[str, Any]) -> str:
@@ -597,6 +637,7 @@ __all__ = [
     "Invocation",
     "InvocationResult",
     "MAX_FRAME_BYTES",
+    "MAX_INBOUND_ID_LENGTH",
     "MESSAGE_KINDS",
     "MessageStatus",
     "NON_WAKE_KINDS",
@@ -608,8 +649,12 @@ __all__ = [
     "TERMINAL_DELIVERY_STATES",
     "THREAD_STATES",
     "Thread",
+    "VALID_CONVERSATION_TYPES",
     "VALID_MESSAGE_KINDS",
+    "VALID_WECOM_CHAT_TYPES",
     "compute_payload_hash",
     "generate_reply_token",
     "hash_reply_token",
+    "normalize_chat_type",
+    "sanitize_inbound_id",
 ]

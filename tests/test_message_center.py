@@ -1450,6 +1450,359 @@ class TestReviewFixRegressions(unittest.TestCase):
         self.assertEqual(req_row.state, "failed")
         self.assertEqual(req_row.last_error_code, "INVOCATION_ORPHANED")
 
+    def test_t18_wecom_group_and_single_inbound_route_stickiness_and_validation(self) -> None:
+        from core.message_center.dispatcher import build_channel_destination
+        from core.message_center.models import ERR_INVALID_MESSAGE
+        from core.message_center.store import get_message
+
+        center = MessageCenter(self.home, dispatch_on_write=False)
+        center.register_channel(
+            ADMIN, channel_id="wecom-default", plugin_id="builtin.wecom-notifier", account_ref="bot-grp", conn=self.conn
+        )
+        center.bind_channel(
+            ADMIN, channel_id="wecom-default", lead_name="dev-lead-core", match={"prefixes": ["@core"], "default": True}, priority=100, conn=self.conn
+        )
+        center.bind_channel(
+            ADMIN, channel_id="wecom-default", lead_name="dev-lead-panel", match={"prefixes": ["@panel"]}, priority=90, conn=self.conn
+        )
+
+        server = MessageCenterTransportServer(self.home, center, enable_wecom_http=True)
+        server.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
+
+            def _post(body_obj: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                req = urllib.request.Request(
+                    doc["url"],
+                    data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {doc['token']}"},
+                    method="POST",
+                )
+                try:
+                    with opener.open(req, timeout=3) as resp:
+                        return int(resp.status), json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    data = json.loads(exc.read().decode("utf-8"))
+                    exc.close()
+                    return int(exc.code), data
+
+            # 1. Group chat inbound using WeCom native `chatid` + `chattype="group"` preserves group chatid & sender identity
+            st1, r1 = _post(
+                {
+                    "msg_id": "wx-grp-1",
+                    "from_userid": "rayyyduan",
+                    "chatid": "wrGroupRoomA",
+                    "chattype": "group",
+                    "text": "@panel 群聊里帮我看面板",
+                    "source": "wecom",
+                }
+            )
+            self.assertEqual(st1, 202)
+            self.assertEqual(r1["leadName"], "dev-lead-panel")
+            env1 = get_message(self.conn, r1["messageId"])
+            assert env1 is not None
+            self.assertEqual(env1.sender_endpoint, "user:wecom-default:rayyyduan")
+            self.assertEqual(env1.origin["senderId"], "rayyyduan")
+            self.assertEqual(env1.origin["conversationId"], "wrGroupRoomA")
+            self.assertEqual(env1.origin["chatType"], "group")
+            self.assertEqual(env1.reply_route["conversationId"], "wrGroupRoomA")
+            self.assertEqual(env1.reply_route["destination"], "wrGroupRoomA")
+            self.assertEqual(env1.reply_route["recipientId"], "rayyyduan")
+            self.assertEqual(env1.reply_route["chatType"], "group")
+
+            # Verify dispatcher destination preserves group chatid (never overwritten by from_userid)
+            dest1 = build_channel_destination(env1.reply_route)
+            self.assertEqual(dest1["conversationId"], "wrGroupRoomA")
+            self.assertEqual(dest1["chatId"], "wrGroupRoomA")
+            self.assertEqual(dest1["recipientId"], "rayyyduan")
+            self.assertEqual(dest1["chatType"], "group")
+
+            # 2. Priority: explicit `conversation_id` beats `chatid`, whitespace `conversation_id` falls through to `chatid`
+            st2, r2 = _post(
+                {
+                    "msg_id": "wx-grp-2",
+                    "from_userid": "rayyyduan",
+                    "conversation_id": "wrGroupExplicit",
+                    "chatid": "wrGroupSecondary",
+                    "chattype": "group",
+                    "text": "@core 优先级测试",
+                }
+            )
+            self.assertEqual(st2, 202)
+            env2 = get_message(self.conn, r2["messageId"])
+            assert env2 is not None
+            self.assertEqual(env2.reply_route["destination"], "wrGroupExplicit")
+
+            st3, r3 = _post(
+                {
+                    "msg_id": "wx-grp-3",
+                    "from_userid": "rayyyduan",
+                    "conversation_id": "   ",
+                    "chatid": "wrGroupRoomA",
+                    "text": "群聊续问应命中同群 sticky 线程",
+                }
+            )
+            self.assertEqual(st3, 202)
+            self.assertEqual(r3["leadName"], "dev-lead-panel")
+            self.assertEqual(r3["routeReason"], "thread_sticky")
+            env3 = get_message(self.conn, r3["messageId"])
+            assert env3 is not None
+            self.assertEqual(env3.reply_route["destination"], "wrGroupRoomA")
+            self.assertEqual(env3.reply_route["chatType"], "group")
+
+            # 3. Single chat inbound from same user does NOT bleed into group thread and stays backwards-compatible
+            st4, r4 = _post(
+                {
+                    "msg_id": "wx-dm-1",
+                    "from_userid": "rayyyduan",
+                    "chattype": "single",
+                    "text": "单聊默认问候",
+                }
+            )
+            self.assertEqual(st4, 202)
+            self.assertEqual(r4["leadName"], "dev-lead-core")
+            self.assertEqual(r4["routeReason"], "default")
+            env4 = get_message(self.conn, r4["messageId"])
+            assert env4 is not None
+            self.assertEqual(env4.reply_route["conversationId"], "rayyyduan")
+            self.assertEqual(env4.reply_route["destination"], "rayyyduan")
+            self.assertEqual(env4.reply_route["recipientId"], "rayyyduan")
+            self.assertEqual(env4.reply_route["chatType"], "single")
+
+            # 4. Invalid / forged / oversized chattype or chatid rejected Fail-Closed with HTTP 422
+            for bad_payload in (
+                {"msg_id": "bad-1", "from_userid": "rayyyduan", "chatid": "wr\r\nBad", "text": "x"},
+                {"msg_id": "bad-2", "from_userid": "rayyyduan", "chatid": "c" * 300, "text": "x"},
+                {"msg_id": "bad-3", "from_userid": "rayyyduan", "chattype": "admin_spoof", "text": "x"},
+                {"msg_id": "bad-4", "from_userid": "rayyyduan", "chatid": "wr1", "chattype": "single", "conversation_type": "group", "text": "x"},
+                {"msg_id": "bad-5", "from_userid": "rayyyduan", "conversation_id": ["evil"], "text": "x"},
+            ):
+                code, err_body = _post(bad_payload)
+                self.assertEqual(code, 422, bad_payload)
+                self.assertEqual(err_body.get("errorCode"), ERR_INVALID_MESSAGE, bad_payload)
+        finally:
+            server.stop()
+
+    def test_t18_e2e_group_inbound_to_plugin_channel_deliverer_wecom_report(self) -> None:
+        import http.server
+        from unittest import mock
+        from core.plugins import sync_plugins
+
+        received: list[dict[str, Any]] = []
+
+        class _StubHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                received.append({"path": self.path, "body": json.loads(raw.decode("utf-8"))})
+                resp_raw = b'{"ok":true,"msgid":"wx-grp-out-1"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp_raw)))
+                self.end_headers()
+                self.wfile.write(resp_raw)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        stub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StubHandler)
+        t = threading.Thread(target=stub.serve_forever, daemon=True)
+        t.start()
+        try:
+            cfg_path = self.home / "stub-wecom.json"
+            cfg_path.write_text(
+                json.dumps({"ipc_host": "127.0.0.1", "ipc_port": stub.server_address[1], "ipc_token": "tok-t18-stub"}),
+                encoding="utf-8",
+            )
+            sync_plugins(self.home)
+
+            isolated_env = {
+                "WB_WECOM_CONFIG_DIR": str(self.home / "no-default-wecom"),
+                "DEV_LEAD_WECOM_CONFIG": "",
+                "DEV_LEAD_WECOM_IPC_URL": "",
+                "DEV_LEAD_WECOM_NOTIFY": "",
+            }
+            with mock.patch.dict(os.environ, isolated_env):
+                center = MessageCenter(self.home, dispatch_on_write=True)
+                center.register_channel(
+                    ADMIN,
+                    channel_id="wecom-default",
+                    plugin_id="builtin.wecom-notifier",
+                    account_ref="bot-t18",
+                    config={"configPath": str(cfg_path)},
+                    conn=self.conn,
+                )
+                center.bind_channel(
+                    ADMIN,
+                    channel_id="wecom-default",
+                    lead_name="dev-lead-core",
+                    match={"default": True},
+                    conn=self.conn,
+                )
+
+                gw = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id="wecom-default")
+                ing = center.ingest(
+                    gw,
+                    InboundEvent(
+                        channel_id="wecom-default",
+                        external_message_id="wx-grp-e2e-in-1",
+                        conversation_id="wrGroupPlugin001",
+                        sender_id="rayyyduan",
+                        conversation_type="group",
+                        text="请把结果发回群里",
+                        metadata={"source": "wecom", "chattype": "group", "chatid": "wrGroupPlugin001"},
+                    ),
+                    conn=self.conn,
+                )
+                self.assertTrue(ing.ok)
+
+                # Reply via MessageCenter -> PluginChannelDeliverer -> builtin.wecom-notifier subprocess -> /v1/send/report
+                rep = center.reply(
+                    ADMIN,
+                    ReplyRequest(request_id=ing.correlation_id, text="插件链路已把回复发回原群"),
+                    conn=self.conn,
+                )
+                self.assertTrue(rep.ok)
+                self.assertEqual(rep.state, "accepted")
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0]["path"], "/v1/send/report")
+                self.assertEqual(received[0]["body"]["chatid"], "wrGroupPlugin001")
+                self.assertIn("插件链路已把回复发回原群", received[0]["body"]["markdown"])
+        finally:
+            stub.shutdown()
+            stub.server_close()
+
+    def test_t18_p2_channel_config_merge_and_chattype_conflict_guards(self) -> None:
+        from core.message_center.dispatcher import _merge_channel_plugin_config
+        from core.message_center.models import ERR_INVALID_MESSAGE
+        from core.message_center.store import get_message
+
+        # P2-1: empty string in channel.config must NOT clobber plugin config, and internal routing keys are filtered out
+        base_rec = {
+            "id": "builtin.wecom-notifier",
+            "config": {"configPath": "/custom/wecom.json", "timeoutSec": 6},
+            "manifest": {
+                "configSchema": {
+                    "type": "object",
+                    "properties": {"configPath": {"type": "string"}, "timeoutSec": {"type": "integer"}},
+                }
+            },
+        }
+        merged_noop = _merge_channel_plugin_config(
+            base_rec,
+            {"configPath": "   ", "dedicated": True, "botId": "bot-1", "selfSenderIds": ["b1"], "unknownKey": "x"},
+        )
+        self.assertEqual(merged_noop["config"], {"configPath": "/custom/wecom.json", "timeoutSec": 6})
+
+        merged_override = _merge_channel_plugin_config(
+            base_rec,
+            {"configPath": "/override/wecom.json", "dedicated": True, "timeoutSec": None},
+        )
+        self.assertEqual(merged_override["config"], {"configPath": "/override/wecom.json", "timeoutSec": 6})
+        self.assertNotIn("dedicated", merged_override["config"])
+
+        # P2-2: center.ingest() and channel.sock reject conflicting chattype/conversation_type Fail-Closed
+        center = MessageCenter(self.home, dispatch_on_write=False)
+        center.register_channel(
+            ADMIN, channel_id="wecom-default", plugin_id="builtin.wecom-notifier", account_ref="bot-p2", conn=self.conn
+        )
+        center.bind_channel(
+            ADMIN, channel_id="wecom-default", lead_name="dev-lead-core", match={"default": True}, conn=self.conn
+        )
+        gw = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id="wecom-default")
+        for conv_t, meta_ct in (("group", "single"), ("single", "group"), ("group", "direct")):
+            with self.assertRaises(KernelError) as exc_ctx:
+                center.ingest(
+                    gw,
+                    InboundEvent(
+                        channel_id="wecom-default",
+                        external_message_id=f"conflict-{conv_t}-{meta_ct}",
+                        conversation_id="wrGroupConflict",
+                        sender_id="rayyyduan",
+                        conversation_type=conv_t,
+                        text="冲突测试",
+                        metadata={"chattype": meta_ct},
+                    ),
+                    conn=self.conn,
+                )
+            self.assertEqual(exc_ctx.exception.error_code, ERR_INVALID_MESSAGE)
+
+        server = MessageCenterTransportServer(self.home, center, enable_wecom_http=False)
+        ch_tok = server.issue_channel_token("wecom-default")
+        server.start()
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(3.0)
+            sock.connect(str(server.channel_sock_path))
+            rf = sock.makefile("r", encoding="utf-8")
+            try:
+                sock.sendall(
+                    (json.dumps({"v": 1, "op": "channel.register", "requestId": "r1", "channelId": "wecom-default", "token": ch_tok}) + "\n").encode()
+                )
+                self.assertTrue(json.loads(rf.readline())["ok"])
+
+                # Conflicting chatType vs conversationType rejected on channel.sock
+                sock.sendall(
+                    (
+                        json.dumps(
+                            {
+                                "v": 1,
+                                "op": "channel.ingest",
+                                "requestId": "r2",
+                                "channelId": "wecom-default",
+                                "event": {
+                                    "externalMessageId": "ch-conflict-1",
+                                    "chatId": "wrGroupSock1",
+                                    "senderId": "rayyyduan",
+                                    "conversationType": "group",
+                                    "chatType": "single",
+                                    "text": "冲突包",
+                                },
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
+                bad_ack = json.loads(rf.readline())
+                self.assertFalse(bad_ack["ok"])
+                self.assertEqual(bad_ack["errorCode"], ERR_INVALID_MESSAGE)
+
+                # Valid group chatId + chatType on channel.sock preserves reply_route.destination
+                sock.sendall(
+                    (
+                        json.dumps(
+                            {
+                                "v": 1,
+                                "op": "channel.ingest",
+                                "requestId": "r3",
+                                "channelId": "wecom-default",
+                                "event": {
+                                    "externalMessageId": "ch-grp-ok-1",
+                                    "chatId": "wrGroupSock1",
+                                    "senderId": "rayyyduan",
+                                    "conversationType": "group",
+                                    "chatType": "group",
+                                    "text": "UDS 群聊包",
+                                },
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
+                ok_ack = json.loads(rf.readline())
+                self.assertTrue(ok_ack["ok"], ok_ack)
+                env_ok = get_message(self.conn, ok_ack["messageId"])
+                assert env_ok is not None
+                self.assertEqual(env_ok.reply_route["destination"], "wrGroupSock1")
+                self.assertEqual(env_ok.reply_route["chatType"], "group")
+                self.assertEqual(env_ok.origin["senderId"], "rayyyduan")
+            finally:
+                rf.close()
+                sock.close()
+        finally:
+            server.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

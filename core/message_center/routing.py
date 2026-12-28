@@ -242,7 +242,11 @@ class BindingRouter:
 
         # Tier 2B: Open conversation thread stickiness when user did not type an explicit `@lead` switch.
         if not mention_token and not event.explicit_lead:
-            conv_key = event.external_thread_id or event.conversation_id
+            conv_key = (
+                str(event.external_thread_id or "").strip()
+                or str(event.conversation_id or "").strip()
+                or str(event.sender_id or "").strip()
+            )
             open_thread = find_latest_channel_thread(
                 conn,
                 channel_id=channel.channel_id,

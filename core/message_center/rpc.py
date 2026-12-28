@@ -34,7 +34,9 @@ from core.store_comms import get_session_binding
 from core.utils import DEFAULT_HARNESS, ROLE_META, db_path_for, jdumps, normalize_harness, now_ms, resolve_home
 
 from .center import MessageCenter
-from .dispatcher import ChannelDeliverer, ChannelDeliveryReceipt, PluginChannelDeliverer
+from .dispatcher import (
+    ChannelDeliverer, ChannelDeliveryReceipt, PluginChannelDeliverer, build_channel_destination,
+)
 from .models import (
     ERR_EPOCH_MISMATCH, ERR_FORBIDDEN_ACTOR, ERR_SESSION_MISMATCH, ERR_UNAUTHORIZED,
     ActorContext, Channel, Delivery, Envelope, ReplyRequest, SendRequest,
@@ -109,11 +111,7 @@ def _deliver_via_wecom_plugin(
             "deliveryId": delivery.delivery_id,
             "idempotencyKey": delivery.delivery_id,
             "source": str(route.get("source") or "dev-lead-channel"),
-            "destination": {
-                "conversationId": str(route.get("conversationId") or ""),
-                "recipientId": str(route.get("recipientId") or ""),
-                "replyToExternalId": route.get("replyToExternalId"),
-            },
+            "destination": build_channel_destination(route),
             "content": {
                 "type": "markdown",
                 "text": str((envelope.content or {}).get("text") or "").strip(),
@@ -149,7 +147,7 @@ def _deliver_via_wecom_plugin(
     err_msg = str(parsed.get("error") or (proc.stderr or "").strip() or "WeCom channel delivery failed")
     if err_code == "IPC_TIMEOUT":
         return ChannelDeliveryReceipt(ok=False, state="unknown", error_code=err_code, error=err_msg)
-    if err_code in ("EMPTY_CONTENT", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
+    if err_code in ("EMPTY_CONTENT", "INVALID_DESTINATION", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
         return ChannelDeliveryReceipt(ok=False, state="failed", error_code=err_code, error=err_msg)
     return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code=err_code, error=err_msg)
 

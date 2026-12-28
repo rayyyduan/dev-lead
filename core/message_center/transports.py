@@ -32,11 +32,15 @@ from core.utils import atomic_write_text, chmod_private, jdumps, now_ms, resolve
 from .center import MessageCenter
 from .models import (
     ERR_FORBIDDEN_ACTOR,
+    ERR_INVALID_MESSAGE,
     ERR_PAYLOAD_TOO_LARGE,
     ERR_UNAUTHORIZED,
     MAX_FRAME_BYTES,
+    VALID_WECOM_CHAT_TYPES,
     ActorContext,
     InboundEvent,
+    normalize_chat_type,
+    sanitize_inbound_id,
 )
 from .store import get_channel
 
@@ -609,23 +613,53 @@ class MessageCenterTransportServer:
                     ev_meta = dict(ev.get("metadata")) if isinstance(ev.get("metadata"), dict) else {}
                     if "op" in ev and "op" not in ev_meta:
                         ev_meta["op"] = ev.get("op")
-                    inbound = InboundEvent(
-                        channel_id=authed_channel_id,
-                        external_message_id=str(ev.get("externalMessageId") or ""),
-                        conversation_id=str(ev.get("conversationId") or ev.get("senderId") or ""),
-                        sender_id=str(ev.get("senderId") or ""),
-                        text=str(content.get("text") if "text" in content else ev.get("text") or ""),
-                        sender_type=str(ev.get("senderType") or "human"),
-                        conversation_type=str(ev.get("conversationType") or "direct"),
-                        external_thread_id=ev.get("externalThreadId"),
-                        reply_to_external_id=ev.get("replyToExternalId"),
-                        event_type=str(ev.get("eventType") or ev.get("event_type") or "message"),
-                        account_id=str(ev.get("accountId") or ev.get("account_id") or ""),
-                        timestamp_ms=ev.get("timestampMs"),
-                        metadata=ev_meta,
-                    )
-                    actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=authed_channel_id)
                     try:
+                        ev_sender = sanitize_inbound_id(ev.get("senderId"), field="senderId")
+                        ev_conv_explicit = sanitize_inbound_id(ev.get("conversationId"), field="conversationId")
+                        ev_chatid = sanitize_inbound_id(
+                            ev.get("chatId") if "chatId" in ev else ev.get("chatid"),
+                            field="chatId",
+                        )
+                        ev_conv_id = ev_conv_explicit or ev_chatid or ev_sender
+                        ev_conv_type = normalize_chat_type(ev.get("conversationType"), field="conversationType")
+                        ev_chat_type = normalize_chat_type(
+                            ev.get("chatType") if "chatType" in ev else ev.get("chattype"),
+                            field="chatType",
+                        )
+                        if ev_conv_type and ev_chat_type and (ev_conv_type == "group") != (ev_chat_type == "group"):
+                            raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chatType and conversationType.")
+                        meta_chat_type = normalize_chat_type(
+                            ev_meta.get("chattype") if "chattype" in ev_meta else ev_meta.get("chatType"),
+                            field="chattype",
+                        )
+                        eff_explicit_type = ev_chat_type or ev_conv_type
+                        if meta_chat_type and eff_explicit_type and (meta_chat_type == "group") != (eff_explicit_type == "group"):
+                            raise KernelError(ERR_INVALID_MESSAGE, "Conflicting metadata chattype and conversationType.")
+                        eff_conv_type = (
+                            ev_chat_type
+                            or ev_conv_type
+                            or ("group" if (ev_chatid and ev_chatid != ev_sender) else "direct")
+                        )
+                        if ev_chat_type:
+                            ev_meta["chattype"] = ev_chat_type
+                        if ev_chatid and "chatid" not in ev_meta:
+                            ev_meta["chatid"] = ev_chatid
+                        inbound = InboundEvent(
+                            channel_id=authed_channel_id,
+                            external_message_id=sanitize_inbound_id(ev.get("externalMessageId"), field="externalMessageId"),
+                            conversation_id=ev_conv_id,
+                            sender_id=ev_sender,
+                            text=str(content.get("text") if "text" in content else ev.get("text") or ""),
+                            sender_type=str(ev.get("senderType") or "human"),
+                            conversation_type=eff_conv_type,
+                            external_thread_id=sanitize_inbound_id(ev.get("externalThreadId"), field="externalThreadId") or None,
+                            reply_to_external_id=sanitize_inbound_id(ev.get("replyToExternalId"), field="replyToExternalId") or None,
+                            event_type=str(ev.get("eventType") or ev.get("event_type") or "message"),
+                            account_id=str(ev.get("accountId") or ev.get("account_id") or ""),
+                            timestamp_ms=ev.get("timestampMs"),
+                            metadata=ev_meta,
+                        )
+                        actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=authed_channel_id)
                         receipt = await self._run_blocking(self.center.ingest, actor, inbound)
                         await conn.send_frame({"v": 1, "ok": True, "op": "channel.ingest.ack", "requestId": req_id, **receipt.to_dict()})
                     except KernelError as exc:
@@ -748,20 +782,47 @@ class MessageCenterTransportServer:
             if not allowed_ch:
                 await self._send_http_json(writer, 403, "Forbidden", {"ok": False, "errorCode": ERR_FORBIDDEN_ACTOR, "error": "Channel is not permitted on WeCom HTTP inbound."})
                 return
-            event = InboundEvent(
-                channel_id=channel_id,
-                external_message_id=str(payload.get("msg_id") or "").strip(),
-                conversation_id=str(payload.get("conversation_id") or payload.get("from_userid") or "").strip(),
-                sender_id=str(payload.get("from_userid") or "").strip(),
-                text=str(payload.get("text") or ""),
-                external_thread_id=payload.get("external_thread_id"),
-                reply_to_external_id=payload.get("reply_to_external_id"),
-                explicit_lead=str(payload.get("lead") or "").strip(),
-                timestamp_ms=payload.get("timestamp_ms"),
-                metadata={"source": str(payload.get("source") or "wecom")},
-            )
-            actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
             try:
+                external_msg_id = sanitize_inbound_id(payload.get("msg_id"), field="msg_id")
+                sender_id = sanitize_inbound_id(payload.get("from_userid"), field="from_userid")
+                explicit_conv_id = sanitize_inbound_id(payload.get("conversation_id"), field="conversation_id")
+                explicit_chatid = sanitize_inbound_id(payload.get("chatid"), field="chatid")
+                conversation_id = explicit_conv_id or explicit_chatid or sender_id
+
+                raw_chattype = normalize_chat_type(
+                    payload.get("chattype"), field="chattype", allowed=VALID_WECOM_CHAT_TYPES
+                )
+                raw_conv_type = normalize_chat_type(
+                    payload.get("conversation_type"), field="conversation_type", allowed=VALID_WECOM_CHAT_TYPES
+                )
+                if raw_chattype and raw_conv_type and (raw_chattype == "group") != (raw_conv_type == "group"):
+                    raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chattype and conversation_type.")
+
+                eff_chat_type = raw_chattype or raw_conv_type
+                if not eff_chat_type and explicit_chatid and explicit_chatid != sender_id:
+                    eff_chat_type = "group"
+                conversation_type = eff_chat_type or "direct"
+
+                meta: dict[str, Any] = {"source": str(payload.get("source") or "wecom").strip() or "wecom"}
+                if eff_chat_type:
+                    meta["chattype"] = "single" if eff_chat_type == "direct" else eff_chat_type
+                if explicit_chatid:
+                    meta["chatid"] = explicit_chatid
+
+                event = InboundEvent(
+                    channel_id=channel_id,
+                    external_message_id=external_msg_id,
+                    conversation_id=conversation_id,
+                    sender_id=sender_id,
+                    text=str(payload.get("text") or ""),
+                    conversation_type=conversation_type,
+                    external_thread_id=sanitize_inbound_id(payload.get("external_thread_id"), field="external_thread_id") or None,
+                    reply_to_external_id=sanitize_inbound_id(payload.get("reply_to_external_id"), field="reply_to_external_id") or None,
+                    explicit_lead=str(payload.get("lead") or "").strip(),
+                    timestamp_ms=payload.get("timestamp_ms"),
+                    metadata=meta,
+                )
+                actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
                 receipt = await self._run_blocking(self.center.ingest, actor, event)
             except KernelError as exc:
                 await self._send_http_json(writer, 422, "Unprocessable Entity", {"ok": False, "errorCode": exc.error_code, "error": _redact_token(str(exc), self._wecom_token)})

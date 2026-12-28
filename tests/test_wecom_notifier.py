@@ -679,11 +679,12 @@ class TestWecomNotifierPlugin(unittest.TestCase):
         self.assertEqual(sent["path"], "/v1/send/report")
         self.assertEqual(sent["auth"], f"Bearer {self.fake_token}")
         self.assertEqual(sent["body"]["dedupe_key"], "idem-del-01")
+        self.assertEqual(sent["body"]["chatid"], "owner")
         self.assertIn("当前内核运行正常", sent["body"]["markdown"])
         self.assertIn("`报告`", sent["body"]["markdown"])
         self.assertNotIn(r"\color", sent["body"]["markdown"])
 
-        # 3. Also accepts top-level channel.v1 fields (no nested payload wrapper)
+        # 3. Also accepts top-level channel.v1 fields (no nested payload wrapper); empty destination omits chatid
         top_level_req = {
             "v": 1,
             "op": "channel.deliver",
@@ -695,6 +696,7 @@ class TestWecomNotifierPlugin(unittest.TestCase):
         top_resp = self._invoke_script(top_level_req)
         self.assertTrue(top_resp["ok"], top_resp)
         self.assertEqual(top_resp["result"]["deliveryId"], "del-02")
+        self.assertNotIn("chatid", self.stub.requests[-1]["body"])
         self.assertIn("### 内核回复", self.stub.requests[-1]["body"]["markdown"])
 
         # 4. Empty content, disabled env, HTTP failure with token redaction, and unsupported op fail closed
@@ -785,6 +787,105 @@ class TestWecomNotifierPlugin(unittest.TestCase):
             self.assertNotIn(r"\color", self.stub.requests[0]["body"]["markdown"])
         finally:
             conn.close()
+
+    def test_channel_deliver_destination_chatid_group_single_empty_and_validation(self) -> None:
+        self._write_wecom_config(token=self.fake_token)
+
+        # 1. Group chat destination passes group chatid (never overwritten by recipientId)
+        grp_resp = self._invoke_script(
+            {
+                "protocolVersion": "1.0",
+                "operation": "channel.deliver",
+                "payload": {
+                    "channelId": "wecom-default",
+                    "deliveryId": "del-grp-01",
+                    "idempotencyKey": "idem-grp-01",
+                    "destination": {
+                        "conversationId": "wrGroupChat001",
+                        "recipientId": "rayyyduan",
+                        "chatType": "group",
+                        "replyToExternalId": "wx-grp-in-1",
+                    },
+                    "content": {"type": "markdown", "text": "群聊自动回复内容"},
+                },
+            }
+        )
+        self.assertTrue(grp_resp["ok"], grp_resp)
+        self.assertEqual(grp_resp["result"]["chatId"], "wrGroupChat001")
+        self.assertEqual(self.stub.requests[-1]["body"]["chatid"], "wrGroupChat001")
+
+        # 2. Single chat destination with whitespace conversationId falls back to recipientId
+        dm_resp = self._invoke_script(
+            {
+                "protocolVersion": "1.0",
+                "operation": "channel.deliver",
+                "payload": {
+                    "channelId": "wecom-default",
+                    "deliveryId": "del-dm-01",
+                    "idempotencyKey": "idem-dm-01",
+                    "destination": {"conversationId": "   ", "recipientId": "rayyyduan", "chatType": "single"},
+                    "content": {"type": "markdown", "text": "单聊兼容回复"},
+                },
+            }
+        )
+        self.assertTrue(dm_resp["ok"], dm_resp)
+        self.assertEqual(dm_resp["result"]["chatId"], "rayyyduan")
+        self.assertEqual(self.stub.requests[-1]["body"]["chatid"], "rayyyduan")
+
+        # 3. Empty / whitespace-only destination omits `chatid` so wb-wecom falls back to owner_userid
+        empty_dest_resp = self._invoke_script(
+            {
+                "protocolVersion": "1.0",
+                "operation": "channel.deliver",
+                "payload": {
+                    "channelId": "wecom-default",
+                    "deliveryId": "del-empty-dest-01",
+                    "idempotencyKey": "idem-empty-dest-01",
+                    "destination": {"conversationId": "  ", "recipientId": ""},
+                    "content": {"type": "markdown", "text": "默认回落 owner_userid"},
+                },
+            }
+        )
+        self.assertTrue(empty_dest_resp["ok"], empty_dest_resp)
+        self.assertNotIn("chatId", empty_dest_resp["result"])
+        self.assertNotIn("chatid", self.stub.requests[-1]["body"])
+
+        # 4. Oversized or control-char destination fails closed with INVALID_DESTINATION
+        for bad_dest in (
+            {"conversationId": "wr\r\nEvil"},
+            {"conversationId": "g" * 300},
+            {"conversationId": ["not-a-str"]},
+            12345,
+        ):
+            bad_resp = self._invoke_script(
+                {
+                    "protocolVersion": "1.0",
+                    "operation": "channel.deliver",
+                    "payload": {
+                        "channelId": "wecom-default",
+                        "deliveryId": "del-bad-dest",
+                        "destination": bad_dest,
+                        "content": {"type": "markdown", "text": "应被拦截"},
+                    },
+                }
+            )
+            self.assertFalse(bad_resp["ok"], bad_dest)
+            self.assertEqual(bad_resp["errorCode"], "INVALID_DESTINATION", bad_dest)
+
+        # 5. Legacy notifier.deliver never injects `chatid`
+        notif_resp = self._invoke_script(
+            {
+                "protocolVersion": "1.0",
+                "operation": "notifier.deliver",
+                "payload": {
+                    "fromCursor": 1,
+                    "toCursor": 2,
+                    "events": [{"id": 2, "leadName": "core", "eventType": "task_stalled", "payload": {"title": "停滞"}}],
+                },
+            }
+        )
+        self.assertTrue(notif_resp["ok"], notif_resp)
+        self.assertNotIn("chatid", self.stub.requests[-1]["body"])
 
 
 if __name__ == "__main__":

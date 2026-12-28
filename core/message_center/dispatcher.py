@@ -61,6 +61,52 @@ class ChannelDeliverer(Protocol):
 CustomChannelHandler = Callable[[Channel, Delivery, Envelope, dict[str, Any]], ChannelDeliveryReceipt]
 StructuredCompletionCallback = Callable[[sqlite3.Connection, Invocation, Delivery, Envelope, SubmissionReceipt], None]
 
+_INTERNAL_CHANNEL_CONFIG_KEYS = frozenset({"dedicated", "botId", "selfSenderIds", "allowedBotIds"})
+
+
+def _merge_channel_plugin_config(record: dict[str, Any], channel_config: Any) -> dict[str, Any]:
+    """Safely overlay schema-allowed non-empty channel config keys onto plugin record config."""
+    if not isinstance(channel_config, dict) or not channel_config:
+        return record
+    base_cfg = dict(record.get("config") or {}) if isinstance(record.get("config"), dict) else {}
+    manifest = record.get("manifest") if isinstance(record.get("manifest"), dict) else {}
+    schema = manifest.get("configSchema") if isinstance(manifest.get("configSchema"), dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    allowed_keys = set(props.keys()) if props else None
+
+    merged = dict(base_cfg)
+    changed = False
+    for key, val in channel_config.items():
+        if allowed_keys is not None:
+            if key not in allowed_keys:
+                continue
+        elif key in _INTERNAL_CHANNEL_CONFIG_KEYS:
+            continue
+        if val is None or (isinstance(val, str) and not val.strip()):
+            continue
+        merged[key] = val
+        changed = True
+    return {**record, "config": merged} if changed else record
+
+
+def build_channel_destination(route: dict[str, Any]) -> dict[str, Any]:
+    """Build canonical `channel.deliver` destination preserving group/single chat routing."""
+    conv_id = str(route.get("destination") or "").strip() or str(route.get("conversationId") or "").strip()
+    recipient_id = str(route.get("recipientId") or "").strip()
+    dest: dict[str, Any] = {
+        "conversationId": conv_id,
+        "recipientId": recipient_id,
+        "replyToExternalId": route.get("replyToExternalId"),
+    }
+    if conv_id:
+        dest["chatId"] = conv_id
+    chat_type = str(route.get("chatType") or route.get("chattype") or "").strip().lower()
+    conv_type = str(route.get("conversationType") or "").strip().lower()
+    eff_type = chat_type or (conv_type if conv_type in ("group", "single") else "")
+    if eff_type:
+        dest["chatType"] = eff_type
+    return dest
+
 
 class PluginChannelDeliverer:
     """Default outbound deliverer delegating to registered handlers or `channel.v1`/`wecom-notifier` plugins."""
@@ -105,25 +151,22 @@ class PluginChannelDeliverer:
         all_caps = set(compat.get("requiredCapabilities") or ()) | set(compat.get("optionalCapabilities") or ())
         supports_channel_v1 = bool((manifest.get("contributes") or {}).get("channels")) or ("channel.v1" in all_caps)
         text = str((envelope.content or {}).get("text") or "").strip()
+        eff_record = _merge_channel_plugin_config(record, channel.config)
 
         try:
             if supports_channel_v1:
                 out = run_subprocess_stdio(
-                    conn, home, record, operation="channel.deliver", apply_effects=False,
+                    conn, home, eff_record, operation="channel.deliver", apply_effects=False,
                     payload={
                         "channelId": channel.channel_id, "accountRef": channel.account_ref,
                         "deliveryId": delivery.delivery_id, "idempotencyKey": delivery.delivery_id,
-                        "destination": {
-                            "conversationId": str(route.get("conversationId") or ""),
-                            "recipientId": str(route.get("recipientId") or ""),
-                            "replyToExternalId": route.get("replyToExternalId"),
-                        },
+                        "destination": build_channel_destination(route),
                         "content": {"type": "markdown", "text": text},
                     },
                 )
             else:
                 out = run_subprocess_stdio(
-                    conn, home, record, operation="notifier.deliver", apply_effects=False,
+                    conn, home, eff_record, operation="notifier.deliver", apply_effects=False,
                     payload={
                         "batchId": delivery.delivery_id,
                         "events": [{
@@ -143,7 +186,7 @@ class PluginChannelDeliverer:
             err_text = str(exc)
             if "IPC_TIMEOUT" in err_text or "TIMEOUT" in err_text.upper():
                 return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="IPC_TIMEOUT", error=err_text)
-            for perm_code in ("EMPTY_CONTENT", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
+            for perm_code in ("EMPTY_CONTENT", "INVALID_DESTINATION", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
                 if perm_code in err_text:
                     return ChannelDeliveryReceipt(ok=False, state="failed", error_code=perm_code, error=err_text)
             return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code="CHANNEL_ERROR", error=err_text)
@@ -598,5 +641,6 @@ class MessageDispatcher:
 
 __all__ = [
     "ChannelDeliverer", "ChannelDeliveryReceipt", "CustomChannelHandler",
-    "DEFAULT_MAX_DELIVERY_ATTEMPTS", "MessageDispatcher", "PluginChannelDeliverer", "format_agent_prompt",
+    "DEFAULT_MAX_DELIVERY_ATTEMPTS", "MessageDispatcher", "PluginChannelDeliverer",
+    "build_channel_destination", "format_agent_prompt",
 ]

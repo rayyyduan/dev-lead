@@ -443,23 +443,51 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         self.assertTrue(reply_res["ok"])
         self.assertIn(reply_res["state"], ("queued", "accepted", "completed"))
 
-        # Verify mock WeCom IPC received the exact reply with ipc_token and stripped KaTeX
+        # Verify mock WeCom IPC received the exact reply with ipc_token, single-chat chatid, and stripped KaTeX
         _wait_until(lambda: len(ipc_received) >= 1, timeout_s=5.0, label="WeCom IPC outbound reply")
         self.assertEqual(len(ipc_received), 1)
         sent = ipc_received[0]
         self.assertEqual(sent["auth"], f"Bearer {ipc_token}")
         self.assertEqual(sent["body"]["format"], "markdown")
+        self.assertEqual(sent["body"]["chatid"], "rayyyduan")
         md = sent["body"]["markdown"]
         self.assertIn("集成已就绪 100%", md)
         self.assertIn("`T15-3.md`", md)
         self.assertNotIn("\\color", md)
         self.assertNotIn("file://", md)
 
+        # Group chat inbound -> center -> dispatcher -> wecom-notifier MUST reply back with group chatid (not from_userid)
+        grp_status, grp_ingest = _http_post_json(
+            bridge_doc["url"],
+            {
+                "msg_id": "wx-e2e-group-001",
+                "from_userid": "rayyyduan",
+                "chatid": "wrGroupE2E999",
+                "chattype": "group",
+                "text": "群聊提问：请确认回复发回原群",
+                "source": "wecom",
+            },
+            token=bridge_doc["token"],
+        )
+        self.assertEqual(grp_status, 202)
+        self.assertTrue(grp_ingest["ok"])
+        grp_req_id = grp_ingest["correlationId"]
+        _wait_until(lambda: len(_read_jsonl(capture_file)) >= 2, timeout_s=8.0, label="group agentapi invocation")
+        grp_reply = lead_mcp.call_tool(
+            "devlead_message_reply",
+            {"request_id": grp_req_id, "text": "群聊回复已路由回原群"},
+        )
+        self.assertTrue(grp_reply["ok"])
+        _wait_until(lambda: len(ipc_received) >= 2, timeout_s=5.0, label="WeCom IPC group reply")
+        grp_sent = ipc_received[1]
+        self.assertEqual(grp_sent["body"]["chatid"], "wrGroupE2E999")
+        self.assertIn("群聊回复已路由回原群", grp_sent["body"]["markdown"])
+
         # Duplicate terminal reply must fail-closed without re-sending to WeCom
         with self.assertRaises(KernelError) as dup_ctx:
             lead_mcp.call_tool("devlead_message_reply", {"request_id": req_id, "text": "二次篡改回复"})
         self.assertEqual(dup_ctx.exception.error_code, ERR_DUPLICATE_TERMINAL)
-        self.assertEqual(len(ipc_received), 1)
+        self.assertEqual(len(ipc_received), 2)
 
         # No cross-wiring: peer chat between 大总管 and dev-lead-core must NEVER push to WeCom IPC
         meta_mcp = DevLeadMCPServer(self.home, actor_env={"ANTIGRAVITY_CONVERSATION_ID": "sess-ag-meta"})
@@ -468,14 +496,14 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
             {"to_lead": "dev-lead-core", "text": "桌面内部同步，严禁发企微", "kind": "chat", "reply_expected": True},
         )
         self.assertTrue(peer_send["ok"])
-        _wait_until(lambda: len(_read_jsonl(capture_file)) >= 2, timeout_s=5.0, label="peer wake")
+        _wait_until(lambda: len(_read_jsonl(capture_file)) >= 3, timeout_s=5.0, label="peer wake")
         peer_reply = lead_mcp.call_tool(
             "devlead_message_reply",
             {"request_id": peer_send["correlationId"], "text": "收到，仅桌面回传"},
         )
         self.assertTrue(peer_reply["ok"])
         time.sleep(0.2)
-        self.assertEqual(len(ipc_received), 1, "Peer reply leaked to WeCom IPC!")
+        self.assertEqual(len(ipc_received), 2, "Peer reply leaked to WeCom IPC!")
 
     # ------------------------------------------------------------------
     # Scenario 2: HostDriver Disconnect -> Durable Queue -> Reconnect Auto-Replay

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **企业微信群聊自动原群回复与单聊兼容（`core/message_center/`、`plugins/builtin/wecom-notifier/bin/`）**：
+  - 企微入站（`POST /v1/channels/wecom/inbound` 与 `dev-lead-channel.sock`）按 `conversation_id` → `chatid` → `from_userid` 顺序解析会话标识，校验并透传 `chattype`（`single`/`group`/`direct`），拦截超长、控制字符及非法枚举值；`from_userid` 继续作为发送者身份用于回声防护与元信息记录，不再与群 `chatid` 混用。
+  - `MessageCenter` 在 `reply_route` 与 `origin` 中保真写入群 `destination`/`conversationId` 及 `chatType`，并通过 `build_channel_destination` 统一传给 `builtin.wecom-notifier`；`channel.deliver` 将有效目标透传为 `wb-wecom` `/v1/send/report` 的 `chatid`（群聊回原群、单聊回原会话、`destination` 为空时省略 `chatid` 由 `wb-wecom` 回落 `owner_userid`），异步事件通知 `notifier.deliver` 行为不变。
+
 ### Added
 
 - **零模型跨会话召回、纯内存回合守卫、记忆墓碑、交付物索引、读状态 CAS 与 Sidecar 安全热重载（Schema v7，`core/schema_extensions.py`、`core/memory_guard.py`、`core/transcript_search.py`、`core/turn_guard.py`、`core/library.py`、`core/read_state.py`、`hooks/dev-lead-hook.py`、`core/gate.py`、`core/service.py`、`install.sh`）**：

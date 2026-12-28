@@ -46,6 +46,48 @@ CHANNEL_CAPABILITIES: tuple[str, ...] = (
     "outbound.markdown",
     "outbound.owner",
 )
+_MAX_CHATID_LEN = 256
+
+
+def _clean_chatid_candidate(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise IpcError("INVALID_DESTINATION", "channel.deliver destination 标识必须为字符串。")
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > _MAX_CHATID_LEN or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise IpcError("INVALID_DESTINATION", "channel.deliver destination chatid 超长或包含非法控制字符。")
+    return cleaned
+
+
+def _resolve_channel_chatid(req: dict[str, Any], payload: dict[str, Any]) -> str:
+    raw_dest = payload.get("destination") if "destination" in payload else req.get("destination")
+    candidates: list[Any] = []
+    if isinstance(raw_dest, str):
+        candidates.append(raw_dest)
+    elif isinstance(raw_dest, dict):
+        # Prefer explicit chatId/conversationId (group chatid in group chats), then recipientId (single chat).
+        candidates.extend(
+            [
+                raw_dest.get("chatId"),
+                raw_dest.get("chatid"),
+                raw_dest.get("conversationId"),
+                raw_dest.get("conversation_id"),
+                raw_dest.get("recipientId"),
+                raw_dest.get("recipient_id"),
+            ]
+        )
+    elif raw_dest is not None:
+        raise IpcError("INVALID_DESTINATION", "channel.deliver destination 必须为对象或字符串。")
+
+    candidates.extend([payload.get("chatid"), payload.get("chatId"), req.get("chatid"), req.get("chatId")])
+    for cand in candidates:
+        cleaned = _clean_chatid_candidate(cand)
+        if cleaned:
+            return cleaned
+    return ""
 
 
 def _fail_response(code: str, message: str, *, secret: str = "") -> dict[str, Any]:
@@ -143,6 +185,7 @@ def _handle_channel_deliver(req: dict[str, Any], config: dict[str, Any], payload
 
     try:
         timeout_sec, max_bytes = _resolve_runtime_limits(config)
+        chatid = _resolve_channel_chatid(req, payload)
         markdown = format_channel_message(raw_content, max_bytes=max_bytes)
         if not markdown:
             return _fail_response("EMPTY_CONTENT", "channel.deliver 缺少可投递的消息正文。", secret=ipc_token)
@@ -151,13 +194,15 @@ def _handle_channel_deliver(req: dict[str, Any], config: dict[str, Any], payload
         else:
             digest = hashlib.sha256(f"{channel_id}:{markdown}".encode("utf-8")).hexdigest()[:16]
             dedupe_key = f"dev-lead:channel:{digest}"
-        body = {
+        body: dict[str, Any] = {
             "format": "markdown",
             "markdown": markdown,
             "source": source,
             "dedupe_key": dedupe_key,
         }
-        http_status, ipc_resp = post_wecom_report(ipc_url, ipc_token, body, timeout_sec=timeout_sec)
+        if chatid:
+            body["chatid"] = chatid
+        http_status, ipc_resp = post_wecom_report(ipc_url, ipc_token, body, chatid=chatid or None, timeout_sec=timeout_sec)
     except IpcError as exc:
         return _fail_response(exc.code, str(exc), secret=ipc_token)
     except Exception as exc:
@@ -167,21 +212,24 @@ def _handle_channel_deliver(req: dict[str, Any], config: dict[str, Any], payload
     provider_msg_id = str(
         ipc_resp.get("msgid") or ipc_resp.get("message_id") or ipc_resp.get("id") or ""
     ).strip()
+    result_doc: dict[str, Any] = {
+        "deliveryId": delivery_id,
+        "channelId": channel_id,
+        "state": "accepted",
+        "provider": "wecom",
+        "providerMessageId": provider_msg_id,
+        "acceptedAtMs": accepted_at_ms,
+        "httpStatus": http_status,
+        "dedupeKey": dedupe_key,
+        "markdownBytes": len(markdown.encode("utf-8")),
+        "ipcOk": bool(ipc_resp.get("ok", True)),
+    }
+    if chatid:
+        result_doc["chatId"] = chatid
     return {
         "protocolVersion": "1.0",
         "ok": True,
-        "result": {
-            "deliveryId": delivery_id,
-            "channelId": channel_id,
-            "state": "accepted",
-            "provider": "wecom",
-            "providerMessageId": provider_msg_id,
-            "acceptedAtMs": accepted_at_ms,
-            "httpStatus": http_status,
-            "dedupeKey": dedupe_key,
-            "markdownBytes": len(markdown.encode("utf-8")),
-            "ipcOk": bool(ipc_resp.get("ok", True)),
-        },
+        "result": result_doc,
     }
 
 
