@@ -49,7 +49,8 @@
 |---|---|---|
 | `DEV_LEAD_HOME` | `~/.local/share/dev-lead` | 自定义状态数据与用户私有插件根目录 |
 | `DEV_LEAD_STYLE` | `local.md` → `preferences.md` | 强制覆写回复风格（`cat-latex` / `cat-plain` / `minimal`） |
-| `DEV_LEAD_TOKEN_WARN` | `150000` | 单周期上下文 Token 提醒阈值，达到时零模型开销提醒 `/compact`（设为 `0` 可关闭） |
+| `DEV_LEAD_TOKEN_WARN` | `150000` | 单周期上下文 Token 轻提醒阈值，达到时提醒 `/compact`（设为 `0` 可关闭全部水位提醒） |
+| `DEV_LEAD_TOKEN_HANDOFF` | `250000` | 高水位强提醒阈值，达到后同时向用户与模型注入 `/compact` / `handoff` 换班建议，之后每增 100k 补提一次 |
 | `DEV_LEAD_TURN_GUARD` | `soft` | 主对话纯内存回合预算与首轮重活提醒模式：`soft`（默认仅软提示）、`hard`（达上限硬拦并引导派发子代理）、`off`（关闭） |
 | `DEV_LEAD_NO_RELOAD_SIDECAR` | `0` | 设为 `1` 时跳过 `./install.sh` 收尾的面板 Sidecar 安全热重载（等价 `--no-reload-sidecar`） |
 | `DEV_LEAD_STALL_MINUTES` | `25` | Watchdog 与 Hook 判定在途任务「疑似停滞」的分钟阈值 |

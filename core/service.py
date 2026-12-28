@@ -684,6 +684,7 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             if k in (
                 "DEV_LEAD_STYLE",
                 "DEV_LEAD_TOKEN_WARN",
+                "DEV_LEAD_TOKEN_HANDOFF",
                 "DEV_LEAD_SKILL_DIR",
                 "DEV_LEAD_GATE_STRICT",
                 "DEV_LEAD_CONTEXT_BUDGET",

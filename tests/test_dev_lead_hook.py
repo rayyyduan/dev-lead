@@ -600,6 +600,50 @@ class DevLeadHookE2ETest(unittest.TestCase):
             {},
         )
 
+    def test_tiered_token_watermark_escalation_and_compact_reset(self) -> None:
+        _append_jsonl(self.tr_a, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead wm-ops"})
+        self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="/dev-lead wm-ops")
+
+        # Tier 1 (>=150k, <250k): user notice only, no model high-watermark message, deduplicated on same tier.
+        _append_jsonl(self.tr_a, {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 20_000, "cache_read_tokens": 140_000})
+        _append_jsonl(self.tr_a, {"step_index": 2, "type": "USER_INPUT", "content": "继续1"})
+        res1 = self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="继续1")
+        steps1 = res1.get("injectSteps", [])
+        self.assertTrue(any("160k tokens" in str(s) for s in steps1))
+        self.assertFalse(any("上下文高水位" in str(s) for s in steps1))
+
+        _append_jsonl(self.tr_a, {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 10_000, "cache_read_tokens": 190_000})
+        _append_jsonl(self.tr_a, {"step_index": 4, "type": "USER_INPUT", "content": "继续2"})
+        self.assertEqual(
+            self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="继续2"),
+            {},
+        )
+
+        # Tier 2 (>=250k): escalates with both user warning and model handoff instruction.
+        _append_jsonl(self.tr_a, {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 15_000, "cache_read_tokens": 245_000})
+        _append_jsonl(self.tr_a, {"step_index": 6, "type": "USER_INPUT", "content": "继续3"})
+        res2 = self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="继续3")
+        txt2 = json.dumps(res2, ensure_ascii=False)
+        self.assertIn("260k tokens", txt2)
+        self.assertIn("上下文高水位", txt2)
+        self.assertIn("handoff", txt2)
+
+        # Tier 3 (>=350k): escalates again at +100k step.
+        _append_jsonl(self.tr_a, {"step_index": 7, "type": "PLANNER_RESPONSE", "input_tokens": 15_000, "cache_read_tokens": 345_000})
+        _append_jsonl(self.tr_a, {"step_index": 8, "type": "USER_INPUT", "content": "继续4"})
+        res3 = self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="继续4")
+        self.assertIn("360k tokens", json.dumps(res3, ensure_ascii=False))
+
+        # After CHECKPOINT compaction, watermark resets and re-triggers cleanly at 160k.
+        _append_jsonl(self.tr_a, {"step_index": 9, "type": "CHECKPOINT", "status": "DONE"})
+        _append_jsonl(self.tr_a, {"step_index": 10, "type": "USER_INPUT", "content": "压缩后继续"})
+        self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="压缩后继续")
+
+        _append_jsonl(self.tr_a, {"step_index": 11, "type": "PLANNER_RESPONSE", "input_tokens": 20_000, "cache_read_tokens": 140_000})
+        _append_jsonl(self.tr_a, {"step_index": 12, "type": "USER_INPUT", "content": "再次到160k"})
+        res_post = self._pre_inv(conv_id="conv-wm", art_dir=self.art_a, transcript=self.tr_a, last_input="再次到160k")
+        self.assertIn("160k tokens", json.dumps(res_post, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()

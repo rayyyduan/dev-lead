@@ -30,6 +30,8 @@ if TYPE_CHECKING:
     from plugins.harnesses import HarnessPlugin, NormalizedEvent
 
 DEFAULT_TOKEN_WARN_THRESHOLD = 150_000
+DEFAULT_TOKEN_HANDOFF_THRESHOLD = 250_000
+DEFAULT_TOKEN_CRITICAL_STEP = 100_000
 PRE_TURN_SYNC_MAX_BYTES = 262_144
 
 _HOOK_PLACEHOLDER_SECRETS: frozenset[str] = frozenset({
@@ -67,7 +69,7 @@ _LAZY_HM_EXPORTS: frozenset[str] = frozenset({
 
 FALLBACK_RECOVERY_RULES: list[str] = [
     "2. 主对话按上下文噪音与耗时分流：已有结论直接回答，查状态（分支/HEAD/工作区是否干净/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）主对话直接做；高噪音读取（跨文件检索/全仓摸底/翻大段日志/看视频/根因深挖）、耗时刷屏操作（构建/全量测试/打包/模拟器操控与录屏）、正式写码与多任务并行（多文件开发/重构/写测试与文档/并发多线）及独立审查与验收复核必须委托子代理，仍走 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 双文件交付并仅回传简报。",
-    '3. 同一调查追问原因、证据、风险、影响范围，一律 `send_message` 续问原代理（不限次数）；仅独立任务、职责切换、独立复核或原代理不可用时新建。恢复后首次续问前用 `manage_subagents(list)` 确认。派发边界明确的轻量活（查状态/搜日志/按定稿小改/跑验证构建/代调 CLI）显式传 `Model: "flash"` 提速，其余默认 `inherit`（拿不准不降档）；每次派发独立定档，不沿用上次惯性，`[flash]` 代理不承接升级后的深度追问（遇深另起 `inherit`），`inherit` 代理改完可直接 `send_message` 顺手收尾（如发 MR），不必另起 `flash`。',
+    '3. 同一调查常规追问原因、证据与风险，优先 `send_message` 续问原代理；一旦进入新阶段（如写码/单测完成后转模拟器装包与 UI 录屏验证）、独立新任务、独立复核、原代理不可用或上下文明显偏长，基于已落盘 `reports/<id>.md` 新建干净短代理接力，避免把大量源码与截图堆进同一超长会话。恢复后首次续问前用 `manage_subagents(list)` 确认。派发边界明确的轻量活（查状态/搜代码与日志/按定稿小改/跑构建验证/模拟器回归自测 `qa-*`/代调 CLI 发 MR）显式传 `Model: "flash"`（或常规 `High`），QA 回归严格按「一单（或一端一单）一短代理」拆分，`swarm(action="add")` 必显式指定 `model`；其余深根因、核心业务改码或复杂架构走 `inherit`（拿不准不降档）；每次派发独立定档，不沿用惯性，`[flash]` 代理不承接升级后的深度追问（遇深另起 `inherit`），`inherit` 代理改完若上下文仍轻可直接 `send_message` 顺手收尾（如发 MR）。',
     "4. 主对话只读 ≤8 行简报；派写码/重构子代理必带 `WHERE`（可写文件白名单）与 `DON'T`（明确禁区），写码详报附「改动审查三问」（对外接口与调用方是否已查 / 空值与边界是否覆盖 / 根治还是临时绕过，范围外技术债只记不改），且严禁子代理嵌套拉起常驻后台监听；子代理写 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 并只回简短结论；状态变更立即更新 `state.md`，派发时记录 `agent=<ID>`（降档代理标 `agent=<ID> [flash]`）与可选 `started:YYYY-MM-DD HH:MM`，任务清理时删除；恢复/接管/长时间静默唤醒时先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）再派新活。",
     "5. 需要用户拍板时严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」优先调 MCP `devlead_decision_open`（无 MCP 时回退 `core/cli.py decision create`，可用 `--opt` 且可省 `--decision-id` 自动分 `P#`）落盘拿到真实 `P#` 编号，再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）；收到 `[拍板 ...]` 消息时精准执行并调 `devlead_decision_resolve`（或 `decision resolve`）结单。",
 ]
@@ -592,17 +594,85 @@ def _handle_pre_turn(
             )
         if inb := _drain_inbox_msg(conn, home, bound, session_id=ev.session_id):
             msgs.append(inb)
-        raw_th = os.environ.get("DEV_LEAD_TOKEN_WARN", "").strip()
-        th = int(raw_th) if raw_th.isdigit() else DEFAULT_TOKEN_WARN_THRESHOLD
-        if not compacted and th > 0 and scan["latest_context_tokens"] >= th and hs.get("warned_checkpoint_step") != scan["max_checkpoint_step"]:
-            hs["warned_checkpoint_step"] = scan["max_checkpoint_step"]
-            k = scan["latest_context_tokens"] // 1000
-            notices.append(f"> 💡 `[{bound}]` 当前上下文约 **{k}k tokens**，建议发一句 `/compact` 轻装上阵（大管家状态与前缀会自动恢复）。" if ev.supports_user_markdown else f"[dev-lead 上下文提醒 | 实例={bound}] 当前上下文约 {k}k tokens，建议提示用户执行 `/compact`。")
+        _append_token_watermark_alerts(
+            bound=bound,
+            latest_tokens=int(scan.get("latest_context_tokens") or 0),
+            max_checkpoint_step=int(scan.get("max_checkpoint_step", -1)),
+            compacted=compacted,
+            hs=hs,
+            supports_user_markdown=ev.supports_user_markdown,
+            msgs=msgs,
+            notices=notices,
+        )
         if json.dumps(hs, sort_keys=True, ensure_ascii=False) != orig_hs:
             core.bind_session(conn, home, ev.session_id, bound, harness=ev.harness, hook_state=hs)
         return plugin.format_pre_invocation_output(msgs, notices, raw_event_name=ev.raw_event_name, event_kind=ev.kind)
     finally:
         conn.close()
+
+
+def _append_token_watermark_alerts(
+    *,
+    bound: str,
+    latest_tokens: int,
+    max_checkpoint_step: int,
+    compacted: bool,
+    hs: dict[str, Any],
+    supports_user_markdown: bool,
+    msgs: list[str],
+    notices: list[str],
+) -> None:
+    """Tiered context-size alerts: gentle notice at 150k, user+model handoff prompt at 250k and every +100k."""
+    if compacted:
+        return
+    raw_th = os.environ.get("DEV_LEAD_TOKEN_WARN", "").strip()
+    th = int(raw_th) if raw_th.isdigit() else DEFAULT_TOKEN_WARN_THRESHOLD
+    if th <= 0 or latest_tokens < th:
+        return
+
+    raw_ho = os.environ.get("DEV_LEAD_TOKEN_HANDOFF", "").strip()
+    if raw_ho.isdigit():
+        handoff_th = int(raw_ho)
+    else:
+        handoff_th = max(DEFAULT_TOKEN_HANDOFF_THRESHOLD, th + DEFAULT_TOKEN_CRITICAL_STEP)
+
+    if handoff_th > 0 and latest_tokens >= max(handoff_th, th):
+        base_ho = max(handoff_th, th)
+        tier = 2 + (latest_tokens - base_ho) // DEFAULT_TOKEN_CRITICAL_STEP
+    else:
+        tier = 1
+
+    if hs.get("warned_checkpoint_step") == max_checkpoint_step:
+        prev_tier = int(hs.get("warned_token_tier") or 1)
+    else:
+        prev_tier = 0
+    if tier <= prev_tier:
+        return
+
+    hs["warned_checkpoint_step"] = max_checkpoint_step
+    hs["warned_token_tier"] = tier
+    k = latest_tokens // 1000
+    if tier == 1:
+        notices.append(
+            f"> 💡 `[{bound}]` 当前上下文约 **{k}k tokens**，建议发一句 `/compact` 轻装上阵（大管家状态与前缀会自动恢复）。"
+            if supports_user_markdown
+            else f"[dev-lead 上下文提醒 | 实例={bound}] 当前上下文约 {k}k tokens，建议提示用户执行 `/compact`。"
+        )
+        return
+
+    if supports_user_markdown:
+        notices.append(
+            f"> ⚠️ `[{bound}]` 当前上下文已达 **{k}k tokens**（暂停易触发缓存过期全价重算），建议立即 `/compact` 或换新窗接管。"
+        )
+        msgs.append(
+            f"[dev-lead 上下文高水位 | 实例={bound}] 当前上下文已达 {k}k tokens（超 200k 长上下文线且暂停易触发缓存过期全价重算），"
+            '请在本轮收尾后主动提示用户执行 `/compact` 或调用 `devlead_sessions(action="handoff")` 换新窗接管，不要继续在当前长会话里堆新任务。'
+        )
+    else:
+        notices.append(
+            f"[dev-lead 上下文提醒 | 实例={bound}] 当前上下文已达 {k}k tokens（超 200k 长上下文线且暂停易触发缓存过期全价重算），"
+            '请在本轮收尾后主动提示用户执行 `/compact` 或调用 `devlead_sessions(action="handoff")` 换新窗接管。'
+        )
 
 
 def _is_pre_tool_payload(payload: Any) -> bool:

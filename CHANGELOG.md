@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **上下文阶梯水位提醒与长任务控耗纪律（`hooks/dev-lead-hook.py`、`core/service.py`、`skills/dev-lead/SKILL.md`、`docs/manual/05-ops-and-standards.md`）**：
+  - 将 Hook 上下文水位提醒升级为阶梯式机制：达 `DEV_LEAD_TOKEN_WARN`（默认 `150k`）先发轻提醒；达 `DEV_LEAD_TOKEN_HANDOFF`（默认 `250k`）升级为强提醒并同步向模型注入高水位提示，引导本轮收尾后执行 `/compact` 或 `devlead_sessions(action="handoff")` 换班，之后每再增 `100k` 补提一次，压缩后自动重置，避免单次忽略后在 400k–500k 高水位反复触发缓存失效重算。
+  - 更新 `SKILL.md` 与 `FALLBACK_RECOVERY_RULES` 调度规范：明确开发与模拟器/录屏验证分阶段拆短代理、QA 回归按单拆分短代理、`qa-*` 与 `swarm(action="add")` 显式指定合适模型档位，以及长日志命令优先走 `devlead_run_evidence` 或精简输出参数。
+
 - **总览重构为统一任务状态清单（`core/snapshots.py`、`core/task_titles.py`、`plugins/dev-lead-panel/`、`skills/dev-lead/SKILL.md`）**：
   - `build_overview_snapshot` 在每个实例下新增以任务为核心的 `tasks` 列表（收录全部活跃任务 + 最近 5 条终态任务，另附 `completedTaskCount` 历史已完成总数），保留原有 `inProgress` 与 `recentSummaries` 字段以完全兼容旧调用方。
   - 按确定性状态机输出 6 类清晰人话状态：`待确认`（附 `待验收`/`待拍板`/`疑似停滞`/`等前置` 提示）、`处理中`、`未处理`、`失败`、`已完成`、`已取消`，并按紧急度与更新时间稳定排序；标题优先取 `short_title` 否则原 `title`，两者不同时另附 `fullTitle` 供展开查看。
