@@ -21,6 +21,7 @@ export function createRenderer({ $, store, api, isInHost, callbacks }) {
   const mobile = createMobileRenderer({ $, store, api, callbacks });
 
   function renderAll() {
+    $('boot-state')?.classList.add('hidden');
     const isMobile = state.layoutMode === 'mobile';
     $('app')?.classList.toggle('is-mobile-mode', isMobile);
     chrome.renderTopbar();

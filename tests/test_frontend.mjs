@@ -9,6 +9,17 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
+  DEFAULT_FETCH_TIMEOUT_MS,
+  DEFAULT_HEALTH_TIMEOUT_MS,
+  createPanelApi,
+} from '../plugins/dev-lead-panel/sidecars/panel/client/api.js';
+import {
+  RELOAD_REQUIRED_MESSAGE,
+  createBootRecovery,
+} from '../plugins/dev-lead-panel/sidecars/panel/client/boot-recovery.js';
+import { createMobileController } from '../plugins/dev-lead-panel/sidecars/panel/client/mobile-controller.js';
+import { createRenderer } from '../plugins/dev-lead-panel/sidecars/panel/client/renderer.js';
+import {
   escHtml,
   formatAuditEvent,
   formatClock,
@@ -970,6 +981,583 @@ describe('client/render-mobile.js — 4-zone mobile PWA layout, touch rules, and
     assert.ok(mobileJs.includes('mobile-all-tasks-details'), 'mobile view must include collapsed <details> all tasks zone');
   });
 });
+
+describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401 non-silent recovery', () => {
+  test('index.html loads /boot-guard.js after /preload.js and before /app.js with zero inline scripts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const html = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/index.html', import.meta.url), 'utf-8');
+    const scriptTags = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    assert.equal(scriptTags.length, 3, 'index.html should only load preload.js, boot-guard.js, and app.js');
+    for (const [, attrs, inner] of scriptTags) {
+      assert.ok(/\bsrc="\/[^"]+\.js"/.test(attrs), `script tag must load external src, got: <script${attrs}>`);
+      assert.equal(inner.trim(), '', 'index.html must not contain inline script code');
+    }
+    const preloadIdx = html.indexOf('<script src="/preload.js"></script>');
+    const guardIdx = html.indexOf('<script src="/boot-guard.js"></script>');
+    const appIdx = html.indexOf('<script id="panel-app-script" type="module" src="/app.js"></script>');
+    assert.ok(preloadIdx > 0 && guardIdx > preloadIdx && appIdx > guardIdx, 'script order must be preload -> boot-guard -> app');
+    assert.match(html, /<div id="boot-state" class="boot-state"/, '#boot-state must be visible by default without .hidden');
+  });
+
+  test('boot-guard.js catches script errors, unhandledrejections, scrubs tokens, and runs 5s watchdog cleanly', async () => {
+    const { readFileSync } = await import('node:fs');
+    const vm = await import('node:vm');
+    const guardSrc = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/boot-guard.js', import.meta.url), 'utf-8');
+
+    function createFakeDom() {
+      const elements = new Map();
+      const makeEl = (id, initialClasses = []) => {
+        const cls = new Set(initialClasses);
+        const listeners = new Map();
+        const el = {
+          id,
+          textContent: '',
+          classList: {
+            add: (...xs) => xs.forEach((x) => cls.add(x)),
+            remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+            contains: (x) => cls.has(x),
+            toggle: (x, force) => {
+              if (force === undefined) {
+                if (cls.has(x)) cls.delete(x);
+                else cls.add(x);
+              } else if (force) cls.add(x);
+              else cls.delete(x);
+            },
+          },
+          addEventListener: (ev, fn) => {
+            if (!listeners.has(ev)) listeners.set(ev, []);
+            listeners.get(ev).push(fn);
+          },
+          dispatch: (ev, payload) => {
+            for (const fn of listeners.get(ev) || []) fn(payload);
+          },
+        };
+        elements.set(id, el);
+        return el;
+      };
+      makeEl('boot-state', ['boot-state']);
+      makeEl('boot-title', ['boot-title']);
+      makeEl('boot-detail', ['boot-detail', 'hidden']);
+      makeEl('boot-actions', ['boot-actions', 'hidden']);
+      makeEl('btn-boot-retry', ['boot-action-btn', 'hidden']);
+      makeEl('btn-boot-reload', ['boot-action-btn', 'is-primary']);
+      makeEl('panel-app-script', []);
+
+      const winListeners = new Map();
+      const timers = new Map();
+      let nextTimerId = 1;
+      let reloadCount = 0;
+
+      const win = {
+        location: { reload: () => { reloadCount += 1; } },
+        addEventListener: (ev, fn) => {
+          if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+          winListeners.get(ev).add(fn);
+        },
+        removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn),
+      };
+      const doc = {
+        readyState: 'complete',
+        getElementById: (id) => elements.get(id) || null,
+        addEventListener: () => {},
+      };
+      const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        setTimeout: (fn, ms) => {
+          const id = nextTimerId++;
+          timers.set(id, { fn, ms });
+          return id;
+        },
+        clearTimeout: (id) => timers.delete(id),
+      });
+      vm.runInContext(guardSrc, ctx);
+      return {
+        win,
+        elements,
+        timers,
+        getReloadCount: () => reloadCount,
+        fireWin: (ev, payload) => {
+          for (const fn of [...(winListeners.get(ev) || [])]) fn(payload);
+        },
+      };
+    }
+
+    // 1. 5s watchdog fires when unbooted, and reload button works
+    const envTimeout = createFakeDom();
+    assert.equal(envTimeout.win.__DEV_LEAD_PANEL_BOOTED__, false);
+    assert.equal(envTimeout.timers.size, 1);
+    const [timerEntry] = [...envTimeout.timers.values()];
+    assert.equal(timerEntry.ms, 5000);
+    timerEntry.fn();
+    assert.equal(envTimeout.elements.get('boot-state').classList.contains('is-error'), true);
+    assert.match(envTimeout.elements.get('boot-title').textContent, /超时/);
+    assert.equal(envTimeout.elements.get('boot-actions').classList.contains('hidden'), false);
+    envTimeout.elements.get('btn-boot-reload').dispatch('click');
+    assert.equal(envTimeout.getReloadCount(), 1);
+
+    // 2. Unhandled rejection scrubs token= secrets and cancels watchdog so real error is never overwritten
+    const envRej = createFakeDom();
+    envRej.fireWin('unhandledrejection', { reason: new Error('failed GET /api/events?token=super-secret-xyz&foo=1') });
+    assert.equal(envRej.timers.size, 0);
+    assert.ok(!envRej.elements.get('boot-detail').textContent.includes('super-secret-xyz'));
+    assert.ok(envRej.elements.get('boot-detail').textContent.includes('token=***'));
+
+    // 3. Script element error displays clear load failure
+    const envScript = createFakeDom();
+    envScript.elements.get('panel-app-script').dispatch('error', {});
+    assert.match(envScript.elements.get('boot-title').textContent, /脚本加载失败/);
+    assert.equal(envScript.timers.size, 0);
+
+    // 4. MARK_BOOTED hides #boot-state, clears watchdog, and sets __DEV_LEAD_PANEL_BOOTED__
+    const envOk = createFakeDom();
+    envOk.win.__DEV_LEAD_PANEL_MARK_BOOTED__();
+    assert.equal(envOk.win.__DEV_LEAD_PANEL_BOOTED__, true);
+    assert.equal(envOk.timers.size, 0);
+    assert.equal(envOk.elements.get('boot-state').classList.contains('hidden'), true);
+  });
+
+  test('client/api.js enforces AbortController timeout, preserves keepalive, and attaches err.status', async () => {
+    assert.equal(DEFAULT_FETCH_TIMEOUT_MS, 12_000);
+
+    // 1. Timeout aborts hung request and raises clear timeout error
+    let observedSignal = null;
+    const hungFetch = (_url, opts) =>
+      new Promise((_resolve, reject) => {
+        observedSignal = opts.signal;
+        opts.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+      });
+    const apiTimeout = createPanelApi({ isInHost: false, fetchTimeoutMs: 30, fetchImpl: hungFetch, windowRef: {} });
+    await assert.rejects(
+      () => apiTimeout.fetchDecisions({ scope: 'all' }),
+      (err) => err.isTimeout === true && err.code === 'ETIMEDOUT' && /超时/.test(err.message),
+    );
+    assert.equal(observedSignal?.aborted, true);
+
+    // 2. Keepalive skips AbortController timeout signal
+    let keepaliveSignal = 'unset';
+    const keepaliveFetch = async (_url, opts) => {
+      keepaliveSignal = opts.signal;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+    const apiKeepalive = createPanelApi({ isInHost: false, fetchTimeoutMs: 30, fetchImpl: keepaliveFetch, windowRef: {} });
+    await apiKeepalive.sidecarFetch('/api/decide', { method: 'POST', keepalive: true, body: '{}' });
+    assert.equal(keepaliveSignal, undefined);
+
+    // 3. fetchDecisions and fetchOverview mount err.status even on non-JSON 401/502 responses
+    const unauthorizedFetch = async () => ({
+      ok: false,
+      status: 401,
+      json: async () => { throw new SyntaxError('not json'); },
+    });
+    const api401 = createPanelApi({ isInHost: false, fetchImpl: unauthorizedFetch, windowRef: {} });
+    await assert.rejects(() => api401.fetchDecisions({ scope: 'all' }), (err) => err.status === 401);
+    await assert.rejects(() => api401.fetchOverview({ scope: 'all' }), (err) => err.status === 401);
+  });
+
+  test('client/api.js SSE tracks connected pid and probes /health after repeated failures', async () => {
+    const createdSources = [];
+    class FakeEventSource {
+      constructor(url) {
+        this.url = url;
+        this.listeners = new Map();
+        this.closed = false;
+        createdSources.push(this);
+      }
+      addEventListener(name, fn) {
+        if (!this.listeners.has(name)) this.listeners.set(name, []);
+        this.listeners.get(name).push(fn);
+      }
+      emit(name, data) {
+        for (const fn of this.listeners.get(name) || []) fn({ data: JSON.stringify(data) });
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+
+    let currentHealthPid = 1001;
+    const mockFetch = async (url) => {
+      if (url === '/health') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, pid: currentHealthPid }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+
+    const connectedEvents = [];
+    const restartEvents = [];
+    const api = createPanelApi({
+      isInHost: false,
+      fetchImpl: mockFetch,
+      windowRef: {},
+      eventSourceCtor: FakeEventSource,
+    });
+    const sse = api.createSseController({
+      onConnected: (p) => connectedEvents.push(p),
+      onServerRestart: (info) => restartEvents.push(info),
+      retryDelayMs: 10,
+      healthProbeAfterFailures: 2,
+    });
+
+    try {
+      sse.connect();
+      assert.equal(createdSources.length, 1);
+      createdSources[0].emit('connected', { ok: true, ts: 1, pid: 1001 });
+      assert.equal(connectedEvents.length, 1);
+      assert.equal(restartEvents.length, 0);
+
+      // Simulate Sidecar restart to new PID + 2 consecutive SSE failures -> /health probe detects PID change
+      currentHealthPid = 2002;
+      createdSources[0].onerror();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(createdSources.length, 2);
+      createdSources[1].onerror();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(restartEvents.length, 1);
+      assert.deepEqual(restartEvents[0], { prevPid: 1001, nextPid: 2002, source: 'health' });
+    } finally {
+      sse.close();
+    }
+  });
+
+  test('client/boot-recovery.js never silences 401 or pre-boot errors, refreshes credentials once, and tracks server pid', async () => {
+    const bootCalls = [];
+    const toastCalls = [];
+    let markedBooted = 0;
+
+    const fakeWin = {
+      __DEV_LEAD_PANEL_MARK_BOOTED__: () => { markedBooted += 1; },
+      __DEV_LEAD_PANEL_SHOW_BOOT_ERROR__: (title, detail, opts) => bootCalls.push({ title, detail, opts }),
+      __DEV_LEAD_PANEL_SET_BOOT_LOADING__: () => {},
+    };
+    const fakeRenderer = {
+      showErrorToast: (msg, retryEntry, opts) => toastCalls.push({ msg, retryEntry, opts }),
+    };
+
+    // 1. runWithAuthRecovery calls tryRefreshCredentials on 401 and succeeds on retry
+    let refreshCount = 0;
+    let attempts = 0;
+    const recovery = createBootRecovery({
+      api: {
+        tryRefreshCredentials: async () => {
+          refreshCount += 1;
+          return true;
+        },
+      },
+      renderer: fakeRenderer,
+      windowRef: fakeWin,
+    });
+    const res = await recovery.runWithAuthRecovery(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        const err = new Error('unauthorized');
+        err.status = 401;
+        throw err;
+      }
+      return { ok: true };
+    });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(refreshCount, 1);
+    assert.equal(attempts, 2);
+
+    // 2. Pre-boot non-401 error is NEVER silenced even when silent=true
+    const preMode = recovery.handleLoadError(new Error('backend down'), { silent: true, prefix: '加载失败', onRetry: () => {} });
+    assert.equal(preMode, 'boot_error');
+    assert.equal(bootCalls.length, 1);
+    assert.equal(typeof bootCalls[0].opts.onRetry, 'function');
+
+    // 3. After markBooted(), normal silent errors stay silent, but 401 is NEVER silenced
+    recovery.markBooted();
+    assert.equal(markedBooted, 1);
+    assert.equal(recovery.hasLoadedOnce(), true);
+
+    assert.equal(recovery.handleLoadError(new Error('transient'), { silent: true }), 'silent');
+    assert.equal(toastCalls.length, 0);
+
+    const err401 = Object.assign(new Error('unauthorized'), { status: 401 });
+    assert.equal(recovery.handleLoadError(err401, { silent: true }), 'unauthorized');
+    assert.equal(toastCalls.length, 1);
+    assert.equal(toastCalls[0].msg, RELOAD_REQUIRED_MESSAGE);
+    assert.equal(toastCalls[0].opts.showReload, true);
+
+    // 4. Server PID change triggers callback cleanly
+    const pidChanges = [];
+    assert.equal(recovery.handleSseConnected({ pid: 5001 }, { onPidChanged: (x) => pidChanges.push(x) }), false);
+    assert.equal(recovery.handleSseConnected({ pid: 5001 }, { onPidChanged: (x) => pidChanges.push(x) }), false);
+    assert.equal(recovery.handleSseConnected({ pid: 6002 }, { onPidChanged: (x) => pidChanges.push(x) }), true);
+    assert.deepEqual(pidChanges, [{ prevPid: 5001, nextPid: 6002, source: 'sse' }]);
+  });
+
+  test('boot-guard.js handles readyState=loading capture error, hides sibling views, and scrubs #token=/access_token=', async () => {
+    const { readFileSync } = await import('node:fs');
+    const vm = await import('node:vm');
+    const guardSrc = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/boot-guard.js', import.meta.url), 'utf-8');
+
+    const elements = new Map();
+    const makeEl = (id, initialClasses = []) => {
+      const cls = new Set(initialClasses);
+      const listeners = new Map();
+      const el = {
+        id,
+        textContent: '',
+        classList: {
+          add: (...xs) => xs.forEach((x) => cls.add(x)),
+          remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+          contains: (x) => cls.has(x),
+          toggle: (x, force) => {
+            if (force === undefined) (cls.has(x) ? cls.delete(x) : cls.add(x));
+            else if (force) cls.add(x);
+            else cls.delete(x);
+          },
+        },
+        addEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+      };
+      elements.set(id, el);
+      return el;
+    };
+    makeEl('boot-state', ['boot-state']);
+    makeEl('boot-title', ['boot-title']);
+    makeEl('boot-detail', ['boot-detail', 'hidden']);
+    makeEl('boot-actions', ['boot-actions', 'hidden']);
+    makeEl('btn-boot-retry', ['boot-action-btn', 'hidden']);
+    makeEl('btn-boot-reload', ['boot-action-btn', 'is-primary']);
+    makeEl('overview-view', ['overview-view']); // Simulate visible sibling view before failure
+    makeEl('empty-state', ['empty-state']);
+    makeEl('triage-view', ['triage-view']);
+    makeEl('mobile-view', ['mobile-view']);
+
+    const winListeners = new Map();
+    const timers = new Map();
+    let nextTimerId = 1;
+    const win = {
+      location: { reload: () => {} },
+      addEventListener: (ev, fn, capture) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, []);
+        winListeners.get(ev).push({ fn, capture: Boolean(capture) });
+      },
+      removeEventListener: (ev, fn) => {
+        const list = winListeners.get(ev) || [];
+        winListeners.set(ev, list.filter((item) => item.fn !== fn));
+      },
+    };
+    const doc = {
+      readyState: 'loading',
+      getElementById: (id) => elements.get(id) || null,
+      addEventListener: () => {},
+    };
+    const ctx = vm.createContext({
+      window: win,
+      document: doc,
+      setTimeout: (fn, ms) => { const id = nextTimerId++; timers.set(id, { fn, ms }); return id; },
+      clearTimeout: (id) => timers.delete(id),
+    });
+    vm.runInContext(guardSrc, ctx);
+
+    // #panel-app-script is NOT yet in DOM; capture-phase window error must still intercept it and hide sibling views
+    const captureListeners = (winListeners.get('error') || []).filter((x) => x.capture);
+    assert.equal(captureListeners.length, 1);
+    captureListeners[0].fn({ target: { id: 'panel-app-script' } });
+    assert.equal(timers.size, 0);
+    assert.equal(elements.get('boot-state').classList.contains('is-error'), true);
+    assert.equal(elements.get('overview-view').classList.contains('hidden'), true);
+    assert.equal(elements.get('empty-state').classList.contains('hidden'), true);
+    assert.equal(elements.get('triage-view').classList.contains('hidden'), true);
+    assert.equal(elements.get('mobile-view').classList.contains('hidden'), true);
+
+    // Scrub #token= and access_token= in boot error details
+    win.__DEV_LEAD_PANEL_SHOW_BOOT_ERROR__('异常', 'url=http://127.0.0.1/#token=hash-secret&access_token=acc-secret');
+    const detailText = elements.get('boot-detail').textContent;
+    assert.ok(!detailText.includes('hash-secret'));
+    assert.ok(!detailText.includes('acc-secret'));
+    assert.ok(detailText.includes('#token=***'));
+    assert.ok(detailText.includes('access_token=***'));
+  });
+
+  test('client/api.js forwards external opts.signal abort cleanly and enforces checkHealth() timeout', async () => {
+    assert.equal(DEFAULT_HEALTH_TIMEOUT_MS, 5_000);
+
+    // 1. External opts.signal aborts inner signal without turning into timeout error
+    let innerSignal = null;
+    const extController = new AbortController();
+    const slowFetch = (_url, opts) =>
+      new Promise((_resolve, reject) => {
+        innerSignal = opts.signal;
+        opts.signal?.addEventListener('abort', () => reject(Object.assign(new Error('External cancel'), { name: 'AbortError' })));
+      });
+    const api = createPanelApi({ isInHost: false, fetchTimeoutMs: 5000, fetchImpl: slowFetch, windowRef: {} });
+    const reqPromise = api.sidecarFetch('/api/decisions', { method: 'GET', signal: extController.signal });
+    setTimeout(() => extController.abort(), 10);
+    await assert.rejects(
+      () => reqPromise,
+      (err) => err.name === 'AbortError' && !err.isTimeout,
+    );
+    assert.equal(innerSignal?.aborted, true);
+
+    // 2. checkHealth() aborts hung /health so SSE probingHealth never locks permanently
+    let healthCalls = 0;
+    const healthFetch = (_url, opts) => {
+      healthCalls += 1;
+      if (healthCalls === 1) {
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, pid: 7777 }) });
+    };
+    const apiHealth = createPanelApi({ isInHost: false, fetchTimeoutMs: 25, fetchImpl: healthFetch, windowRef: {} });
+    await assert.rejects(() => apiHealth.checkHealth(), (err) => err.isTimeout === true);
+    const secondHealth = await apiHealth.checkHealth();
+    assert.equal(secondHealth.pid, 7777);
+  });
+
+  test('client/boot-recovery.js prevents double-401 infinite loops and deduplicates concurrent credential refreshes', async () => {
+    // 1. Double 401: refresh succeeds, retry still returns 401 -> stops after 1 refresh & 2 attempts
+    let refreshCalls = 0;
+    let fnCalls = 0;
+    const recDouble = createBootRecovery({
+      api: { tryRefreshCredentials: async () => { refreshCalls += 1; return true; } },
+      renderer: { showErrorToast: () => {} },
+      windowRef: {},
+    });
+    await assert.rejects(
+      () => recDouble.runWithAuthRecovery(async () => {
+        fnCalls += 1;
+        throw Object.assign(new Error('unauthorized'), { status: 401 });
+      }),
+      (err) => err.status === 401,
+    );
+    assert.equal(refreshCalls, 1);
+    assert.equal(fnCalls, 2);
+
+    // 2. Concurrent dual 401 requests share a single in-flight tryRefreshCredentials call
+    let concurrentRefreshes = 0;
+    let tokVersion = 1;
+    const recConcurrent = createBootRecovery({
+      api: {
+        tryRefreshCredentials: async () => {
+          concurrentRefreshes += 1;
+          await new Promise((r) => setTimeout(r, 15));
+          tokVersion = 2;
+          return true;
+        },
+      },
+      renderer: { showErrorToast: () => {} },
+      windowRef: {},
+    });
+    const fetchStub = (label) => recConcurrent.runWithAuthRecovery(async () => {
+      if (tokVersion < 2) throw Object.assign(new Error('unauthorized'), { status: 401 });
+      return `${label}:ok`;
+    });
+    const [r1, r2] = await Promise.all([fetchStub('decisions'), fetchStub('overview')]);
+    assert.equal(concurrentRefreshes, 1);
+    assert.equal(r1, 'decisions:ok');
+    assert.equal(r2, 'overview:ok');
+  });
+
+  test('renderer.renderAll() hides #boot-state and mobile-controller routes 401 to onUnauthorized & gates unbooted rerenders', async () => {
+    // 1. renderer.renderAll() always hides #boot-state when displaying any business view
+    const makeEl = (initialClasses = []) => {
+      const cls = new Set(initialClasses);
+      return {
+        textContent: '',
+        innerHTML: '',
+        title: '',
+        style: {},
+        classList: {
+          add: (...xs) => xs.forEach((x) => cls.add(x)),
+          remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+          contains: (x) => cls.has(x),
+          toggle: (x, force) => {
+            if (force === undefined) (cls.has(x) ? cls.delete(x) : cls.add(x));
+            else if (force) cls.add(x);
+            else cls.delete(x);
+          },
+        },
+        setAttribute: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        appendChild: () => {},
+      };
+    };
+    const domIds = [
+      'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
+      'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
+      'inflight-anchor', 'inflight-count', 'inflight-popover', 'plugin-drawer-wrap', 'undo-bar',
+      'error-bar', 'info-bar', 'toast-stack', 'queue-rail', 'queue-rail-count', 'queue-rail-list',
+      'queue-strip', 'queue-pos', 'queue-progress-fill', 'btn-prev', 'btn-next', 'workspace',
+      'triage-view', 'overview-view', 'overview-meta', 'overview-health-summary', 'overview-scroll',
+      'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
+    ];
+    const domMap = new Map(domIds.map((id) => [id, makeEl(id === 'boot-state' ? ['boot-state'] : ['hidden'])]));
+    const prevDoc = globalThis.document;
+    globalThis.document = { title: '', createElement: () => makeEl() };
+    try {
+      const store = createPanelStore({ isInHost: false });
+      store.setViewMode('overview');
+      store.applyServerOverview({ ok: true, instances: [], totalInProgress: 0, totalMonitors: 0 });
+      const renderer = createRenderer({
+        $: (id) => domMap.get(id) || null,
+        store,
+        api: {},
+        isInHost: false,
+        callbacks: { onClosePreviewSilent: () => {} },
+      });
+      assert.equal(domMap.get('boot-state').classList.contains('hidden'), false);
+      renderer.renderAll();
+      assert.equal(domMap.get('boot-state').classList.contains('hidden'), true);
+      assert.equal(domMap.get('overview-view').classList.contains('hidden'), false);
+    } finally {
+      globalThis.document = prevDoc;
+    }
+
+    // 2. mobile-controller gates pre-boot rerenders and invokes onUnauthorized on 401 across submit/undo/openReport
+    const prevWin = globalThis.window;
+    globalThis.window = { innerWidth: 390, location: { href: 'http://127.0.0.1/', search: '' }, history: { replaceState: () => {} } };
+    try {
+      const store = createPanelStore({ isInHost: false });
+      let renderCount = 0;
+      let booted = false;
+      const unauthCalls = [];
+      const err401 = () => Object.assign(new Error('unauthorized'), { status: 401 });
+      const ctrl = createMobileController({
+        store,
+        api: {
+          submitDecision: async () => { throw err401(); },
+          undoDecision: async () => { throw err401(); },
+          fetchTextFile: async () => { throw err401(); },
+          buildFileUrl: () => '/api/file?lead=fe&path=reports/T1.md',
+        },
+        getRenderer: () => ({
+          renderAll: () => { renderCount += 1; },
+          renderMobileView: () => { renderCount += 1; },
+        }),
+        popovers: { closeAllPopovers: () => {} },
+        isInHost: false,
+        localStorageRef: null,
+        fetchDecisions: async () => {},
+        fetchOverview: async () => {},
+        isBooted: () => booted,
+        onUnauthorized: (err) => unauthCalls.push(err.status),
+      });
+
+      // Before boot: switchLayoutMode must not render mobile view over #boot-state
+      ctrl.switchLayoutMode('desktop');
+      assert.equal(renderCount, 0);
+
+      booted = true;
+      await ctrl.submitDecision({ key: 'fe::P1', leadName: 'fe', decisionId: 'P1', title: 'T1' }, 'A');
+      await ctrl.undoDecision({ key: 'fe::P1', deliveryId: 'd1', item: { leadName: 'fe', decisionId: 'P1' } });
+      await ctrl.openReport({ leadName: 'fe', title: 'R1', reportFile: 'reports/T1.md', summaryFile: 'reports/T1.summary.md' });
+      assert.deepEqual(unauthCalls, [401, 401, 401]);
+    } finally {
+      globalThis.window = prevWin;
+    }
+  });
+});
+
 
 
 

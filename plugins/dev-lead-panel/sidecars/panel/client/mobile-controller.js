@@ -25,6 +25,8 @@ export function createMobileController({
   localStorageRef,
   fetchDecisions,
   fetchOverview,
+  isBooted = () => true,
+  onUnauthorized = null,
 }) {
   const { state } = store;
 
@@ -58,7 +60,7 @@ export function createMobileController({
     });
     const changed = state.layoutMode !== next;
     store.setLayoutMode(next);
-    if (rerender && changed) {
+    if (rerender && changed && isBooted()) {
       getRenderer().renderAll();
       if (next === 'mobile') fetchOverview({ silent: true });
     }
@@ -78,7 +80,7 @@ export function createMobileController({
     } catch {
       // Ignore history API restrictions.
     }
-    getRenderer().renderAll();
+    if (isBooted()) getRenderer().renderAll();
     if (clean === 'mobile') fetchOverview({ silent: true });
   }
 
@@ -137,6 +139,7 @@ export function createMobileController({
         error: err?.message || String(err),
       });
       getRenderer().renderAll();
+      if (err?.status === 401) onUnauthorized?.(err);
     }
   }
 
@@ -162,6 +165,7 @@ export function createMobileController({
     } catch (err) {
       store.upsertMobileReceipt(receipt.key, { error: `撤回失败：${err?.message || err}` });
       getRenderer().renderMobileView();
+      if (err?.status === 401) onUnauthorized?.(err);
     }
   }
 
@@ -174,14 +178,25 @@ export function createMobileController({
       const text = await api.fetchTextFile(api.buildFileUrl(leadName, targetPath));
       state.mobileReportPreview = { title: title || targetPath, loading: false, content: text, error: '' };
     } catch (err) {
+      if (err?.status === 401) {
+        state.mobileReportPreview = { title: title || targetPath, loading: false, content: '', error: '面板服务已重载，请点击刷新恢复连接' };
+        getRenderer().renderMobileView();
+        onUnauthorized?.(err);
+        return;
+      }
       if (summaryFile && summaryFile !== targetPath) {
         try {
           const text = await api.fetchTextFile(api.buildFileUrl(leadName, summaryFile));
           state.mobileReportPreview = { title: title || summaryFile, loading: false, content: text, error: '' };
           getRenderer().renderMobileView();
           return;
-        } catch {
-          // Fall through to error message.
+        } catch (fallbackErr) {
+          if (fallbackErr?.status === 401) {
+            state.mobileReportPreview = { title: title || summaryFile, loading: false, content: '', error: '面板服务已重载，请点击刷新恢复连接' };
+            getRenderer().renderMobileView();
+            onUnauthorized?.(fallbackErr);
+            return;
+          }
         }
       }
       state.mobileReportPreview = {

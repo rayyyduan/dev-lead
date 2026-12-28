@@ -48,6 +48,7 @@ const CLIENT_MODULES = [
   'theme.js',
   'store.js',
   'api.js',
+  'boot-recovery.js',
   'quicklook.js',
   'render-shared.js',
   'render-plugin-slots.js',
@@ -70,6 +71,7 @@ function buildStaticAssetMap(panelDir) {
     '/': { path: join(panelDir, 'index.html'), type: 'text/html; charset=utf-8', isHtml: true },
     '/index.html': { path: join(panelDir, 'index.html'), type: 'text/html; charset=utf-8', isHtml: true },
     '/manifest.webmanifest': { path: join(panelDir, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' },
+    '/boot-guard.js': { path: join(panelDir, 'boot-guard.js'), type: 'application/javascript; charset=utf-8' },
     '/app.js': { path: join(panelDir, 'app.js'), type: 'application/javascript; charset=utf-8' },
   };
   for (const file of STYLE_MODULES) {

@@ -130,6 +130,10 @@ export function bindKeyboardAndDomEvents({
     state.drafts.delete(entry.key);
     actions.commitDecision(entry);
   });
+  $('btn-reload')?.addEventListener('click', () => {
+    if (typeof actions.reloadPanel === 'function') actions.reloadPanel();
+    else window.location.reload();
+  });
   $('btn-error-close').addEventListener('click', () => renderer.hideErrorToast());
   $('btn-info-close')?.addEventListener('click', () => renderer.hideInfoToast());
 

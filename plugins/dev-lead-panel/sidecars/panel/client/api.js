@@ -3,6 +3,24 @@
  * JSON API calls (with keepalive flush support), and SSE auto-reconnection.
  */
 
+export const DEFAULT_FETCH_TIMEOUT_MS = 12_000;
+export const DEFAULT_HEALTH_TIMEOUT_MS = 5_000;
+
+function createHttpError(res, data = {}) {
+  const err = new Error(data?.error || `HTTP ${res.status}`);
+  err.status = res.status;
+  if (data?.errorCode) err.errorCode = data.errorCode;
+  return err;
+}
+
+function createTimeoutError(timeoutMs) {
+  const secs = Math.max(1, Math.round(timeoutMs / 1000));
+  const err = new Error(`请求超时（${secs}s），请重试或刷新面板`);
+  err.code = 'ETIMEDOUT';
+  err.isTimeout = true;
+  return err;
+}
+
 export function detectIsInHost() {
   try {
     return Boolean(window.parent && window.parent !== window);
@@ -20,38 +38,47 @@ function extractTokenFromPanelUrl(panelUrl) {
   }
 }
 
-export function createPanelApi({ isInHost }) {
+export function createPanelApi({
+  isInHost,
+  fetchTimeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  fetchImpl = null,
+  windowRef = null,
+  eventSourceCtor = null,
+} = {}) {
+  const win = windowRef || (typeof window !== 'undefined' ? window : {});
+  const nativeFetch = fetchImpl || globalThis.fetch;
+  const EventSourceImpl = eventSourceCtor || globalThis.EventSource;
   const rawSearch =
-    (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) ||
-    window.location.search ||
+    (typeof win.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && win.__ANTIGRAVITY_SIDECAR_SEARCH__) ||
+    win.location?.search ||
     '';
   const urlParams = new URLSearchParams(
     rawSearch.startsWith('?') ? rawSearch : rawSearch ? `?${rawSearch}` : '',
   );
   const injectedConfig =
-    typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__
-      ? window.__ANTIGRAVITY_SIDECAR_CONFIG__
+    typeof win.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && win.__ANTIGRAVITY_SIDECAR_CONFIG__
+      ? win.__ANTIGRAVITY_SIDECAR_CONFIG__
       : null;
 
   let authToken =
     (injectedConfig && typeof injectedConfig.token === 'string' ? injectedConfig.token : '') ||
-    (window.sidecar && typeof window.sidecar.token === 'string' ? window.sidecar.token : '') ||
+    (win.sidecar && typeof win.sidecar.token === 'string' ? win.sidecar.token : '') ||
     urlParams.get('token') ||
     '';
 
   // Defense-in-depth: strip ?token= from standalone browser address bar after cookie handoff.
-  if (!isInHost && window.location.search && new URLSearchParams(window.location.search).has('token')) {
+  if (!isInHost && win.location?.search && new URLSearchParams(win.location.search).has('token')) {
     try {
-      const cleaned = new URL(window.location.href);
+      const cleaned = new URL(win.location.href);
       cleaned.searchParams.delete('token');
-      window.history.replaceState(null, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
+      win.history?.replaceState?.(null, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
     } catch {
       // Ignore restricted history APIs.
     }
   }
 
   function getConversationId() {
-    return (window.sidecar && window.sidecar.conversationId) || urlParams.get('conversationId') || '';
+    return (win.sidecar && win.sidecar.conversationId) || urlParams.get('conversationId') || '';
   }
 
   function adoptPanelUrlToken(panelUrl) {
@@ -60,17 +87,85 @@ export function createPanelApi({ isInHost }) {
     }
   }
 
-  function sidecarFetch(url, opts = {}) {
+  async function tryRefreshCredentials() {
+    const refreshFn = win.sidecar?.auth?.requestCredentialRefresh;
+    if (typeof refreshFn !== 'function') return false;
+    try {
+      const result = await refreshFn();
+      const nextTok =
+        (typeof result === 'string' && result) ||
+        (result && typeof result.token === 'string' && result.token) ||
+        (win.sidecar && typeof win.sidecar.token === 'string' && win.sidecar.token) ||
+        '';
+      if (nextTok && nextTok !== authToken) {
+        authToken = nextTok;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function runRawFetch(url, opts) {
     // Keepalive requests must use native fetch directly so browser preserves them across pagehide.
-    if (!opts.keepalive && window.sidecar && typeof window.sidecar.fetch === 'function') {
-      return window.sidecar.fetch(url, opts);
+    if (!opts.keepalive && win.sidecar && typeof win.sidecar.fetch === 'function') {
+      return win.sidecar.fetch(url, opts);
     }
     const headers = new Headers(opts.headers || {});
     if (authToken) headers.set('X-Sidecar-Token', authToken);
     if (opts.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    return fetch(url, { credentials: 'same-origin', ...opts, headers });
+    return nativeFetch(url, { credentials: 'same-origin', ...opts, headers });
+  }
+
+  function fetchWithTimeout(runFn, { timeoutMs, externalSignal = null, keepalive = false } = {}) {
+    if (keepalive || !(timeoutMs > 0) || typeof AbortController !== 'function') {
+      return runFn(externalSignal);
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer = null;
+    const onExternalAbort = () => controller.abort(externalSignal?.reason);
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort(externalSignal.reason);
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    };
+    const fetchPromise = Promise.resolve().then(() => runFn(controller.signal));
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(createTimeoutError(timeoutMs));
+      }, timeoutMs);
+    });
+    return Promise.race([fetchPromise, timeoutPromise]).then(
+      (res) => { cleanup(); return res; },
+      (err) => {
+        cleanup();
+        if (timedOut) {
+          fetchPromise.catch(() => {});
+          throw err?.isTimeout ? err : createTimeoutError(timeoutMs);
+        }
+        throw err;
+      },
+    );
+  }
+
+  function sidecarFetch(url, opts = {}) {
+    const { timeoutMs: optTimeoutMs, signal: externalSignal, ...restOpts } = opts || {};
+    const timeoutMs = optTimeoutMs ?? fetchTimeoutMs;
+    return fetchWithTimeout(
+      (signal) => runRawFetch(url, signal ? { ...restOpts, signal } : restOpts),
+      { timeoutMs, externalSignal, keepalive: Boolean(restOpts.keepalive) },
+    );
   }
 
   function buildFileUrl(leadName, rawPath) {
@@ -97,25 +192,28 @@ export function createPanelApi({ isInHost }) {
     return q;
   }
 
+  async function requestJson(url, { method = 'GET', body, keepalive = false, requireDataOk = true } = {}) {
+    const opts = { method };
+    if (keepalive) opts.keepalive = true;
+    if (body !== undefined) opts.body = JSON.stringify(body);
+    const res = await sidecarFetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || (requireDataOk && !data.ok)) {
+      throw createHttpError(res, data);
+    }
+    return data;
+  }
+
   async function fetchDecisions({ scope, selectedLead }) {
     const q = buildScopeQuery({ scope, selectedLead });
-    const res = await sidecarFetch(`/api/decisions?${q.toString()}`, { method: 'GET' });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
+    const data = await requestJson(`/api/decisions?${q.toString()}`);
     adoptPanelUrlToken(data.panelUrl);
     return data;
   }
 
   async function fetchOverview({ scope, selectedLead }) {
     const q = buildScopeQuery({ scope, selectedLead });
-    const res = await sidecarFetch(`/api/overview?${q.toString()}`, { method: 'GET' });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+    return requestJson(`/api/overview?${q.toString()}`);
   }
 
   function makeRequestId() {
@@ -142,86 +240,36 @@ export function createPanelApi({ isInHost }) {
     if (typeof entry.undoWindowMs === 'number' && Number.isFinite(entry.undoWindowMs)) {
       payload.undoWindowMs = Math.max(0, Math.round(entry.undoWindowMs));
     }
-    const res = await sidecarFetch('/api/decide', {
-      method: 'POST',
-      keepalive,
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.errorCode = data.errorCode || '';
-      throw err;
-    }
-    return data;
+    return requestJson('/api/decide', { method: 'POST', body: payload, keepalive, requireDataOk: false });
   }
 
-  async function undoDecision({ deliveryId = '', leadName = '', decisionId = '', key = '', reason = '' } = {}) {
-    const res = await sidecarFetch('/api/decisions/undo', {
+  function undoDecision({ deliveryId = '', leadName = '', decisionId = '', key = '', reason = '' } = {}) {
+    return requestJson('/api/decisions/undo', {
       method: 'POST',
-      body: JSON.stringify({ deliveryId, leadName, decisionId, key, reason }),
+      body: { deliveryId, leadName, decisionId, key, reason },
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.errorCode = data.errorCode || '';
-      throw err;
-    }
-    return data;
   }
 
-  async function snoozeDecision({ leadName, decisionId, key, duration }) {
-    const res = await sidecarFetch('/api/snooze', {
-      method: 'POST',
-      body: JSON.stringify({ leadName, decisionId, key, duration }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+  function snoozeDecision({ leadName, decisionId, key, duration }) {
+    return requestJson('/api/snooze', { method: 'POST', body: { leadName, decisionId, key, duration } });
   }
 
-  async function unsnoozeDecision(body) {
-    const res = await sidecarFetch('/api/unsnooze', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+  function unsnoozeDecision(body) {
+    return requestJson('/api/unsnooze', { method: 'POST', body });
   }
 
-  async function clearPendingAck(body) {
-    const res = await sidecarFetch('/api/pending-ack/clear', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+  function clearPendingAck(body) {
+    return requestJson('/api/pending-ack/clear', { method: 'POST', body });
   }
 
   async function fetchTextFile(fileUrl) {
     const res = await sidecarFetch(fileUrl, { method: 'GET' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError(res);
     return res.text();
   }
 
-  async function fetchUpdateStatus({ force = false } = {}) {
-    const url = force ? '/api/update/status?force=1' : '/api/update/status';
-    const res = await sidecarFetch(url, { method: 'GET' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+  function fetchUpdateStatus({ force = false } = {}) {
+    return requestJson(force ? '/api/update/status?force=1' : '/api/update/status');
   }
 
   async function applyUpdate({ forceSync = false } = {}) {
@@ -231,8 +279,7 @@ export function createPanelApi({ isInHost }) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.status = res.status;
+      const err = createHttpError(res, data);
       err.code = data.status || 'error';
       err.data = data;
       throw err;
@@ -240,83 +287,118 @@ export function createPanelApi({ isInHost }) {
     return data;
   }
 
-  async function fetchPlugins({ status = '', layer = '' } = {}) {
+  function fetchPlugins({ status = '', layer = '' } = {}) {
     const q = new URLSearchParams();
     if (status) q.set('status', status);
     if (layer) q.set('layer', layer);
     const qs = q.toString();
-    const res = await sidecarFetch(qs ? `/api/plugins?${qs}` : '/api/plugins', { method: 'GET' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+    return requestJson(qs ? `/api/plugins?${qs}` : '/api/plugins');
   }
 
-  async function runPluginAction(pluginId, actionId, payload = {}) {
-    const res = await sidecarFetch(`/api/plugins/${encodeURIComponent(pluginId)}/action`, {
+  function runPluginAction(pluginId, actionId, payload = {}) {
+    return requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/action`, {
       method: 'POST',
-      body: JSON.stringify({ action: actionId, payload: payload || {} }),
+      body: { action: actionId, payload: payload || {} },
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
-    }
-    return data;
   }
 
-  async function checkHealth() {
-    const res = await fetch('/health', { method: 'GET', cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  async function checkHealth({ timeoutMs: optTimeoutMs, signal: externalSignal } = {}) {
+    const timeoutMs =
+      optTimeoutMs ??
+      (fetchTimeoutMs > 0 ? Math.min(fetchTimeoutMs, DEFAULT_HEALTH_TIMEOUT_MS) : DEFAULT_HEALTH_TIMEOUT_MS);
+    const res = await fetchWithTimeout(
+      (signal) => nativeFetch('/health', signal ? { method: 'GET', cache: 'no-store', signal } : { method: 'GET', cache: 'no-store' }),
+      { timeoutMs, externalSignal },
+    );
+    if (!res.ok) throw createHttpError(res);
     const data = await res.json().catch(() => ({}));
     if (!data.ok) throw new Error('unhealthy');
     return data;
   }
 
-  function createSseController({ onUpdated, onUpdateAvailable } = {}) {
+  function createSseController({
+    onUpdated,
+    onUpdateAvailable,
+    onConnected,
+    onServerRestart,
+    retryDelayMs = 3000,
+    healthProbeAfterFailures = 2,
+  } = {}) {
     let es = null;
     let retryTimer = null;
+    let closed = false;
+    let consecutiveErrors = 0;
+    let lastPid = null;
+    let probingHealth = false;
+
+    function parseJson(raw) {
+      try {
+        return JSON.parse(raw || '{}');
+      } catch {
+        return {};
+      }
+    }
+
+    async function probeHealthOnFailure() {
+      if (probingHealth || closed) return;
+      probingHealth = true;
+      try {
+        const health = await checkHealth();
+        const nextPid = typeof health?.pid === 'number' ? health.pid : null;
+        if (nextPid && lastPid !== null && nextPid !== lastPid) {
+          const prevPid = lastPid;
+          lastPid = nextPid;
+          if (typeof onServerRestart === 'function') {
+            onServerRestart({ prevPid, nextPid, source: 'health' });
+          }
+        }
+      } catch {
+        // Ignore transient health probe errors during restart.
+      } finally {
+        probingHealth = false;
+      }
+    }
 
     function connect() {
-      if (es) return;
+      if (es || closed || typeof EventSourceImpl !== 'function') return;
       const q = new URLSearchParams();
       if (isInHost && authToken) q.set('token', authToken);
       const url = q.toString() ? `/api/events?${q.toString()}` : '/api/events';
 
       try {
-        const nextEs = new EventSource(url, { withCredentials: true });
+        const nextEs = new EventSourceImpl(url, { withCredentials: true });
         es = nextEs;
-        const handleStateEvent = (ev) => {
-          let payload = {};
-          try {
-            payload = JSON.parse(ev.data || '{}');
-          } catch {
-            payload = {};
+        nextEs.addEventListener('connected', (ev) => {
+          consecutiveErrors = 0;
+          const payload = parseJson(ev?.data);
+          const nextPid = typeof payload.pid === 'number' ? payload.pid : null;
+          const prevPid = lastPid;
+          if (nextPid !== null) lastPid = nextPid;
+          if (typeof onConnected === 'function') onConnected(payload);
+          if (nextPid !== null && prevPid !== null && nextPid !== prevPid && typeof onServerRestart === 'function') {
+            onServerRestart({ prevPid, nextPid, source: 'sse' });
           }
-          if (typeof onUpdated === 'function') onUpdated(payload);
+        });
+        const handleStateEvent = (ev) => {
+          consecutiveErrors = 0;
+          if (typeof onUpdated === 'function') onUpdated(parseJson(ev?.data));
         };
         nextEs.addEventListener('state_changed', handleStateEvent);
         nextEs.addEventListener('decisions_updated', handleStateEvent);
         nextEs.addEventListener('update_available', (ev) => {
-          let payload = {};
-          try {
-            payload = JSON.parse(ev.data || '{}');
-          } catch {
-            payload = {};
-          }
-          if (typeof onUpdateAvailable === 'function') onUpdateAvailable(payload);
+          if (typeof onUpdateAvailable === 'function') onUpdateAvailable(parseJson(ev?.data));
         });
         nextEs.onerror = () => {
           if (es === nextEs) {
             nextEs.close();
             es = null;
-            if (!retryTimer) {
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= healthProbeAfterFailures) probeHealthOnFailure();
+            if (!retryTimer && !closed) {
               retryTimer = setTimeout(() => {
                 retryTimer = null;
                 connect();
-              }, 3000);
+              }, retryDelayMs);
             }
           }
         };
@@ -325,12 +407,26 @@ export function createPanelApi({ isInHost }) {
       }
     }
 
-    return { connect };
+    function close() {
+      closed = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (es) {
+        es.close();
+        es = null;
+      }
+    }
+
+    return { connect, close };
   }
 
   return {
     getConversationId,
     buildFileUrl,
+    sidecarFetch,
+    tryRefreshCredentials,
     fetchDecisions,
     fetchOverview,
     submitDecision,

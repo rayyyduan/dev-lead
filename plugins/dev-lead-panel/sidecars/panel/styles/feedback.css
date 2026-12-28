@@ -133,3 +133,79 @@
   word-break: break-word;
 }
 
+/* ---------- Boot & Recovery State ---------- */
+.boot-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 24px 56px;
+  text-align: center;
+}
+
+.boot-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg-secondary);
+  letter-spacing: 0.01em;
+}
+
+.boot-state.is-error .boot-title {
+  color: var(--fg);
+}
+
+.boot-detail {
+  max-width: 360px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  word-break: break-word;
+}
+
+.boot-state.is-error .boot-detail {
+  color: var(--danger);
+}
+
+.boot-actions {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.boot-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.boot-action-btn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.boot-action-btn.is-primary {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.boot-action-btn.is-primary:hover {
+  background: var(--accent-soft-hover);
+  color: var(--accent-text-hover);
+}
+

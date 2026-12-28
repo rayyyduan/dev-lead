@@ -387,16 +387,22 @@ export function createChromeRenderer({ $, store, isInHost, callbacks }) {
     }
   }
 
-  function showErrorToast(message, retryEntry) {
+  function showErrorToast(message, retryEntry, { showReload = false, reloadLabel = '刷新恢复' } = {}) {
     state.lastError = { message, retryEntry };
     $('error-text').textContent = message;
     $('btn-retry').classList.toggle('hidden', !retryEntry);
+    const reloadBtn = $('btn-reload');
+    if (reloadBtn) {
+      reloadBtn.textContent = reloadLabel;
+      reloadBtn.classList.toggle('hidden', !showReload);
+    }
     $('error-bar').classList.remove('hidden');
     syncToastStackVisibility();
   }
 
   function hideErrorToast() {
     state.lastError = null;
+    $('btn-reload')?.classList.add('hidden');
     $('error-bar').classList.add('hidden');
     syncToastStackVisibility();
   }

@@ -31,7 +31,7 @@ export function createSseHub({ keepaliveMs = 15_000 } = {}) {
         'X-Accel-Buffering': 'no',
         'X-Content-Type-Options': 'nosniff',
       });
-      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, ts: Date.now(), pid: process.pid })}\n\n`);
       clients.add(res);
       req.on('close', () => {
         clients.delete(res);

@@ -5,6 +5,7 @@
  */
 
 import { createPanelApi, detectIsInHost } from './client/api.js';
+import { createBootRecovery } from './client/boot-recovery.js';
 import { escHtml } from './client/format.js';
 import { bindKeyboardAndDomEvents } from './client/keyboard.js';
 import { copyTextQuietly, createPopoverController, openExternalUrl } from './client/popovers.js';
@@ -25,12 +26,7 @@ const sessionStorageRef = (() => { try { return window.sessionStorage; } catch {
 const themeSync = createThemeSyncController({ isInHost, localStorageRef });
 const popovers = createPopoverController({ $ });
 const api = createPanelApi({ isInHost });
-const scopeStorage = createScopeStorage({
-  isInHost,
-  conversationId: api.getConversationId(),
-  localStorageRef,
-  sessionStorageRef,
-});
+const scopeStorage = createScopeStorage({ isInHost, conversationId: api.getConversationId(), localStorageRef, sessionStorageRef });
 const store = createPanelStore({ isInHost, scopeStorage });
 const { state } = store;
 
@@ -38,6 +34,8 @@ let overviewRequestSeq = 0;
 let renderer;
 const mobileCtrl = createMobileController({
   store, api, getRenderer: () => renderer, popovers, isInHost, localStorageRef, fetchDecisions, fetchOverview,
+  isBooted: () => bootRecovery.hasLoadedOnce(),
+  onUnauthorized: () => bootRecovery.showReloadRequired(),
 });
 
 function focusConversation(item) {
@@ -67,7 +65,8 @@ function enterOverview({ switchToAll = false } = {}) {
     fetchDecisions({ silent: true });
   }
   store.setViewMode('overview');
-  renderer.renderAll();
+  if (bootRecovery.hasLoadedOnce()) renderer.renderAll();
+  else renderer.renderTopbar();
   fetchOverview();
 }
 
@@ -75,7 +74,8 @@ function exitOverview() {
   popovers.closeAllPopovers();
   quickLook.closePreview({ rerender: false });
   store.setViewMode('triage');
-  renderer.renderAll();
+  if (bootRecovery.hasLoadedOnce()) renderer.renderAll();
+  else { renderer.renderTopbar(); fetchDecisions(); }
 }
 
 function toggleOverview() {
@@ -84,11 +84,7 @@ function toggleOverview() {
 }
 
 const quickLook = createQuickLookController({
-  $,
-  store,
-  api,
-  wideMq: WIDE_MQ,
-  isInHost,
+  $, store, api, wideMq: WIDE_MQ, isInHost,
   openExternalUrl: (url) => openExternalUrl(url, { isInHost }),
   onAfterChange({ restoreLetterScroll }) {
     if (state.viewMode === 'overview') {
@@ -110,10 +106,7 @@ const quickLook = createQuickLookController({
 });
 
 renderer = createRenderer({
-  $,
-  store,
-  api,
-  isInHost,
+  $, store, api, isInHost,
   callbacks: {
     onSelectScope(scope, lead) {
       store.setScope(scope, lead);
@@ -174,10 +167,9 @@ async function runPluginSlotAction({ pluginId, actionId, cardId = '' } = {}) {
       ? res.result.summary.trim()
       : '插件动作已执行';
     renderer.showInfoToast(summary);
-    await fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+    await refreshActiveViews();
   } catch (err) {
-    renderer.showErrorToast(`插件动作失败：${err.message || err}`, null);
+    bootRecovery.handleActionError('插件动作失败', err);
   } finally {
     store.setPluginActionBusy('');
     renderer.renderPluginDrawer();
@@ -185,51 +177,65 @@ async function runPluginSlotAction({ pluginId, actionId, cardId = '' } = {}) {
   }
 }
 
-const updateCtrl = createUpdateController({
-  $,
-  store,
-  api,
-  renderer,
-  closeAllPopovers: popovers.closeAllPopovers,
-});
+const bootRecovery = createBootRecovery({ api, renderer });
+const updateCtrl = createUpdateController({ $, store, api, renderer, closeAllPopovers: popovers.closeAllPopovers });
+
+async function refreshActiveViews() {
+  await fetchDecisions({ silent: true });
+  if (state.viewMode === 'overview' || state.layoutMode === 'mobile') await fetchOverview({ silent: true });
+}
 
 const sse = api.createSseController({
+  onConnected(payload) { bootRecovery.handleSseConnected(payload, { onPidChanged: refreshActiveViews }); },
+  onServerRestart(info) { bootRecovery.handleServerRestart(info, { onPidChanged: refreshActiveViews }); },
   onUpdated(payload) {
     if (!payload?.reason || payload.reason === 'fs' || payload.reason === 'rev') {
       store.invalidateReportCache();
       quickLook.refreshActiveReportIfOpen();
     }
-    fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview' || state.layoutMode === 'mobile') fetchOverview({ silent: true });
+    refreshActiveViews();
   },
-  onUpdateAvailable(payload) {
-    updateCtrl.handleSseUpdateEvent(payload);
-  },
+  onUpdateAvailable(payload) { updateCtrl.handleSseUpdateEvent(payload); },
 });
 
 async function fetchDecisions({ silent = false } = {}) {
   try {
-    const data = await api.fetchDecisions({ scope: state.scope, selectedLead: state.selectedLead });
+    const data = await bootRecovery.runWithAuthRecovery(() =>
+      api.fetchDecisions({ scope: state.scope, selectedLead: state.selectedLead }),
+    );
     store.applyServerDecisions(data);
     sse.connect();
     renderer.renderAll();
+    bootRecovery.markBooted();
     if (!updateCtrl.isInitiallyChecked()) updateCtrl.checkUpdateStatusSilent();
   } catch (err) {
-    if (!silent) renderer.showErrorToast(`加载失败：${err.message || err}`, null);
+    bootRecovery.handleLoadError(err, { silent, prefix: '加载失败', onRetry: () => fetchDecisions({ silent: false }) });
   }
 }
 
 async function fetchOverview({ silent = false } = {}) {
   const reqId = ++overviewRequestSeq;
   try {
-    const data = await api.fetchOverview({ scope: state.scope, selectedLead: state.selectedLead });
+    const data = await bootRecovery.runWithAuthRecovery(() =>
+      api.fetchOverview({ scope: state.scope, selectedLead: state.selectedLead }),
+    );
     if (reqId !== overviewRequestSeq) return;
     store.applyServerOverview(data);
+    if (!bootRecovery.hasLoadedOnce()) {
+      sse.connect();
+      renderer.renderAll();
+      bootRecovery.markBooted();
+      return;
+    }
     renderer.renderTopbar();
     if (state.layoutMode === 'mobile') renderer.renderMobileView();
     else if (state.viewMode === 'overview') renderer.renderOverview();
   } catch (err) {
-    if (!silent) renderer.showErrorToast(`加载在途总览失败：${err.message || err}`, null);
+    if (!bootRecovery.hasLoadedOnce() && state.viewMode === 'overview') {
+      bootRecovery.handleLoadError(err, { silent, prefix: '加载在途总览失败', onRetry: () => fetchOverview({ silent: false }) });
+      return;
+    }
+    bootRecovery.handleActionError('加载在途总览失败', err, { silent });
   }
 }
 
@@ -322,8 +328,9 @@ async function commitDecision(entry) {
     }, 1200);
   } catch (err) {
     store.rollbackCommitFailure(entry, `发送失败（${entry.item.title}）：${err.message || err}`);
-    renderer.showErrorToast(state.lastError.message, entry);
     renderer.renderAll();
+    if (bootRecovery.isUnauthorizedError(err)) bootRecovery.showReloadRequired();
+    else renderer.showErrorToast(state.lastError.message, entry);
   }
 }
 
@@ -352,7 +359,7 @@ async function snoozeCurrent(duration) {
       fetchDecisions({ silent: true });
     });
   } catch (err) {
-    renderer.showErrorToast(`延后失败：${err.message || err}`, null);
+    bootRecovery.handleActionError('延后失败', err);
   }
 }
 
@@ -364,10 +371,9 @@ async function unsnoozeAll() {
     if (state.scope === 'lead' && state.selectedLead) body.leadName = state.selectedLead;
     await api.unsnoozeDecision(body);
     if (firstRestoredKey) state.activeKey = firstRestoredKey;
-    await fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+    await refreshActiveViews();
   } catch (err) {
-    renderer.showErrorToast(`恢复失败：${err.message || err}`, null);
+    bootRecovery.handleActionError('恢复失败', err);
   }
 }
 
@@ -376,10 +382,9 @@ async function unsnoozeOne(key) {
     await api.unsnoozeDecision({ key });
     state.activeKey = key;
     if (state.viewMode === 'overview') store.setViewMode('triage');
-    await fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+    await refreshActiveViews();
   } catch (err) {
-    renderer.showErrorToast(`恢复失败：${err.message || err}`, null);
+    bootRecovery.handleActionError('恢复失败', err);
   }
 }
 
@@ -388,10 +393,9 @@ async function releaseInFlight(key) {
     await api.clearPendingAck({ key });
     state.localInFlight.delete(key);
     state.activeKey = key;
-    await fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview') await fetchOverview({ silent: true });
+    await refreshActiveViews();
   } catch (err) {
-    renderer.showErrorToast(`放回失败：${err.message || err}`, null);
+    bootRecovery.handleActionError('放回失败', err);
   }
 }
 
@@ -415,6 +419,7 @@ bindKeyboardAndDomEvents({
   actions: {
     enterOverview, exitOverview, toggleOverview, stepDecision, submitCurrentDecision,
     undoLatestDecision, commitDecision, focusConversation, snoozeCurrent, toggleOption,
+    reloadPanel: bootRecovery.reloadPanel,
   },
 });
 
@@ -434,10 +439,7 @@ setInterval(() => {
 }, 15_000);
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    fetchDecisions({ silent: true });
-    if (state.viewMode === 'overview' || state.layoutMode === 'mobile') fetchOverview({ silent: true });
-  }
+  if (!document.hidden) refreshActiveViews();
 });
 
 fetchDecisions();

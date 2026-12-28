@@ -359,6 +359,7 @@ process.exit(1);
 
     const expectedAssets = [
       ['/', 'text/html'],
+      ['/boot-guard.js', 'application/javascript'],
       ['/app.js', 'application/javascript'],
       ['/preload.js', 'application/javascript'],
       ['/favicon.svg', 'image/svg+xml'],
@@ -377,6 +378,7 @@ process.exit(1);
       ['/client/theme.js', 'application/javascript'],
       ['/client/store.js', 'application/javascript'],
       ['/client/api.js', 'application/javascript'],
+      ['/client/boot-recovery.js', 'application/javascript'],
       ['/client/quicklook.js', 'application/javascript'],
       ['/client/render-shared.js', 'application/javascript'],
       ['/client/render-chrome.js', 'application/javascript'],
@@ -396,6 +398,22 @@ process.exit(1);
       assert.equal(res.headers['x-content-type-options'], 'nosniff');
     }
     assert.equal((await reqJson(baseUrl, '/favicon.ico')).status, 204);
+
+    // Boot guard static asset & zero inline scripts in served HTML
+    const guardRes = await reqJson(baseUrl, '/boot-guard.js');
+    assert.equal(guardRes.status, 200);
+    assert.ok(guardRes.text.includes('__DEV_LEAD_PANEL_BOOTED__'));
+    assert.ok(guardRes.text.includes('__DEV_LEAD_PANEL_MARK_BOOTED__'));
+    assert.ok(guardRes.text.includes('5000'));
+
+    const rootHtmlRes = await reqJson(baseUrl, '/');
+    assert.equal(rootHtmlRes.status, 200);
+    assert.ok(rootHtmlRes.text.includes('<script src="/boot-guard.js"></script>'));
+    assert.ok(rootHtmlRes.text.includes('<script id="panel-app-script" type="module" src="/app.js"></script>'));
+    const inlineScripts = [...rootHtmlRes.text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(
+      ([, attrs, body]) => !/\bsrc=/.test(attrs) || body.trim().length > 0,
+    );
+    assert.equal(inlineScripts.length, 0, 'index.html must not contain inline scripts');
   });
 
   test('enforces Token/HttpOnly Cookie auth with 302 query-token stripping across all protected API routes', async () => {
@@ -622,10 +640,12 @@ process.exit(1);
     assert.ok(types.includes('ack_cleared'));
   });
 
-  test('GET /api/events streams connected + real-time state_changed when kernel bumps .rev', async () => {
+  test('GET /api/events streams connected (with server pid) + real-time state_changed when kernel bumps .rev', async () => {
+    const health = await reqJson(baseUrl, '/health');
     const url = new URL(`/api/events?token=${encodeURIComponent(token)}`, baseUrl);
-    const events = await new Promise((resolvePromise, reject) => {
-      const received = [];
+    const { received, connectedPayload } = await new Promise((resolvePromise, reject) => {
+      const receivedEvents = [];
+      let connectedData = null;
       let buf = '';
       let triggered = false;
       const req = httpRequest(
@@ -633,7 +653,7 @@ process.exit(1);
         (res) => {
           assert.equal(res.statusCode, 200);
           assert.ok(String(res.headers['content-type']).includes('text/event-stream'));
-          const timer = setTimeout(() => { req.destroy(); reject(new Error(`Timed out; got: ${JSON.stringify(received)}`)); }, 4000);
+          const timer = setTimeout(() => { req.destroy(); reject(new Error(`Timed out; got: ${JSON.stringify(receivedEvents)}`)); }, 4000);
 
           res.on('data', (chunk) => {
             buf += chunk.toString('utf-8');
@@ -641,25 +661,34 @@ process.exit(1);
             buf = frames.pop() || '';
             for (const frame of frames) {
               const evMatch = /^event:\s*(.+)$/m.exec(frame);
-              if (evMatch) received.push(evMatch[1].trim());
+              const dataMatch = /^data:\s*(.+)$/m.exec(frame);
+              if (evMatch) {
+                const name = evMatch[1].trim();
+                receivedEvents.push(name);
+                if (name === 'connected' && dataMatch) {
+                  try { connectedData = JSON.parse(dataMatch[1].trim()); } catch { connectedData = null; }
+                }
+              }
             }
-            if (received.includes('connected') && !triggered) {
+            if (receivedEvents.includes('connected') && !triggered) {
               triggered = true;
               runKernelCli(devLeadHome, ['events', 'append', '--lead=frontend', '--type=test_rev_bump', '--payload-json={}']);
             }
-            if (received.includes('state_changed')) {
+            if (receivedEvents.includes('state_changed')) {
               clearTimeout(timer);
               req.destroy();
-              resolvePromise(received);
+              resolvePromise({ received: receivedEvents, connectedPayload: connectedData });
             }
           });
         },
       );
-      req.on('error', (err) => { if (!received.includes('state_changed')) reject(err); });
+      req.on('error', (err) => { if (!receivedEvents.includes('state_changed')) reject(err); });
       req.end();
     });
-    assert.ok(events.includes('connected'));
-    assert.ok(events.includes('state_changed'));
+    assert.ok(received.includes('connected'));
+    assert.ok(received.includes('state_changed'));
+    assert.equal(connectedPayload?.ok, true);
+    assert.equal(connectedPayload?.pid, health.json.pid);
   });
 
   test('GET /api/file enforces reports/ + SQLite evidence whitelist, blocks traversal/symlinks, serves Range 206 & SVG sandbox', async () => {
