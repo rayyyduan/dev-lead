@@ -12,6 +12,7 @@ ALLOWED_COMMIT_TYPES: tuple[str, ...] = (
     "fix",
     "refactor",
     "perf",
+    "style",
     "ui",
     "polish",
     "docs",
@@ -91,7 +92,7 @@ PLACEHOLDER_NUMBERED_RE = re.compile(
 
 ALLOWED_STATIC_BRANCHES: frozenset[str] = frozenset({"main", "master", "dev", "HEAD"})
 BRANCH_NAME_RE = re.compile(
-    r"^(feat|fix|refactor|perf|ui|polish|docs|test|chore|ci|build|release)/[a-z0-9][a-z0-9._-]{1,62}$"
+    r"^(feat|fix|refactor|perf|style|ui|polish|docs|test|chore|ci|build|release)/[a-z0-9][a-z0-9._-]{1,62}$"
 )
 
 
