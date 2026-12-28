@@ -141,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lead", default="")
     p.add_argument("--code", default=None)
     p.add_argument("--title", default=None)
-    p.add_argument("--short-title", default=None)
+    p.add_argument("--short-title", default=None, help="建单时填写的 4–10 字简短小标题（例如：侧栏面板白屏、企微群聊回传）")
     p.add_argument("--status", default=None)
     p.add_argument("--type", dest="task_type", choices=TASK_TYPES, default=None)
     p.add_argument("--lifecycle-state", choices=TASK_LIFECYCLE_STATES, default=None)

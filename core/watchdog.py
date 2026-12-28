@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .store import append_event, list_decisions, list_tasks
-from .task_titles import derive_short_title
+from .task_titles import normalize_short_title
 from .utils import is_valid_instance_name, jloads, now_ms, parse_timestamp_ms, resolve_home
 
 DEFAULT_STALL_MINUTES = 25
@@ -493,7 +493,7 @@ def evaluate_instance_health(
             "taskId": task_id,
             "code": str(task.get("code") or ""),
             "title": title,
-            "shortTitle": derive_short_title(title, short_title=str(task.get("short_title") or "")),
+            "shortTitle": normalize_short_title(task.get("short_title")),
             "extRef": task.get("ext_ref") or None,
             "agentId": agent_id,
             "modelTier": task.get("model_tier") or None,

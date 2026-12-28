@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **任务与简报几字小标题、存量自动提炼与清爽总览展示（Schema v8，`core/task_titles.py`、`core/schema.py`、`core/store.py`、`core/snapshots.py`、`core/watchdog.py`、`plugins/dev-lead-panel/`）**：
-  - 数据库幂等升级至 Schema v8（维持 `MIN_READER_SCHEMA_VERSION = 1`，升级前自动热备 `dev-lead.db.bak-v7`），为 `tasks` 表新增可选列 `short_title TEXT NOT NULL DEFAULT ''`；`core/cli.py task create|update` 新增 `--short-title`，MCP `devlead_task_capture` / `devlead_task_update` 同步支持可选 `short_title`（自动去首尾空白并限长 ≤ 32 字符，缺省向后兼容）。
-  - 新增纯标准库零外依提炼模块 `core/task_titles.py`：提供 `derive_short_title`（显式小标题优先，存量任务自动剥离常见动宾前缀、括号说明与分句并在中英文词边界干净收敛至 4–12 视觉宽度）、`strip_markdown_inline`（清除简报预览中的 `**`、`` ` ``、`[文字](url)` 与列表/标题前缀且不误伤标识符下划线）与 `enrich_recent_summaries`（按 `summary_path` 精确匹配 → 任务 `code` 精确匹配 → 最长 `code` 前缀及同号族匹配关联 `tasks` 表，识别 `-review`/`-fix`/`-check` 等阶段后缀拼出如 `侧栏面板白屏 · 审查` 并去重，无任务匹配时从正文提炼主题）。
-  - `evaluate_instance_health` 为在途任务附带 `shortTitle`，`build_overview_snapshot` 为 `recentSummaries` 补充 `shortTitle`、`taskCode`、`taskTitle` 与 `cleanPreview`（保留原字段 100% 兼容）；面板「在途总览」进行中列表以高对比小标题胶囊聚焦展示（完整标题与小标题相同时不重复渲染）、「最新简报」在编号旁亮白展示小标题并采用剥除原始 Markdown 后的干净摘要（点「看详报」抽屉标题同步带小标题），手机端控制台同步优先展示小标题。
+- **任务显式小标题、简报结构化关联与清爽总览展示（Schema v8，`core/task_titles.py`、`core/schema.py`、`core/store.py`、`core/snapshots.py`、`core/watchdog.py`、`plugins/dev-lead-panel/`）**：
+  - 数据库幂等升级至 Schema v8（维持 `MIN_READER_SCHEMA_VERSION = 1`，升级前自动热备 `dev-lead.db.bak-v7`），为 `tasks` 表新增可选列 `short_title TEXT NOT NULL DEFAULT ''`；`core/cli.py task create|update` 新增 `--short-title`，MCP `devlead_task_capture` / `devlead_task_update` 同步支持可选 `short_title`（建单时由大管家直接填写 4–10 字简短小标题，自动折叠空白并限长 ≤ 32 字符，缺省向后兼容）。
+  - 新增极简纯结构化模块 `core/task_titles.py`（零自然语言词表、零硬编码中英文枚举）：提供 `normalize_short_title`、`strip_markdown_inline`（仅剥除 Markdown 语法符号且保护标识符下划线）与 `enrich_recent_summaries`（按 `summary_path` 精确文件名 → `code` 精确匹配 → 最长 `code` 前缀匹配关联 SQLite `tasks` 且不跨绑不同数字兄弟，未命中时仅提取标准 `# ` 标题行，并输出去符号的 `cleanPreview`）。
+  - `evaluate_instance_health` 直接透传显式 `shortTitle`（留空时不篡改原 `title`），`build_overview_snapshot` 为 `recentSummaries` 补充 `shortTitle`、`taskCode`、`taskTitle` 与 `cleanPreview`（原字段 100% 兼容）；面板「进行中」有 `shortTitle` 时高对比聚焦展示、无则原样展示 `title`，「最新简报」展示 `shortTitle || taskTitle` 并由 CSS 窄栏优雅省略与去符号摘要呈现，手机端控制台同步优先展示 `shortTitle`。
 
 ### Fixed
 

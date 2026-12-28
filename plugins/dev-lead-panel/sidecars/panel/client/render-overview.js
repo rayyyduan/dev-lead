@@ -178,7 +178,7 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       const sumKey = `${inst.name}::${sum.file}`;
       const isExpanded = state.expandedSummaries.has(sumKey);
       const shortName = sum.file.endsWith('.summary.md') ? sum.file.slice(0, -'.summary.md'.length) : sum.file;
-      const sumShortTitle = String(sum.shortTitle || '').trim();
+      const sumDisplayTitle = String(sum.shortTitle || sum.taskTitle || '').trim();
       const firstLine = String(sum.preview || '').split(/\r?\n/).find((l) => l.trim()) || '';
       const teaser = String(sum.cleanPreview || '').trim() || stripMarkdownInline(firstLine);
       const sumRelTime = formatRelativeTime(sum.mtimeMs, nowMs);
@@ -194,13 +194,13 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       toggleBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
       toggleBtn.title = sum.taskTitle
         ? `${shortName} · ${sum.taskTitle}`
-        : (sumShortTitle ? `${shortName} · ${sumShortTitle}` : sum.file);
+        : (sumDisplayTitle ? `${shortName} · ${sumDisplayTitle}` : sum.file);
 
-      const nameCls = sumShortTitle ? 'ov-summary-name num has-title' : 'ov-summary-name num';
-      const shortTitleHtml = sumShortTitle
-        ? `<span class="ov-summary-title">${escHtml(sumShortTitle)}</span>`
+      const nameCls = sumDisplayTitle ? 'ov-summary-name num has-title' : 'ov-summary-name num';
+      const shortTitleHtml = sumDisplayTitle
+        ? `<span class="ov-summary-title">${escHtml(sumDisplayTitle)}</span>`
         : '';
-      const teaserHtml = !isExpanded && teaser && teaser !== sumShortTitle
+      const teaserHtml = !isExpanded && teaser && teaser !== sumDisplayTitle
         ? `<span class="ov-summary-teaser">${escHtml(teaser)}</span>`
         : '';
       const timeHtml = sumRelTime
@@ -223,7 +223,7 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
           callbacks.onOpenOverviewReport({
             leadName: inst.name,
             reportPath: sum.reportFile,
-            title: sumShortTitle ? `${inst.name} · ${shortName} · ${sumShortTitle}` : `${inst.name} · ${shortName}`,
+            title: sumDisplayTitle ? `${inst.name} · ${shortName} · ${sumDisplayTitle}` : `${inst.name} · ${shortName}`,
             label: sum.reportFile.split('/').pop() || '详报',
           });
         });

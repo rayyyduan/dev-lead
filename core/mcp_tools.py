@@ -53,7 +53,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "lead": {"type": "string", "minLength": 1, "description": "Target dev-lead instance name."},
                     "title": {"type": "string", "minLength": 1, "description": "Concise task title."},
-                    "short_title": {"type": "string", "description": "Optional 4-12 char short title for quick scanning (<=32 chars)."},
+                    "short_title": {"type": "string", "description": "建单时由大管家直接填写的 4–10 字简短小标题（例如：侧栏面板白屏、企微群聊回传，≤32 字符）。"},
                     "code": {"type": "string", "description": "Short task code (e.g. T17-1, W7)."},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES), "default": "general"},
                     "ext_ref": {"type": "string", "description": "External issue/PR reference for collision protection."},
@@ -81,7 +81,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "task_id": {"type": "string", "minLength": 1},
                     "code": {"type": "string"},
                     "title": {"type": "string"},
-                    "short_title": {"type": "string", "description": "Optional 4-12 char short title (<=32 chars; empty string clears override)."},
+                    "short_title": {"type": "string", "description": "大管家直接填写的 4–10 字简短小标题（例如：侧栏面板白屏、企微群聊回传，≤32 字符；传空串可清空）。"},
                     "status": {"type": "string", "enum": ["active", "done", "cancelled"]},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES)},
                     "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES)},

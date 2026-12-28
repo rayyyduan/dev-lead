@@ -1901,10 +1901,20 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 mtimeMs: Date.now() - 120_000,
                 preview: '- **来源**：`3fa503a016` 审查通过',
                 cleanPreview: '来源：3fa503a016 审查通过',
-                shortTitle: '侧栏面板白屏 · 审查',
+                shortTitle: '侧栏面板白屏',
                 taskCode: 'T17',
                 taskTitle: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
                 reportFile: 'reports/T17-review.md',
+              },
+              {
+                file: 'T18-legacy.summary.md',
+                mtimeMs: Date.now() - 90_000,
+                preview: '- **历史任务**：无显式小标题时回退 taskTitle',
+                cleanPreview: '历史任务：无显式小标题时回退 taskTitle',
+                shortTitle: '',
+                taskCode: 'T18',
+                taskTitle: '支持企微群聊入站保真回传原群',
+                reportFile: null,
               },
               {
                 file: 'T99-legacy.summary.md',
@@ -1960,21 +1970,24 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       assert.equal(t22Full.length, 1);
       assert.equal(t22Full[0].textContent, '旧快照无短标题字段');
 
-      // Summaries: renders .ov-summary-title + clean markdown-free teaser + drawer title includes shortTitle
+      // Summaries: explicit shortTitle, empty shortTitle -> fallback taskTitle, and legacy snapshot without both
       const sumToggles = walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle'));
-      assert.equal(sumToggles.length, 2);
-      assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-title">侧栏面板白屏 · 审查</span>'));
+      assert.equal(sumToggles.length, 3);
+      assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-title">侧栏面板白屏</span>'));
       assert.ok(sumToggles[0].innerHTML.includes('class="ov-summary-teaser">来源：3fa503a016 审查通过</span>'));
       assert.ok(!sumToggles[0].innerHTML.includes('**'));
       assert.ok(!sumToggles[0].innerHTML.includes('`'));
-      assert.ok(sumToggles[1].innerHTML.includes('class="ov-summary-teaser">旧简报：code_block 详情</span>'));
-      assert.ok(!sumToggles[1].innerHTML.includes('**'));
+      assert.ok(sumToggles[1].innerHTML.includes('class="ov-summary-title">支持企微群聊入站保真回传原群</span>'));
+      assert.ok(sumToggles[1].innerHTML.includes('class="ov-summary-teaser">历史任务：无显式小标题时回退 taskTitle</span>'));
+      assert.ok(!sumToggles[2].innerHTML.includes('ov-summary-title'));
+      assert.ok(sumToggles[2].innerHTML.includes('class="ov-summary-teaser">旧简报：code_block 详情</span>'));
+      assert.ok(!sumToggles[2].innerHTML.includes('**'));
 
       const repBtns = walkElements(scrollEl, (el) => el.classList.contains('ov-report-btn'));
       assert.equal(repBtns.length, 1);
       repBtns[0].click();
       assert.equal(openedReports.length, 1);
-      assert.equal(openedReports[0].title, 'dev-lead-core · T17-review · 侧栏面板白屏 · 审查');
+      assert.equal(openedReports[0].title, 'dev-lead-core · T17-review · 侧栏面板白屏');
     } finally {
       globalThis.document = prevDoc;
     }

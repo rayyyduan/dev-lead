@@ -395,7 +395,7 @@ def build_overview_snapshot(
                 "monitors": inst["monitors"],
                 "inProgress": health["tasks"],
                 "recentSummaries": enrich_recent_summaries(
-                    conn, home_path, name, read_recent_summaries(home_path, name, limit=4)
+                    conn, name, read_recent_summaries(home_path, name, limit=4)
                 ),
                 "health": {
                     "readyToCollectCount": health["readyToCollectCount"],
