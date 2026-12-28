@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Antigravity 侧栏面板防白屏与 Sidecar 热重载自愈（`plugins/dev-lead-panel/sidecars/panel/`）**：
-  - 新增外置经典非模块启动守卫 `/boot-guard.js`（零内联 `<script>`，兼容严格 CSP）与默认可见的轻量引导态 `#boot-state`，拦截 ESM 脚本加载失败、顶层未捕获异常、未处理拒绝（自动脱敏 `token=` / `access_token=`）及 5 秒启动超时，并提供一键「重试」/「重新加载」；`#boot-state` 与业务视图严格互斥，避免首屏前切视图或缩放窗口导致双视图同屏残留。
+- **Antigravity 侧栏面板防白屏、经典脚本打包与 Sidecar 热重载自愈（`plugins/dev-lead-panel/sidecars/panel/`）**：
+  - 根治 Antigravity Desktop App 侧栏在 `plugin://` 不透明源 / `blob:` 帧下拦截 `<script type="module">` 导致的白屏：新增零外部依赖打包模块 `lib/http/client-bundle.mjs` 与 `GET /app.bundle.js` 路由，保留 `app.js` 与 21 个 `client/*.js` 原生 ESM 源码模块化不变，按 `mtimeMs+size` 缓存合并为单一严格模式经典 IIFE 脚本；`index.html` 改为经典 `<script id="panel-app-script" src="/app.bundle.js"></script>`（单次拉取、兼容全协议环境、不支持语法 Fail-Closed 报错）。
+  - 新增外置经典非模块启动守卫 `/boot-guard.js`（零内联 `<script>`，兼容严格 CSP）与默认可见的轻量引导态 `#boot-state`，拦截脚本加载失败（动态展示失败脚本路径与当前协议）、顶层未捕获异常、未处理拒绝（自动脱敏 `token=` / `access_token=`）及 5 秒启动超时，并提供一键「重试」/「重新加载」；`#boot-state` 与业务视图严格互斥，避免首屏前切视图或缩放窗口导致双视图同屏残留。
   - `client/api.js` 为 `sidecarFetch`（默认 12 秒，豁免 `keepalive`，联动外部 `opts.signal`）与 `checkHealth`（默认 5 秒）补齐 `AbortController` 超时保护，全部接口错误均挂载 `err.status`；`sse.mjs` `connected` 事件附带服务端 `pid`，前端连续断连时自动探测 `/health` 比对 `pid`。
   - 新增 `client/boot-recovery.js` 接入桌面端与移动端控制器：首屏成功前禁止 `silent: true` 吞错；读路径遇 `401` 先并发去重尝试一次宿主凭据无感刷新再重试，刷新不可用或写操作/移动端遇 `401` 一律强制展示「面板服务已重载，请点击刷新恢复连接」并提供一键刷新恢复入口。
 

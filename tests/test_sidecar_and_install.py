@@ -176,13 +176,15 @@ class SidecarServerTest(unittest.TestCase):
         self.assertEqual(health["port"], self.port)
         self.assertTrue(health["tokenRequired"])
 
-        # 2. Root HTML, /preload.js & /boot-guard.js accessible without token (and zero inline scripts)
+        # 2. Root HTML, /preload.js, /boot-guard.js & /app.bundle.js accessible without token (zero inline/module scripts)
         status_html, hdrs_html, body_html = _http_request(f"{base_url}/")
         self.assertEqual(status_html, 200)
         self.assertIn("text/html", hdrs_html.get("content-type", ""))
         self.assertIn(b"/preload.js", body_html)
         self.assertIn(b"/boot-guard.js", body_html)
+        self.assertIn(b"/app.bundle.js", body_html)
         html_text = body_html.decode("utf-8")
+        self.assertNotRegex(html_text, r'type\s*=\s*["\']module["\']')
         inline_scripts = [
             m for m in re.finditer(r"<script\b([^>]*)>([\s\S]*?)</script>", html_text, re.IGNORECASE)
             if "src=" not in m.group(1) or m.group(2).strip()
@@ -197,6 +199,11 @@ class SidecarServerTest(unittest.TestCase):
         self.assertEqual(status_guard, 200)
         self.assertIn("application/javascript", hdrs_guard.get("content-type", ""))
         self.assertIn(b"__DEV_LEAD_PANEL_BOOTED__", body_guard)
+
+        status_bundle, hdrs_bundle, body_bundle = _http_request(f"{base_url}/app.bundle.js")
+        self.assertEqual(status_bundle, 200)
+        self.assertIn("application/javascript", hdrs_bundle.get("content-type", ""))
+        self.assertIn(b"__devLeadRequire", body_bundle)
 
         # 3. Protected GET /api/state fails 401 without token or with wrong token
         status_no_tok, _, _ = _http_request(f"{base_url}/api/state?conversationId=conv-demo-0001")

@@ -9,6 +9,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
+  buildClientBundle,
+  createClientBundler,
+  transformEsmModule,
+} from '../plugins/dev-lead-panel/sidecars/panel/lib/http/client-bundle.mjs';
+import { createRequestHandler } from '../plugins/dev-lead-panel/sidecars/panel/lib/http/router.mjs';
+import {
   DEFAULT_FETCH_TIMEOUT_MS,
   DEFAULT_HEALTH_TIMEOUT_MS,
   createPanelApi,
@@ -983,19 +989,20 @@ describe('client/render-mobile.js — 4-zone mobile PWA layout, touch rules, and
 });
 
 describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401 non-silent recovery', () => {
-  test('index.html loads /boot-guard.js after /preload.js and before /app.js with zero inline scripts', async () => {
+  test('index.html loads /boot-guard.js after /preload.js and before classic /app.bundle.js with zero inline or module scripts', async () => {
     const { readFileSync } = await import('node:fs');
     const html = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/index.html', import.meta.url), 'utf-8');
     const scriptTags = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-    assert.equal(scriptTags.length, 3, 'index.html should only load preload.js, boot-guard.js, and app.js');
+    assert.equal(scriptTags.length, 3, 'index.html should only load preload.js, boot-guard.js, and app.bundle.js');
     for (const [, attrs, inner] of scriptTags) {
       assert.ok(/\bsrc="\/[^"]+\.js"/.test(attrs), `script tag must load external src, got: <script${attrs}>`);
+      assert.ok(!/\btype\s*=\s*["']module["']/i.test(attrs), `index.html must not use type="module": <script${attrs}>`);
       assert.equal(inner.trim(), '', 'index.html must not contain inline script code');
     }
     const preloadIdx = html.indexOf('<script src="/preload.js"></script>');
     const guardIdx = html.indexOf('<script src="/boot-guard.js"></script>');
-    const appIdx = html.indexOf('<script id="panel-app-script" type="module" src="/app.js"></script>');
-    assert.ok(preloadIdx > 0 && guardIdx > preloadIdx && appIdx > guardIdx, 'script order must be preload -> boot-guard -> app');
+    const appIdx = html.indexOf('<script id="panel-app-script" src="/app.bundle.js"></script>');
+    assert.ok(preloadIdx > 0 && guardIdx > preloadIdx && appIdx > guardIdx, 'script order must be preload -> boot-guard -> app.bundle');
     assert.match(html, /<div id="boot-state" class="boot-state"/, '#boot-state must be visible by default without .hidden');
   });
 
@@ -1554,6 +1561,121 @@ describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401
       assert.deepEqual(unauthCalls, [401, 401, 401]);
     } finally {
       globalThis.window = prevWin;
+    }
+  });
+
+  test('client-bundle.mjs compiles valid classic IIFE, fails closed on unsupported ESM, and invalidates mtime cache', async () => {
+    const { mkdtempSync, rmSync, utimesSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { dirname, join, resolve } = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const vm = await import('node:vm');
+
+    // 1. Real panel bundle parses cleanly as a classic vm.Script with zero top-level import/export
+    const panelDir = resolve(dirname(fileURLToPath(import.meta.url)), '../plugins/dev-lead-panel/sidecars/panel');
+    const bundled = buildClientBundle(panelDir);
+    assert.ok(bundled.moduleIds.includes('app.js'));
+    assert.ok(bundled.moduleIds.length >= 20);
+    assert.doesNotThrow(() => new vm.Script(bundled.code, { filename: 'app.bundle.js' }));
+    assert.ok(!/^\s*(?:import|export)\s/m.test(bundled.code), 'bundled classic script must not contain top-level import/export');
+
+    // 2. Strings/template literals/comments/division operators & ASI + comments before export
+    const safeRes = transformEsmModule(
+      [
+        '// export default ignored in comment',
+        'export const MSG = "import foo from bar; export default 1;";',
+        'export const TPL = `prefix ${1 + 2} export default 2`;',
+        'export function ratio(a, b) { const x = a / b; return `${x} / ok`; }',
+        'const noSemi1 = 1 // trailing single-line comment',
+        'export function afterLineComment() { return noSemi1; }',
+        'const noSemi2 = 2 /* multi-line',
+        'comment */ export const AFTER_BLOCK_COMMENT = noSemi2;',
+      ].join('\n'),
+      'safe.js',
+      (s) => s,
+    );
+    assert.ok(safeRes.code.includes('"import foo from bar; export default 1;"'));
+    assert.ok(safeRes.code.includes('`prefix ${1 + 2} export default 2`'));
+    assert.ok(safeRes.code.includes('exports.ratio = ratio;'));
+    assert.ok(safeRes.code.includes('exports.afterLineComment = afterLineComment;'));
+    assert.ok(safeRes.code.includes('exports.AFTER_BLOCK_COMMENT = AFTER_BLOCK_COMMENT;'));
+    assert.doesNotThrow(() => new vm.Script(`(function(exports){${safeRes.code}})({});`));
+
+    // 3. Unsupported ESM syntax fails closed with clear Error
+    for (const badSrc of [
+      'export default function foo() {}',
+      'import * as ns from "./a.js";',
+      'export * from "./a.js";',
+      'import foo from "./a.js";',
+      'function f() { return import("./a.js"); }',
+      'const u = import.meta.url;',
+    ]) {
+      assert.throws(() => transformEsmModule(badSrc, 'bad.js', (s) => s), /Unsupported ESM syntax/);
+    }
+
+    // 4. Cache invalidates automatically when source file changes / mtime bumps
+    const tmp = mkdtempSync(join(tmpdir(), 'dev-lead-bundler-cache-'));
+    try {
+      const depPath = join(tmp, 'dep.js');
+      const entryPath = join(tmp, 'app.js');
+      writeFileSync(depPath, 'export const VAL = "v1";\n', 'utf-8');
+      writeFileSync(entryPath, 'import { VAL } from "./dep.js";\nglobalThis.__OUT = VAL;\n', 'utf-8');
+      const bundler = createClientBundler(tmp);
+      const first = bundler.getBundle();
+      assert.ok(first.includes('"v1"'));
+      writeFileSync(depPath, 'export const VAL = "v2-updated";\n', 'utf-8');
+      const future = new Date(Date.now() + 5000);
+      utimesSync(depPath, future, future);
+      const second = bundler.getBundle();
+      assert.ok(second.includes('"v2-updated"'));
+      const ctx = vm.createContext({});
+      vm.runInContext(second, ctx);
+      assert.equal(ctx.__OUT, 'v2-updated');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 5. Router /app.bundle.js fails cleanly with sanitized 500 (no ERR_HTTP_HEADERS_SENT, no path/source leak)
+    const badPanelDir = mkdtempSync(join(tmpdir(), 'dev-lead-bad-bundle-secret-path-'));
+    const origConsoleError = console.error;
+    console.error = () => {};
+    try {
+      writeFileSync(join(badPanelDir, 'app.js'), 'export default function secretLeakSnippet() {}\n', 'utf-8');
+      const handler = createRequestHandler({
+        panelDir: badPanelDir,
+        devLeadHome: badPanelDir,
+        uiToken: 'tok',
+        serviceName: 'test',
+        serviceVersion: '0.0.1',
+        bindHost: '127.0.0.1',
+        startTime: Date.now(),
+        preloadJs: '',
+        kernelClient: {},
+        revWatcher: null,
+        sseHub: { broadcast: () => {}, addClient: () => {} },
+        getActualPort: () => 8080,
+        getPanelUrl: () => 'http://127.0.0.1:8080',
+        restartDelayMs: 100,
+        supervised: false,
+      });
+      let status = 0;
+      let writeHeadCalls = 0;
+      let rawBody = '';
+      await handler(
+        { method: 'GET', url: '/app.bundle.js', headers: {} },
+        {
+          writeHead: (code) => { status = code; writeHeadCalls += 1; },
+          end: (chunk) => { rawBody += String(chunk || ''); },
+        },
+      );
+      assert.equal(writeHeadCalls, 1, 'must not call writeHead twice / trigger ERR_HTTP_HEADERS_SENT');
+      assert.equal(status, 500);
+      assert.deepEqual(JSON.parse(rawBody), { ok: false, error: 'Client bundle unavailable' });
+      assert.ok(!rawBody.includes('secret-path'));
+      assert.ok(!rawBody.includes('secretLeakSnippet'));
+    } finally {
+      console.error = origConsoleError;
+      rmSync(badPanelDir, { recursive: true, force: true });
     }
   });
 });

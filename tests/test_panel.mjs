@@ -399,21 +399,191 @@ process.exit(1);
     }
     assert.equal((await reqJson(baseUrl, '/favicon.ico')).status, 204);
 
-    // Boot guard static asset & zero inline scripts in served HTML
+    // Boot guard & classic bundle static assets + zero inline/module scripts in served HTML
     const guardRes = await reqJson(baseUrl, '/boot-guard.js');
     assert.equal(guardRes.status, 200);
     assert.ok(guardRes.text.includes('__DEV_LEAD_PANEL_BOOTED__'));
     assert.ok(guardRes.text.includes('__DEV_LEAD_PANEL_MARK_BOOTED__'));
     assert.ok(guardRes.text.includes('5000'));
 
+    const bundleRes = await reqJson(baseUrl, '/app.bundle.js');
+    assert.equal(bundleRes.status, 200);
+    assert.ok(String(bundleRes.headers['content-type']).includes('application/javascript'));
+    assert.equal(bundleRes.headers['cache-control'], 'no-store');
+    assert.equal(bundleRes.headers['x-content-type-options'], 'nosniff');
+
     const rootHtmlRes = await reqJson(baseUrl, '/');
     assert.equal(rootHtmlRes.status, 200);
     assert.ok(rootHtmlRes.text.includes('<script src="/boot-guard.js"></script>'));
-    assert.ok(rootHtmlRes.text.includes('<script id="panel-app-script" type="module" src="/app.js"></script>'));
+    assert.ok(rootHtmlRes.text.includes('<script id="panel-app-script" src="/app.bundle.js"></script>'));
+    assert.ok(!/type\s*=\s*["']module["']/i.test(rootHtmlRes.text), 'index.html must not use type="module"');
     const inlineScripts = [...rootHtmlRes.text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(
       ([, attrs, body]) => !/\bsrc=/.test(attrs) || body.trim().length > 0,
     );
     assert.equal(inlineScripts.length, 0, 'index.html must not contain inline scripts');
+  });
+
+  test('GET /app.bundle.js + /boot-guard.js boot end-to-end inside a classic vm sandbox and render first decision', async () => {
+    const vm = await import('node:vm');
+    const [guardRes, bundleRes, decisionsRes] = await Promise.all([
+      reqJson(baseUrl, '/boot-guard.js'),
+      reqJson(baseUrl, '/app.bundle.js'),
+      reqJson(baseUrl, '/api/decisions?scope=all', { headers: { 'X-Sidecar-Token': token } }),
+    ]);
+    assert.equal(guardRes.status, 200);
+    assert.equal(bundleRes.status, 200);
+    assert.equal(decisionsRes.status, 200);
+    assert.doesNotThrow(() => new vm.Script(bundleRes.text, { filename: 'app.bundle.js' }));
+
+    const elements = new Map();
+    const makeNode = (tag = 'div', id = '', classes = []) => {
+      const cls = new Set(classes);
+      const attrs = new Map();
+      const node = {
+        tagName: tag.toUpperCase(),
+        id,
+        textContent: '',
+        innerHTML: '',
+        value: '',
+        title: '',
+        placeholder: '',
+        disabled: false,
+        clientHeight: 20,
+        scrollHeight: 20,
+        scrollTop: 0,
+        children: [],
+        dataset: {},
+        style: { getPropertyValue: () => '', setProperty: () => {}, removeProperty: () => {} },
+        classList: {
+          add: (...xs) => xs.forEach((x) => cls.add(x)),
+          remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+          contains: (x) => cls.has(x),
+          toggle: (x, f) => (f === undefined ? (cls.has(x) ? cls.delete(x) : cls.add(x)) : f ? cls.add(x) : cls.delete(x)),
+        },
+        set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+        get className() { return [...cls].join(' '); },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        appendChild: (child) => { node.children.push(child); return child; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus: () => {},
+        blur: () => {},
+      };
+      if (id) elements.set(id, node);
+      return node;
+    };
+
+    const htmlRes = await reqJson(baseUrl, '/');
+    for (const m of htmlRes.text.matchAll(/<([a-z0-9-]+)\b[^>]*\bid="([^"]+)"([^>]*)>/gi)) {
+      const fullTag = m[0];
+      const clsMatch = /\bclass="([^"]*)"/.exec(fullTag);
+      makeNode(m[1], m[2], clsMatch ? clsMatch[1].split(/\s+/).filter(Boolean) : []);
+    }
+    elements.get('panel-app-script')?.setAttribute('src', '/app.bundle.js');
+
+    const fetchedUrls = [];
+    const intervals = [];
+    const timeouts = [];
+    const uncaught = [];
+    const winListeners = new Map();
+    const doc = {
+      readyState: 'complete',
+      hidden: false,
+      title: '',
+      documentElement: makeNode('html'),
+      body: makeNode('body'),
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => makeNode(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const win = {
+      document: doc,
+      parent: {},
+      innerWidth: 1200,
+      location: { href: 'plugin://dev-lead-panel/index.html', protocol: 'plugin:', search: '', pathname: '/index.html', hash: '', reload: () => {} },
+      history: { replaceState: () => {} },
+      matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }),
+      getComputedStyle: () => ({ backgroundColor: 'rgb(17, 18, 20)', getPropertyValue: () => '' }),
+      MutationObserver: class { observe() {} disconnect() {} },
+      addEventListener: (ev, fn) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev).add(fn);
+      },
+      removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn),
+      requestAnimationFrame: (fn) => { fn(); return 1; },
+      cancelAnimationFrame: () => {},
+      sidecar: {
+        conversationId: '',
+        ui: { setTabTitle: () => {} },
+        fetch: async (url) => {
+          fetchedUrls.push(String(url));
+          if (String(url).startsWith('/api/decisions')) {
+            return { ok: true, status: 200, json: async () => decisionsRes.json };
+          }
+          if (String(url).startsWith('/api/update/status')) {
+            return { ok: true, status: 200, json: async () => ({ ok: true, status: 'up_to_date', available: false }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+      },
+    };
+    const ctx = vm.createContext({
+      window: win,
+      self: win,
+      globalThis: win,
+      document: doc,
+      URL,
+      URLSearchParams,
+      Headers,
+      AbortController,
+      console: {
+        ...console,
+        error: (...args) => uncaught.push(args.map(String).join(' ')),
+      },
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame: win.cancelAnimationFrame,
+      getComputedStyle: win.getComputedStyle,
+      MutationObserver: win.MutationObserver,
+      setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timeouts.push(id); return id; },
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: (fn, ms) => { const id = setInterval(fn, ms); intervals.push(id); return id; },
+      clearInterval: (id) => clearInterval(id),
+      fetch: win.sidecar.fetch,
+    });
+    win.window = win;
+    const onNodeRejection = (reason) => {
+      for (const fn of winListeners.get('unhandledrejection') || []) fn({ reason });
+    };
+    win.addEventListener('error', (ev) => uncaught.push(String(ev?.error || ev?.message || ev)));
+    win.addEventListener('unhandledrejection', (ev) => uncaught.push(String(ev?.reason || ev)));
+    process.on('unhandledRejection', onNodeRejection);
+
+    try {
+      vm.runInContext(guardRes.text, ctx, { filename: 'boot-guard.js' });
+      assert.equal(win.__DEV_LEAD_PANEL_BOOTED__, false);
+      vm.runInContext(bundleRes.text, ctx, { filename: 'app.bundle.js' });
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.deepEqual(uncaught, []);
+      assert.ok(fetchedUrls.some((u) => u.startsWith('/api/decisions')), `expected /api/decisions fetch, got ${JSON.stringify(fetchedUrls)}`);
+      assert.equal(win.__DEV_LEAD_PANEL_BOOTED__, true, 'panel must mark booted after first frame');
+      assert.equal(elements.get('boot-state').classList.contains('hidden'), true, '#boot-state must be hidden after boot');
+      assert.equal(elements.get('boot-state').classList.contains('is-error'), false, '#boot-state must not be in error state');
+      assert.equal(elements.get('triage-view').classList.contains('hidden'), false, '#triage-view must be visible');
+      assert.equal(elements.get('decision-title').textContent, '修复大文件转存超限提示？');
+      assert.ok(elements.get('option-row').children.length >= 2, '#option-row should render decision options');
+    } finally {
+      process.off('unhandledRejection', onNodeRejection);
+      for (const id of intervals) clearInterval(id);
+      for (const id of timeouts) clearTimeout(id);
+    }
   });
 
   test('enforces Token/HttpOnly Cookie auth with 302 query-token stripping across all protected API routes', async () => {

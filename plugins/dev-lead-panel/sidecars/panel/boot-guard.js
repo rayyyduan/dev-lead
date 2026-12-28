@@ -142,15 +142,19 @@
     }, BOOT_TIMEOUT_MS);
   }
 
-  function onAppScriptError() {
-    showBootFailure('面板脚本加载失败', '无法加载 /app.js（服务可能已重启或连接中断）');
+  function onAppScriptError(target) {
+    var scriptEl = target && target.getAttribute ? target : $('panel-app-script');
+    var src = (scriptEl && scriptEl.getAttribute && scriptEl.getAttribute('src')) || '/app.bundle.js';
+    var proto = (window.location && window.location.protocol) || '';
+    var suffix = proto ? '（' + proto + '，服务可能已重启或连接中断）' : '（服务可能已重启或连接中断）';
+    showBootFailure('面板脚本加载失败', '无法加载 ' + src + suffix);
   }
 
   function onWindowError(ev) {
     if (booted) return;
     var target = ev && ev.target;
     if (target && target.id === 'panel-app-script') {
-      onAppScriptError();
+      onAppScriptError(target);
       return;
     }
     var errObj = ev && ev.error;
@@ -172,7 +176,9 @@
     var scriptEl = $('panel-app-script');
     if (!scriptEl) return;
     scriptBound = true;
-    scriptEl.addEventListener('error', onAppScriptError);
+    scriptEl.addEventListener('error', function () {
+      onAppScriptError(scriptEl);
+    });
   }
 
   function onDomReady() {

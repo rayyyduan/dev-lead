@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveAutoUpdateMode } from '../infra/updater-bridge.mjs';
 import { createApiHandlers } from './api-handlers.mjs';
+import { createClientBundler } from './client-bundle.mjs';
 import { createPluginHandlers } from './plugin-handlers.mjs';
 import {
   buildAuthCookieHeader,
@@ -109,6 +110,7 @@ export function createRequestHandler({
   supervised,
 }) {
   const staticAssets = buildStaticAssetMap(panelDir);
+  const clientBundler = createClientBundler(panelDir);
 
   function broadcastStateChanged(reason = 'update') {
     sseHub.broadcast('state_changed', { ts: Date.now(), rev: revWatcher?.getRev?.() || '', reason });
@@ -187,6 +189,24 @@ export function createRequestHandler({
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(preloadJs);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/app.bundle.js') {
+        let bundleCode;
+        try {
+          bundleCode = clientBundler.getBundle();
+        } catch (bundleErr) {
+          console.error('[dev-lead-panel] failed to build /app.bundle.js:', bundleErr?.message || bundleErr);
+          sendJson(res, 500, { ok: false, error: 'Client bundle unavailable' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(bundleCode);
         return;
       }
 
