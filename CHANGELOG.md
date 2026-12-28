@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **侧栏面板双主题文字清晰度、对比度与卡片边界打磨（`plugins/dev-lead-panel/sidecars/panel/styles/*.css`）**：
+  - 重构 `styles/tokens.css` 暗色与亮色双主题文字与表面层级：新增高可读正文令牌 `--fg-body`（暗色 `#f5f6f8`、亮色 `#181b22`），同步拉升 `--fg`（暗色 `#ffffff`、亮色 `#111318`）、`--fg-secondary`（暗色 `#e2e5ec`、亮色 `#333945`）、`--fg-muted`（暗色 `#b8becb`、亮色 `#525968`），并增强纯黑底（兼容宿主 `--background`）下的卡片表面色差、选项底色 `--option-bg`、行内代码底色与边框（`--hairline` / `--border`），全层级对比度稳超 WCAG AAA/AA 门槛。
+  - 全面排查并修复 12 份样式表中正文发灰与 `opacity` 叠暗问题：决策正文 `.decision-body`（14px / 1.68 行高，补齐 `strong` 与行内 `code` 样式）、选项卡片 `.option-select-btn`、简报正文 `.ov-summary-preview`、Markdown 详报 `.md-view` 与手机决策卡正文 `.mobile-card-brief` 统一改用 `--fg-body`；输入框占位符显式声明 `opacity: 1`；顶部 Tab、左侧队列栏、下拉菜单、插件卡与操作按钮同步提升清晰度与边界质感，并在 `tests/test_frontend.mjs` 新增双主题 WCAG 对比度与 `--fg-body` 绑定护栏测试。
+
 - **Antigravity 侧栏面板防白屏、经典脚本打包与 Sidecar 热重载自愈（`plugins/dev-lead-panel/sidecars/panel/`）**：
   - 根治 Antigravity Desktop App 侧栏在 `plugin://` 不透明源 / `blob:` 帧下拦截 `<script type="module">` 导致的白屏：新增零外部依赖打包模块 `lib/http/client-bundle.mjs` 与 `GET /app.bundle.js` 路由，保留 `app.js` 与 21 个 `client/*.js` 原生 ESM 源码模块化不变，按 `mtimeMs+size` 缓存合并为单一严格模式经典 IIFE 脚本；`index.html` 改为经典 `<script id="panel-app-script" src="/app.bundle.js"></script>`（单次拉取、兼容全协议环境、不支持语法 Fail-Closed 报错）。
   - 新增外置经典非模块启动守卫 `/boot-guard.js`（零内联 `<script>`，兼容严格 CSP）与默认可见的轻量引导态 `#boot-state`，拦截脚本加载失败（动态展示失败脚本路径与当前协议）、顶层未捕获异常、未处理拒绝（自动脱敏 `token=` / `access_token=`）及 5 秒启动超时，并提供一键「重试」/「重新加载」；`#boot-state` 与业务视图严格互斥，避免首屏前切视图或缩放窗口导致双视图同屏残留。

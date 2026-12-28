@@ -1680,6 +1680,86 @@ describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401
   });
 });
 
+describe('T19 visual contrast & body readability guardrails', () => {
+  function hexToRgb(hex) {
+    const clean = hex.replace('#', '');
+    return [0, 2, 4].map((i) => parseInt(clean.slice(i, i + 2), 16));
+  }
+
+  function relLuminance([r, g, b]) {
+    const lin = (v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+
+  function contrastRatio(fgHex, bgHex) {
+    const l1 = relLuminance(hexToRgb(fgHex));
+    const l2 = relLuminance(hexToRgb(bgHex));
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function parseThemeVars(block) {
+    const vars = {};
+    for (const m of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+      const hex = m[2].match(/#[0-9a-f]{6}/i);
+      vars[m[1]] = hex ? hex[0].toLowerCase() : m[2].trim();
+    }
+    return vars;
+  }
+
+  test('tokens.css defines high-contrast Dark & Light foreground tiers meeting WCAG thresholds', async () => {
+    const { readFileSync } = await import('node:fs');
+    const tokensCss = readFileSync(new URL('../plugins/dev-lead-panel/sidecars/panel/styles/tokens.css', import.meta.url), 'utf-8');
+    const darkMatch = tokensCss.match(/:root\s*\{([\s\S]*?)\}/);
+    const lightMatch = tokensCss.match(/:root\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+    assert.ok(darkMatch && lightMatch, 'tokens.css must define :root and :root[data-theme="light"]');
+
+    const dark = parseThemeVars(darkMatch[1]);
+    const light = parseThemeVars(lightMatch[1]);
+
+    for (const key of ['--fg', '--fg-body', '--fg-secondary', '--fg-muted', '--bg', '--surface', '--surface-elevated']) {
+      assert.match(dark[key] || '', /^#[0-9a-f]{6}$/, `dark ${key} must resolve to hex`);
+      assert.match(light[key] || '', /^#[0-9a-f]{6}$/, `light ${key} must resolve to hex`);
+    }
+
+    // Dark mode against both Antigravity near-black host (#0a0a0c) and default --bg / --surface
+    for (const bg of ['#0a0a0c', dark['--bg'], dark['--surface']]) {
+      assert.ok(contrastRatio(dark['--fg-body'], bg) >= 11, `dark --fg-body contrast on ${bg} must be >= 11`);
+      assert.ok(contrastRatio(dark['--fg-secondary'], bg) >= 8, `dark --fg-secondary contrast on ${bg} must be >= 8`);
+      assert.ok(contrastRatio(dark['--fg-muted'], bg) >= 7, `dark --fg-muted contrast on ${bg} must be >= 7`);
+    }
+
+    // Light mode against --bg and --surface
+    for (const bg of [light['--bg'], light['--surface']]) {
+      assert.ok(contrastRatio(light['--fg-body'], bg) >= 11, `light --fg-body contrast on ${bg} must be >= 11`);
+      assert.ok(contrastRatio(light['--fg-secondary'], bg) >= 8, `light --fg-secondary contrast on ${bg} must be >= 8`);
+      assert.ok(contrastRatio(light['--fg-muted'], bg) >= 5.5, `light --fg-muted contrast on ${bg} must be >= 5.5`);
+    }
+  });
+
+  test('core reading surfaces bind --fg-body and placeholder avoids browser dimming', async () => {
+    const { readFileSync } = await import('node:fs');
+    const readCss = (name) => readFileSync(new URL(`../plugins/dev-lead-panel/sidecars/panel/styles/${name}`, import.meta.url), 'utf-8');
+
+    const decisionCss = readCss('decision.css');
+    const composerCss = readCss('composer.css');
+    const overviewDetailsCss = readCss('overview-details.css');
+    const quicklookCss = readCss('quicklook.css');
+    const mobileCss = readCss('mobile.css');
+
+    assert.match(decisionCss, /\.decision-body\s*\{[^}]*color:\s*var\(--fg-body\)/);
+    assert.match(decisionCss, /\.decision-body\s*\{[^}]*font-size:\s*14px/);
+    assert.match(composerCss, /\.option-select-btn\s*\{[^}]*color:\s*var\(--fg-body\)/);
+    assert.match(composerCss, /\.composer-input::placeholder\s*\{[^}]*opacity:\s*1/);
+    assert.match(overviewDetailsCss, /\.ov-summary-preview\s*\{[^}]*color:\s*var\(--fg-body\)/);
+    assert.match(quicklookCss, /\.md-view\s*\{[^}]*color:\s*var\(--fg-body\)/);
+    assert.match(mobileCss, /\.mobile-card-brief\s*\{[^}]*color:\s*var\(--fg-body\)/);
+  });
+});
+
+
 
 
 

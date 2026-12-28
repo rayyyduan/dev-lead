@@ -13,9 +13,9 @@
 }
 
 .inflight-delivery-hint {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--accent);
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 .inflight-row-bottom {
@@ -36,19 +36,20 @@
   display: inline-flex;
   align-items: center;
   min-height: 28px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 0 8px;
   background: transparent;
-  color: var(--fg-secondary);
-  font-size: 11px;
+  color: var(--fg-body);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
 }
 
 .inline-mini-btn:hover {
   background: var(--hover);
-  border-color: var(--border);
+  border-color: var(--accent-border);
   color: var(--fg);
 }
 
@@ -73,7 +74,7 @@
   border: 1px solid var(--border);
   background: var(--surface-elevated);
   box-shadow: var(--shadow-pop);
-  font-size: 12.5px;
+  font-size: 13px;
   animation: fade-settle 150ms ease-out;
 }
 
@@ -83,7 +84,7 @@
 }
 
 .toast-text {
-  color: var(--fg-secondary);
+  color: var(--fg-body);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -104,21 +105,21 @@
 }
 
 .undo-countdown {
-  font-size: 11.5px;
-  color: var(--fg-muted);
+  font-size: 12px;
+  color: var(--fg-secondary);
 }
 
 .toast-action-btn {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
-  border: none;
+  border: 1px solid var(--accent-border);
   border-radius: 6px;
   padding: 0 10px;
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -146,9 +147,9 @@
 }
 
 .boot-title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--fg-secondary);
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--fg);
   letter-spacing: 0.01em;
 }
 
@@ -158,9 +159,9 @@
 
 .boot-detail {
   max-width: 360px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
   word-break: break-word;
 }
 
@@ -186,8 +187,8 @@
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--surface-elevated);
-  color: var(--fg-secondary);
-  font-size: 12px;
+  color: var(--fg-body);
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;

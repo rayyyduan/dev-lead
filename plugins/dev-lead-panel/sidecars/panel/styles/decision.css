@@ -47,9 +47,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 400;
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   margin-bottom: 10px;
 }
 
@@ -65,6 +65,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-weight: 500;
 }
 
 .meta-harness-slot {
@@ -74,7 +75,7 @@
 }
 
 .meta-sep {
-  opacity: 0.55;
+  color: var(--fg-muted);
 }
 
 .meta-issue-link {
@@ -84,7 +85,7 @@
   padding: 0 4px;
   margin: 0 -4px;
   border-radius: 4px;
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   transition: color 120ms ease;
   cursor: pointer;
 }
@@ -99,6 +100,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  color: var(--fg-muted);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -108,10 +110,10 @@
 }
 
 .decision-title {
-  margin: 0 0 10px;
-  font-size: 17.5px;
+  margin: 0 0 11px;
+  font-size: 18px;
   font-weight: 600;
-  line-height: 25px;
+  line-height: 26px;
   letter-spacing: -0.014em;
   color: var(--fg);
   word-break: break-word;
@@ -122,12 +124,28 @@
 }
 
 .decision-body {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 1.62;
-  color: var(--fg-secondary);
+  line-height: 1.68;
+  color: var(--fg-body);
   white-space: pre-line;
   word-break: break-word;
+}
+
+.decision-body strong,
+.decision-body b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.decision-body code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  border: 1px solid var(--code-border);
+  color: var(--fg);
 }
 
 /* 5-line default clamp (v0.4.0 upgrade) */
@@ -142,8 +160,9 @@
   border: none;
   padding: 0;
   background: transparent;
-  color: var(--fg-muted);
-  font-size: 12px;
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease;
 }
@@ -182,17 +201,17 @@
   min-height: 44px;
   max-width: min(260px, 100%);
   padding: 5px 11px 5px 6px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
-  color: var(--fg-secondary);
+  color: var(--fg-body);
   text-align: left;
   cursor: pointer;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 .evidence-card:hover {
-  border-color: var(--border);
+  border-color: var(--accent-border);
   background: var(--surface-elevated);
   color: var(--fg);
 }
@@ -214,7 +233,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
 }
 
 .ev-thumb {
@@ -241,7 +260,7 @@
   border-radius: 5px;
   flex-shrink: 0;
   background: var(--hover);
-  color: var(--fg-secondary);
+  color: var(--fg-body);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -265,18 +284,18 @@
 }
 
 .ev-card-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--fg);
-  line-height: 1.3;
+  line-height: 1.32;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ev-card-sub {
-  font-size: 10.5px;
-  color: var(--fg-muted);
+  font-size: 11px;
+  color: var(--fg-secondary);
   line-height: 1.25;
 }
 
