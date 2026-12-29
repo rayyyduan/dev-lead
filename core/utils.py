@@ -22,6 +22,34 @@ DB_FILENAME = "dev-lead.db"
 REV_FILENAME = ".rev"
 PROJECTION_MARKER = "<!-- dev-lead:projection:readonly -->"
 
+HOME_SHARED_DIRS: frozenset[str] = frozenset({
+    "projects",
+    "machines",
+    "bin",
+    "plugins",
+    "plugin-data",
+    "library",
+    "hub",
+    "wecom-inbound",
+    "diagnostics",
+    "backups",
+    "archive",
+    "_global",
+})
+HOME_SHARED_FILES: frozenset[str] = frozenset({
+    "preferences.md",
+    "local.md",
+})
+HOME_RUNTIME_FILES: frozenset[str] = frozenset({
+    "dev-lead.sock",
+    "dev-lead-runtime.sock",
+    "dev-lead-channel.sock",
+    "wecom-bridge.json",
+    "wecom.json",
+})
+HOME_NON_INSTANCE_ENTRIES: frozenset[str] = HOME_SHARED_DIRS | HOME_SHARED_FILES | HOME_RUNTIME_FILES
+INSTANCE_DIR_MARKERS: tuple[str, ...] = ("state.md", "reports", "evidences", ".owner", ".owner.json")
+
 DEFAULT_HARNESS = "antigravity"
 ROLE_LEAD = "lead"
 ROLE_META = "meta"
@@ -201,7 +229,30 @@ def rev_path_for(home: str | Path) -> Path:
 
 
 def is_valid_instance_name(name: str | None) -> bool:
-    return isinstance(name, str) and bool(name) and ".." not in name and bool(SAFE_NAME_RE.match(name))
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and ".." not in name
+        and bool(SAFE_NAME_RE.match(name))
+        and not is_non_instance_home_entry(name)
+    )
+
+
+def is_non_instance_home_entry(name: str | None) -> bool:
+    """Return True when a top-level entry under `DEV_LEAD_HOME` is a shared/runtime non-instance path."""
+    token_low = str(name or "").strip().lower()
+    if not token_low or token_low.startswith(".") or token_low in HOME_NON_INSTANCE_ENTRIES:
+        return True
+    db_low = DB_FILENAME.lower()
+    if token_low in (db_low, f"{db_low}-wal", f"{db_low}-shm", f"{db_low}-journal"):
+        return True
+    if token_low.startswith(f"{db_low}.bak"):
+        return True
+    if token_low.startswith("dev-lead-") and token_low.endswith(".sock"):
+        return True
+    if token_low.startswith("preferences.conflict-") and token_low.endswith(".md"):
+        return True
+    return False
 
 
 def is_valid_conv_id(conv_id: str | None) -> bool:

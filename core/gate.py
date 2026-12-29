@@ -5,7 +5,8 @@ Enforces four non-bypassable invariants before tool execution:
   2. Read-only projection / DB protection: blocks direct writes to `<home>/<lead>/state.md`
      (when readonly-marked or DB-managed) and `<home>/dev-lead.db`.
   3. Cross-lead isolation: blocks reading/writing `<home>/<B>/` when bound to `<A>`
-     (always allowing `preferences.md` and `local.md`; meta-lead may read-only `reports/*.summary.md`).
+     (allowing shared/runtime home entries like `preferences.md`, `local.md`, `projects/`,
+     `machines/`, `wecom-inbound/`; meta-lead may read-only `reports/*.summary.md`).
   4. Active `ext_ref` anti-collision: blocks dispatching/writing an external ref currently
      actively owned by another lead, returning the exact `handoff` CLI hint.
 """
@@ -26,10 +27,12 @@ from .turn_guard import TurnBudgetTracker, _DEFAULT_TRACKER
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
+    INSTANCE_DIR_MARKERS,
     ROLE_META,
     db_path_for,
     ext_refs_match,
     extract_ext_refs,
+    is_non_instance_home_entry,
     normalize_harness,
     resolve_home,
 )
@@ -201,6 +204,35 @@ def _is_db_managed_state(conn: sqlite3.Connection | None, target: Path, lead_nam
     return get_instance(conn, lead_name) is not None
 
 
+def _find_other_instance(conn: sqlite3.Connection | None, first: str, bound_lead: str) -> str | None:
+    if conn is None or not first:
+        return None
+    exact = get_instance(conn, first)
+    if exact is not None:
+        name = str(exact["name"])
+        return name if name != bound_lead else None
+    row = conn.execute(
+        "SELECT name FROM instances WHERE LOWER(name) = LOWER(?) AND LOWER(name) != LOWER(?) LIMIT 1",
+        (first, bound_lead),
+    ).fetchone()
+    return str(row["name"]) if row is not None else None
+
+
+def _is_disk_instance_dir(candidate: Path) -> bool:
+    if not candidate.is_dir():
+        return False
+    for marker in INSTANCE_DIR_MARKERS:
+        try:
+            os.lstat(candidate / marker)
+            return True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # Fail-Closed if a non-reserved directory cannot be inspected.
+            return True
+    return False
+
+
 def _deny(rule: str, reason: str, lead_name: str | None, **extra: Any) -> dict[str, Any]:
     return {"decision": "DENY", "rule": rule, "reason": reason, "lead_name": lead_name, **extra}
 
@@ -287,34 +319,38 @@ def evaluate_pre_tool_use(
                         target=str(target),
                     )
 
-            # Gate 3: Cross-lead isolation (`preferences.md`/`local.md`/`projects`/`machines` allowed; meta read-only reports/*.summary.md).
+            # Gate 3: Cross-lead isolation (DB truth first; shared/runtime home entries allowed; meta read-only reports/*.summary.md).
             if bound_lead:
                 first = parts[0]
-                if first in ("preferences.md", "local.md", "projects", "machines", "bin", "dev-lead.sock") or first.startswith(".") or first in db_files:
+                if first == bound_lead:
                     continue
-                if first != bound_lead:
-                    is_known_other = (conn is not None and get_instance(conn, first) is not None) or (home_path / first).is_dir()
-                    if is_known_other:
-                        is_meta_summary_read = (
-                            bound_role == ROLE_META
-                            and not effective_write
-                            and len(parts) == 3
-                            and parts[1] == "reports"
-                            and parts[2].endswith(".summary.md")
+                db_other = _find_other_instance(conn, first, bound_lead)
+                if db_other is None:
+                    if first.lower() == bound_lead.lower() or is_non_instance_home_entry(first):
+                        continue
+                is_known_other = db_other is not None or _is_disk_instance_dir(home_path / first)
+                if is_known_other:
+                    other_lead = db_other or first
+                    is_meta_summary_read = (
+                        bound_role == ROLE_META
+                        and not effective_write
+                        and len(parts) == 3
+                        and parts[1] == "reports"
+                        and parts[2].endswith(".summary.md")
+                    )
+                    if not is_meta_summary_read:
+                        hint = (
+                            "总管（role=meta）仅允许只读其他大管家的 `reports/*.summary.md`"
+                            if bound_role == ROLE_META
+                            else f"实例 `{bound_lead}` 禁止跨界读写 `{other_lead}` 目录"
                         )
-                        if not is_meta_summary_read:
-                            hint = (
-                                "总管（role=meta）仅允许只读其他大管家的 `reports/*.summary.md`"
-                                if bound_role == ROLE_META
-                                else f"实例 `{bound_lead}` 禁止跨界读写 `{first}` 目录"
-                            )
-                            return _deny(
-                                "cross_lead_boundary",
-                                f"跨管家越界拦截：{hint}（目标：`{rel.as_posix()}`）。如需协作请通过 `core/cli.py dispatch` 或 `handoff`。",
-                                bound_lead,
-                                target_lead=first,
-                                target=str(target),
-                            )
+                        return _deny(
+                            "cross_lead_boundary",
+                            f"跨管家越界拦截：{hint}（目标：`{rel.as_posix()}`）。如需协作请通过 `core/cli.py dispatch` 或 `handoff`。",
+                            bound_lead,
+                            target_lead=other_lead,
+                            target=str(target),
+                        )
 
         # Gate 4: Active `ext_ref` collision block on dispatch/write operations.
         if bound_lead and conn is not None and (is_dispatch or is_write):
