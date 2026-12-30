@@ -298,6 +298,29 @@ def build_rename_confirm_cmd(home: Path, lead: str, ev: NormalizedEvent) -> str:
     return f"{_cli_prefix(home)} instance mark-renamed --name {lead} --session-id {ev.session_id} --harness {ev.harness}"
 
 
+_INST_RULES_HEADER_RE = re.compile(r"(?m)^## 专属角色与规则[ \t]*\r?\n")
+
+
+def _normalize_injected_text(text: str, style: str) -> str:
+    cleaned = _strip_footnotesize(text)
+    return _KATEX_COLOR_RE.sub(r"\1", cleaned) if style != STYLE_CAT_LATEX and r"\color{" in cleaned else cleaned
+
+
+def _state_contains_instance_rules(injected_state: str, inst_text: str, raw_rules: str, style: str) -> bool:
+    if not injected_state:
+        return False
+    matches = list(_INST_RULES_HEADER_RE.finditer(injected_state))
+    if not matches:
+        return False
+    # Only inspect the dedicated `## 专属角色与规则` section body to avoid false positives from task titles/decisions.
+    section = injected_state[matches[-1].end():]
+    norm_inst = _normalize_injected_text(inst_text, style)
+    if norm_inst and norm_inst in section:
+        return True
+    norm_raw = _normalize_injected_text(raw_rules, style)
+    return bool(norm_raw and norm_raw in section)
+
+
 def build_recovery_message(
     conn: sqlite3.Connection, home: Path, plugin: HarnessPlugin, ev: NormalizedEvent, lead: str, *,
     reason: str, created: bool, health: dict[str, Any], needs_rename: bool,
@@ -350,23 +373,48 @@ def build_recovery_message(
             lines.append(
                 "\n[其他大管家名录（渐进式索引，严禁跨界读写对方目录；若需求落入对方职责请转交或 handoff）]\n" + sdir
             )
-    if prefs_text:
-        lines.append("\n--- 全局偏好与红线 (preferences.md) ---\n" + prefs_text)
-    include_inst_fallback = bool((eff_layers.get("instance") or {}).get("text")) and ("## 专属角色与规则" not in state_text)
-    lines.extend(hls.format_recovery_layers(eff_layers, include_instance_rules=include_inst_fallback))
-    if state_text:
-        cleaned_state = _strip_footnotesize(state_text)
-        injected = _KATEX_COLOR_RE.sub(r"\1", cleaned_state) if style != STYLE_CAT_LATEX and r"\color{" in cleaned_state else cleaned_state
+    inst_rules_text = str((eff_layers.get("instance") or {}).get("text") or "").strip()
+    raw_inst_rules = str(inst.get("rules_md") or "").replace("\r\n", "\n").strip()
+    inst_block = (
+        f"\n--- 当前实例专属角色与规则 (instance.rules_md · 最高优先级，高于全局规则) ---\n{inst_rules_text}"
+        if inst_rules_text
+        else ""
+    )
+    prefs_block = ("\n--- 全局偏好与红线 (preferences.md) ---\n" + prefs_text) if prefs_text else ""
+    base_rule_blocks = ([prefs_block] if prefs_block else []) + hls.format_recovery_layers(
+        eff_layers, include_instance_rules=False,
+    )
+
+    injected = _normalize_injected_text(state_text, style) if state_text else ""
+    state_block = ""
+    include_inst_rules = bool(inst_block)
+    if injected:
         from core.context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context, estimate_tokens
 
         raw_budget = os.environ.get("DEV_LEAD_CONTEXT_BUDGET", "").strip()
         total_budget = int(raw_budget) if raw_budget.isdigit() and int(raw_budget) >= 200 else DEFAULT_TOKEN_BUDGET
         state_tokens = estimate_tokens(injected)
-        preamble_tokens = estimate_tokens("\n".join(lines))
-        # When `state.md` is large or would push the recovery anchor over budget, switch to the
-        # hard-budgeted 6-section context builder with explicit CLI pagination notices.
+        state_has_full_inst = bool(inst_block) and _state_contains_instance_rules(
+            injected, inst_rules_text, raw_inst_rules, style,
+        )
+        candidate_rule_blocks = (
+            base_rule_blocks if state_has_full_inst else ([inst_block, *base_rule_blocks] if inst_block else base_rule_blocks)
+        )
+        preamble_tokens = estimate_tokens("\n".join([*lines, *candidate_rule_blocks]))
+        # Decide standalone `instance.rules_md` injection against the *actual* injected block:
+        # budget summary mode never injects full `state.md`, so always inject full `instance.rules_md` ahead of global prefs.
         if state_tokens > 900 or (preamble_tokens + state_tokens) > total_budget:
+            include_inst_rules = bool(inst_block)
+            eff_rule_blocks = [inst_block, *base_rule_blocks] if include_inst_rules else base_rule_blocks
+            preamble_tokens = estimate_tokens("\n".join([*lines, *eff_rule_blocks]))
             rem_budget = max(400, min(total_budget, total_budget - min(preamble_tokens, total_budget - 400)))
+            # Full `instance.rules_md` is already injected verbatim above; omit duplicate L4 lines inside the
+            # tight summary budget so identity, active tasks, decisions, and memories keep full room.
+            summary_layers = (
+                {**eff_layers, "instance": {**(eff_layers.get("instance") or {}), "text": ""}}
+                if include_inst_rules
+                else eff_layers
+            )
             ctx_pkg = build_recovery_context(
                 conn,
                 home,
@@ -375,12 +423,19 @@ def build_recovery_message(
                 cwd=ev.cwd,
                 purpose=reason,
                 token_budget=rem_budget,
-                layers=eff_layers,
+                layers=summary_layers,
                 health=health,
             )
-            lines.append(f"\n--- 当前实例预算摘要 ({lead} · 完整投影见 {state_path}) ---\n" + ctx_pkg["text"])
+            state_block = f"\n--- 当前实例预算摘要 ({lead} · 完整投影见 {state_path}) ---\n" + ctx_pkg["text"]
         else:
-            lines.append(f"\n--- 当前实例只读投影 ({lead}/state.md) ---\n" + injected)
+            include_inst_rules = bool(inst_block) and not state_has_full_inst
+            state_block = f"\n--- 当前实例只读投影 ({lead}/state.md) ---\n" + injected
+
+    if include_inst_rules and inst_block:
+        lines.append(inst_block)
+    lines.extend(base_rule_blocks)
+    if state_block:
+        lines.append(state_block)
     return "\n".join(lines)
 
 

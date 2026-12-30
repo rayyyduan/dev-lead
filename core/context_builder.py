@@ -138,22 +138,25 @@ def _fit_lines_with_notice(
         trimmed, _ = _truncate_text_to_tokens(body, budget)
         return trimmed, 0
 
+    compact_tpl = "- …（省略了 {n} 条）"
+    eff_tpl = compact_tpl if estimate_tokens(notice_template.format(n=len(items))) > max(16, budget // 4) else notice_template
+
     kept: list[str] = []
     total = len(items)
     for idx, raw_item in enumerate(items):
         remaining_after = total - (idx + 1)
         cand_lines = [header, *kept, raw_item]
         if remaining_after > 0:
-            cand_lines.append(notice_template.format(n=remaining_after))
+            cand_lines.append(eff_tpl.format(n=remaining_after))
         cand_text = "\n".join(cand_lines)
         if estimate_tokens(cand_text) <= budget:
             kept.append(raw_item)
             continue
         # If first item itself is too long, trim just this item while reserving space for notice.
         if not kept:
-            notice = notice_template.format(n=max(1, total - 1)) if total > 1 else ""
+            notice = eff_tpl.format(n=max(1, total - 1)) if total > 1 else ""
             overhead = estimate_tokens(header + "\n" + (f"\n{notice}" if notice else ""))
-            avail = max(12, budget - overhead - 2)
+            avail = max(8, budget - overhead - 2)
             clipped, _ = _truncate_text_to_tokens(raw_item, avail)
             if clipped:
                 kept.append(clipped + "…")
@@ -162,11 +165,11 @@ def _fit_lines_with_notice(
     omitted = max(0, total - len(kept))
     out_lines = [header, *kept]
     if omitted > 0:
-        out_lines.append(notice_template.format(n=omitted))
+        out_lines.append(eff_tpl.format(n=omitted))
     text = "\n".join(out_lines)
     if estimate_tokens(text) > budget:
-        notice_line = notice_template.format(n=max(1, omitted)) if omitted > 0 else ""
-        if notice_line and estimate_tokens(header + "\n" + notice_line) <= budget:
+        notice_line = eff_tpl.format(n=total)
+        if estimate_tokens(header + "\n" + notice_line) <= budget:
             text = header + "\n" + notice_line
             omitted = total
         else:
@@ -174,13 +177,38 @@ def _fit_lines_with_notice(
     return text, omitted
 
 
-def _scale_section_caps(token_budget: int) -> dict[str, int]:
+def _scale_section_caps(token_budget: int, *, banner_tokens: int = 40, min_rules_budget: int = 0) -> dict[str, int]:
     eff_budget = max(120, int(token_budget))
     default_sum = sum(DEFAULT_SECTION_CAPS.values())
-    if eff_budget >= default_sum + 100:
-        return dict(DEFAULT_SECTION_CAPS)
-    ratio = max(0.05, (eff_budget - 40) / float(default_sum))
-    return {k: max(20, int(v * ratio)) for k, v in DEFAULT_SECTION_CAPS.items()}
+    avail = max(120, eff_budget - max(24, banner_tokens))
+    if eff_budget > DEFAULT_TOKEN_BUDGET:
+        scale_avail = max(default_sum, eff_budget - DEFAULT_MEMORY_TOKEN_BUDGET - max(24, banner_tokens))
+        ratio = scale_avail / float(default_sum)
+        caps = {k: max(20, int(v * ratio)) for k, v in DEFAULT_SECTION_CAPS.items()}
+    elif eff_budget >= default_sum + 100:
+        caps = dict(DEFAULT_SECTION_CAPS)
+    else:
+        ratio = max(0.05, avail / float(default_sum))
+        caps = {k: max(20, int(v * ratio)) for k, v in DEFAULT_SECTION_CAPS.items()}
+
+    if min_rules_budget > caps["rules"]:
+        caps["rules"] = min(min_rules_budget, max(caps["rules"], int(avail * 0.55)))
+        other_keys = [k for k in SECTION_ORDER if k != "rules"]
+        id_floor = 40 if avail >= 240 else 20
+        other_sum = sum(caps[k] for k in other_keys)
+        other_avail = max(id_floor + (len(other_keys) - 1) * 20, avail - caps["rules"])
+        if other_sum > other_avail:
+            scale = other_avail / float(other_sum)
+            if int(caps["identity"] * scale) < id_floor:
+                caps["identity"] = id_floor
+                rem_keys = [k for k in other_keys if k != "identity"]
+                rem_scale = max(0.05, (other_avail - id_floor) / float(sum(caps[k] for k in rem_keys)))
+                for k in rem_keys:
+                    caps[k] = max(20, int(caps[k] * rem_scale))
+            else:
+                for k in other_keys:
+                    caps[k] = max(20, int(caps[k] * scale))
+    return caps
 
 
 def _build_identity_items(inst: dict[str, Any], lead_name: str, session_id: str, purpose: str, cli: str) -> list[str]:
@@ -200,20 +228,21 @@ def _build_identity_items(inst: dict[str, Any], lead_name: str, session_id: str,
 
 def _build_rules_items(layers: dict[str, Any]) -> list[str]:
     items: list[str] = []
+    # Highest specificity first so L4 instance rules are never squeezed out by L1 global preferences.
     sources = (
-        ("L1 全局", (layers.get("preferences") or {}).get("text") or ""),
-        ("L2 本机", (layers.get("local") or {}).get("text") or ""),
-        ("L2.5 项目个人", (layers.get("project") or {}).get("text") or ""),
-        ("L3 仓库共享", ((layers.get("repo") or {}).get("shared") or {}).get("text") or ""),
-        ("L3 仓库个人", ((layers.get("repo") or {}).get("local") or {}).get("text") or ""),
         ("L4 实例专属", (layers.get("instance") or {}).get("text") or ""),
+        ("L3 仓库个人", ((layers.get("repo") or {}).get("local") or {}).get("text") or ""),
+        ("L3 仓库共享", ((layers.get("repo") or {}).get("shared") or {}).get("text") or ""),
+        ("L2.5 项目个人", (layers.get("project") or {}).get("text") or ""),
+        ("L2 本机", (layers.get("local") or {}).get("text") or ""),
+        ("L1 全局", (layers.get("preferences") or {}).get("text") or ""),
     )
     for label, text in sources:
         for raw_line in str(text).splitlines():
             clean = raw_line.strip()
-            if not clean or clean.startswith("#") or clean.startswith(">") or clean.startswith("```"):
+            if not clean or clean.startswith("#") or clean.startswith("```") or (clean.startswith(">") and label != "L4 实例专属"):
                 continue
-            line_body = clean.lstrip("-* ").strip()
+            line_body = clean.lstrip(">-* ").strip()
             if line_body:
                 items.append(f"- [{label}] {line_body[:140]}")
     return items
@@ -361,12 +390,8 @@ def _recall_memory_section(
     header = _SECTION_TITLES["memories"]
     header_tokens = estimate_tokens(header + "\n")
     res = search_memories(
-        conn,
-        query,
-        project_id=project_id,
-        lead_name=lead_name,
-        limit=5,
-        token_budget=max(32, eff_cap - header_tokens - 10),
+        conn, query, project_id=project_id, lead_name=lead_name,
+        limit=5, token_budget=max(32, eff_cap - header_tokens - 10),
     )
     items = [str(item.get("renderedLine") or "").strip() for item in (res.get("items") or []) if item.get("renderedLine")]
     if not items:
@@ -398,58 +423,43 @@ def build_recovery_context(
     if health is not None:
         eff_health = health
     else:
-        health_evaluator = get_health_evaluator()
-        eff_health = (
-            health_evaluator(conn, home_path, lead_name, emit_stalled_events=False)
-            if callable(health_evaluator)
-            else {"tasks": [], "alertCount": 0}
-        )
+        ev_fn = get_health_evaluator()
+        eff_health = ev_fn(conn, home_path, lead_name, emit_stalled_events=False) if callable(ev_fn) else {"tasks": [], "alertCount": 0}
 
     active_tasks = list_tasks(conn, lead_name, status="active")
     done_tasks = list_tasks(conn, lead_name, status="done")
     pending_decisions = list_decisions(conn, lead_name, status="pending")
-    summaries_reader = get_recent_summaries_reader()
-    summaries = (
-        summaries_reader(home_path, lead_name, limit=12)
-        if callable(summaries_reader)
-        else _fallback_recent_summaries(home_path, lead_name, limit=12)
-    )
+    sum_fn = get_recent_summaries_reader()
+    summaries = sum_fn(home_path, lead_name, limit=12) if callable(sum_fn) else _fallback_recent_summaries(home_path, lead_name, limit=12)
     health_by_id = {str(t.get("id") or ""): t for t in (eff_health.get("tasks") or [])}
 
     cli = _cli_base(home_path)
-    caps = _scale_section_caps(eff_budget)
+    banner = f"[dev-lead 预算上下文 | 实例={lead_name} | 预算<={eff_budget} tokens]"
+    rule_items = _build_rules_items(eff_layers)
+    rules_notice_tpl = f"- …（省略了 {{n}} 条规则，可用 `{cli} context build --lead {lead_name} --budget 4000` 或查看规则文件分页查看）"
+    l4_items = [it for it in rule_items if it.startswith("- [L4 实例专属] ")]
+    l4_need = 0
+    if l4_items:
+        l4_raw = estimate_tokens(_SECTION_TITLES["rules"] + "\n" + "\n".join(l4_items))
+        if len(rule_items) > len(l4_items):
+            v_cost = estimate_tokens(rules_notice_tpl.format(n=len(rule_items)))
+            l4_need = l4_raw + (v_cost + 4 if v_cost <= (l4_raw + v_cost + 4) // 4 else 16)
+        else:
+            l4_need = l4_raw + 4
+    caps = _scale_section_caps(eff_budget, banner_tokens=estimate_tokens(banner) + 12, min_rules_budget=l4_need)
 
     section_specs: list[tuple[str, list[str], str]] = [
-        (
-            "identity",
-            _build_identity_items(inst, lead_name, session_id, purpose, cli),
-            f"- …（省略了 {{n}} 条身份信息，可用 `{cli} instance get --name {lead_name}` 分页查看）",
-        ),
-        (
-            "rules",
-            _build_rules_items(eff_layers),
-            f"- …（省略了 {{n}} 条规则，可用 `{cli} context build --lead {lead_name} --budget 4000` 或查看规则文件分页查看）",
-        ),
-        (
-            "active_tasks",
-            _build_active_task_items(active_tasks, health_by_id),
-            f"- …（省略了 {{n}} 条活跃任务，可用 `{cli} task list --lead {lead_name} --status active` 分页查看）",
-        ),
-        (
-            "decisions_and_blockers",
-            _build_decision_blocker_items(pending_decisions, eff_health),
-            f"- …（省略了 {{n}} 条待决定/阻塞项，可用 `{cli} decision list --lead {lead_name} --status pending` 分页查看）",
-        ),
-        (
-            "recent_conclusions",
-            _build_conclusion_items(inst, done_tasks, summaries),
-            f"- …（省略了 {{n}} 条近期结论，可用 `{cli} task list --lead {lead_name} --status done` 分页查看）",
-        ),
-        (
-            "evidence_index",
-            _build_evidence_items(conn, lead_name, summaries),
-            f"- …（省略了 {{n}} 条证据索引，可用 `{cli} events list --lead {lead_name}` / `task receipt` 分页查看）",
-        ),
+        ("identity", _build_identity_items(inst, lead_name, session_id, purpose, cli),
+         f"- …（省略了 {{n}} 条身份信息，可用 `{cli} instance get --name {lead_name}` 分页查看）"),
+        ("rules", rule_items, rules_notice_tpl),
+        ("active_tasks", _build_active_task_items(active_tasks, health_by_id),
+         f"- …（省略了 {{n}} 条活跃任务，可用 `{cli} task list --lead {lead_name} --status active` 分页查看）"),
+        ("decisions_and_blockers", _build_decision_blocker_items(pending_decisions, eff_health),
+         f"- …（省略了 {{n}} 条待决定/阻塞项，可用 `{cli} decision list --lead {lead_name} --status pending` 分页查看）"),
+        ("recent_conclusions", _build_conclusion_items(inst, done_tasks, summaries),
+         f"- …（省略了 {{n}} 条近期结论，可用 `{cli} task list --lead {lead_name} --status done` 分页查看）"),
+        ("evidence_index", _build_evidence_items(conn, lead_name, summaries),
+         f"- …（省略了 {{n}} 条证据索引，可用 `{cli} events list --lead {lead_name}` / `task receipt` 分页查看）"),
     ]
 
     sections: dict[str, dict[str, Any]] = {}
@@ -459,37 +469,20 @@ def build_recovery_context(
     for sec_key, sec_items, notice_tpl in section_specs:
         cap = caps[sec_key]
         text, omitted = _fit_lines_with_notice(_SECTION_TITLES[sec_key], sec_items, cap, notice_tpl)
-        toks = estimate_tokens(text)
-        sections[sec_key] = {
-            "budget": cap,
-            "tokens": toks,
-            "omitted": omitted,
-            "text": text,
-        }
+        sections[sec_key] = {"budget": cap, "tokens": estimate_tokens(text), "omitted": omitted, "text": text}
         omitted_counts[sec_key] = omitted
         rendered_parts.append(text)
 
     # On-demand structured memory recall (strictly <= 500 tokens and within remaining total budget).
-    banner = f"[dev-lead 预算上下文 | 实例={lead_name} | 预算<={eff_budget} tokens]"
     used_tokens = estimate_tokens(banner + "\n\n" + "\n\n".join(rendered_parts))
     avail_mem_budget = min(int(memory_budget), DEFAULT_MEMORY_TOKEN_BUDGET, max(0, eff_budget - used_tokens - 8))
     mem_query = _derive_memory_query(inst, active_tasks, pending_decisions, explicit_query=query)
     proj_id = str((eff_layers.get("project") or {}).get("projectId") or "")
     mem_text, mem_tokens, mem_omitted = _recall_memory_section(
-        conn,
-        lead_name=lead_name,
-        project_id=proj_id,
-        query=mem_query,
-        budget=avail_mem_budget,
-        cli=cli,
+        conn, lead_name=lead_name, project_id=proj_id, query=mem_query, budget=avail_mem_budget, cli=cli,
     )
     if mem_text:
-        sections["memories"] = {
-            "budget": avail_mem_budget,
-            "tokens": mem_tokens,
-            "omitted": mem_omitted,
-            "text": mem_text,
-        }
+        sections["memories"] = {"budget": avail_mem_budget, "tokens": mem_tokens, "omitted": mem_omitted, "text": mem_text}
         omitted_counts["memories"] = mem_omitted
         rendered_parts.append(mem_text)
 
@@ -519,10 +512,4 @@ def build_recovery_context(
     }
 
 
-__all__ = [
-    "DEFAULT_SECTION_CAPS",
-    "DEFAULT_TOKEN_BUDGET",
-    "SECTION_ORDER",
-    "build_recovery_context",
-    "estimate_tokens",
-]
+__all__ = ["DEFAULT_SECTION_CAPS", "DEFAULT_TOKEN_BUDGET", "SECTION_ORDER", "build_recovery_context", "estimate_tokens"]
