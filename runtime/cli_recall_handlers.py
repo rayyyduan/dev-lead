@@ -1,7 +1,7 @@
 """CLI subparsers and handlers for `transcript`.
 
 Subcommands:
-  - `core/cli.py transcript (sync|search|read|precheck)`
+  - `runtime/cli.py transcript (sync|search|read|precheck)`
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -12,16 +12,16 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
-from .extensions import (
+from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
+from core.extensions import (
     DEFAULT_POINTER_TOKEN_BUDGET as POINTER_TOKEN_BUDGET,
     DEFAULT_TRANSCRIPT_MAX_BYTES as TRANSCRIPT_DEFAULT_MAX_BYTES,
     DEFAULT_TRANSCRIPT_TIME_BUDGET_MS as DEFAULT_TIME_BUDGET_MS,
     require_recall_provider,
 )
-from .memory_guard import redact_sensitive_obj
-from .schema import open_db
-from .utils import DEFAULT_HARNESS
+from core.memory_guard import redact_sensitive_obj
+from core.schema import open_db
+from core.utils import DEFAULT_HARNESS
 
 
 def register_recall_subparsers(

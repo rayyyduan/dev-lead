@@ -110,9 +110,9 @@ is_launchd_managed() {
 
 cli_status() {
   if [ -n "${SOCKET_PATH}" ]; then
-    "${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service status --socket "${SOCKET_PATH}"
+    "${PYTHON_BIN}" "${REPO_DIR}/runtime/cli.py" --home "${DEV_LEAD_HOME_DIR}" service status --socket "${SOCKET_PATH}"
   else
-    "${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service status
+    "${PYTHON_BIN}" "${REPO_DIR}/runtime/cli.py" --home "${DEV_LEAD_HOME_DIR}" service status
   fi
 }
 
@@ -222,7 +222,7 @@ cmd_stop() {
       wait_for_pid_exit "${old_pid}" || true
     fi
     if is_running; then
-      "${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop >/dev/null 2>&1 || true
+      "${PYTHON_BIN}" "${REPO_DIR}/runtime/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop >/dev/null 2>&1 || true
       if [ -n "${old_pid}" ]; then
         wait_for_pid_exit "${old_pid}" || true
       fi
@@ -237,9 +237,9 @@ cmd_stop() {
     fallback_pid="$(tr -dc '0-9' < "${PID_FILE}" 2>/dev/null || true)"
   fi
   if [ -n "${SOCKET_PATH}" ]; then
-    stop_out="$("${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop --socket "${SOCKET_PATH}")"
+    stop_out="$("${PYTHON_BIN}" "${REPO_DIR}/runtime/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop --socket "${SOCKET_PATH}")"
   else
-    stop_out="$("${PYTHON_BIN}" "${REPO_DIR}/core/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop)"
+    stop_out="$("${PYTHON_BIN}" "${REPO_DIR}/runtime/cli.py" --home "${DEV_LEAD_HOME_DIR}" service stop)"
   fi
   printf '%s\n' "${stop_out}"
   if [ -n "${old_pid}" ]; then

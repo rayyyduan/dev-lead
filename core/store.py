@@ -88,11 +88,9 @@ def append_event(
 ) -> dict[str, Any]:
     ev = _append_event_raw(conn, home, lead_name, event_type, payload, ts_ms=ts_ms, bump=bump)
     if not conn.in_transaction:
-        try:
-            from .plugins.pump import trigger_async_pump
-            trigger_async_pump(home, conn=conn)
-        except Exception:
-            pass
+        from .extensions import trigger_async_pump_if_registered
+
+        trigger_async_pump_if_registered(home, conn=conn)
     return ev
 
 
@@ -702,11 +700,9 @@ def complete_task(
         if project:
             schedule_projection(conn, home, updated_dict["lead_name"])
     if updated_dict is not None and not conn.in_transaction:
-        try:
-            from .plugins.pump import trigger_async_pump
-            trigger_async_pump(home, conn=conn)
-        except Exception:
-            pass
+        from .extensions import trigger_async_pump_if_registered
+
+        trigger_async_pump_if_registered(home, conn=conn)
     return updated_dict
 
 

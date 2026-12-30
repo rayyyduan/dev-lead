@@ -1,4 +1,4 @@
-"""CLI subcommand registration and handlers for `core/cli.py plugin <action>` and `core/cli.py x <cmd>`.
+"""CLI subcommand registration and handlers for `runtime/cli.py plugin <action>` and `runtime/cli.py x <cmd>`.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -37,7 +37,7 @@ def register_plugin_subparser(
     sub: argparse._SubParsersAction[argparse.ArgumentParser],
     home_parent: argparse.ArgumentParser,
 ) -> None:
-    """Attach `plugin <action>` and `x <cmd> [args...]` subcommands onto `core/cli.py`."""
+    """Attach `plugin <action>` and `x <cmd> [args...]` subcommands onto `runtime/cli.py`."""
     p_root = sub.add_parser("plugin", parents=[home_parent], help="Manage microkernel plugins.")
     psub = p_root.add_subparsers(dest="plugin_action", required=True)
 
@@ -102,7 +102,7 @@ def register_plugin_subparser(
 
 
 def handle_plugin_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    """Dispatch `core/cli.py plugin <action>` commands."""
+    """Dispatch `runtime/cli.py plugin <action>` commands."""
     action = str(getattr(args, "plugin_action", "") or "")
     if action == "list":
         items = list_plugins(home, status=args.status, source_layer=args.source_layer)
@@ -144,7 +144,7 @@ def handle_plugin_command(home: Path, args: argparse.Namespace) -> dict[str, Any
 
 
 def handle_plugin_extension_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    """Dispatch `core/cli.py x <cmd> [args...]` to enabled plugin `cliCommands`."""
+    """Dispatch `runtime/cli.py x <cmd> [args...]` to enabled plugin `cliCommands`."""
     extra = list(getattr(args, "cmd_args", None) or [])
     if extra and extra[0] == "--":
         extra = extra[1:]

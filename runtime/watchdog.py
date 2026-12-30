@@ -16,9 +16,9 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .store import append_event, list_decisions, list_tasks
-from .task_titles import normalize_short_title
-from .utils import is_valid_instance_name, jloads, now_ms, parse_timestamp_ms, resolve_home
+from core.store import append_event, list_decisions, list_tasks
+from core.task_titles import normalize_short_title
+from core.utils import is_valid_instance_name, jloads, now_ms, parse_timestamp_ms, resolve_home
 
 DEFAULT_STALL_MINUTES = 25
 DEFAULT_STALL_THRESHOLD_MS = DEFAULT_STALL_MINUTES * 60 * 1000

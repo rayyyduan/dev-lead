@@ -24,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core import utils as cu  # noqa: E402
+import runtime  # noqa: E402
 
 if TYPE_CHECKING:
     import sqlite3
@@ -205,7 +206,7 @@ def _run_compact(
     manual_bind: bool, pending_boundary_consume: bool = False,
 ) -> str:
     hm, hls = _hm(), _hls()
-    health, inst = core.evaluate_instance_health(conn, home, lead, emit_stalled_events=True), (core.get_instance(conn, lead) or {})
+    health, inst = runtime.evaluate_instance_health(conn, home, lead, emit_stalled_events=True), (core.get_instance(conn, lead) or {})
     prefs_path, prefs_text, prefs_hash = hm.ensure_prefs(home)
     layers = core.collect_rule_layers(
         home, cwd=ev.cwd, instance=inst, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
@@ -251,7 +252,7 @@ def _notify_turn_guard_reset(
         _DEFAULT_TRACKER.reset_turn(lead, session_id, turn_key)
         sock_path = home / "dev-lead.sock"
         if sock_path.exists():
-            from core.service import send_service_request
+            from runtime.service import send_service_request
             send_service_request(
                 home,
                 {"op": "turn_guard_reset", "lead_name": lead, "session_id": session_id, "turn_key": turn_key},
@@ -493,7 +494,7 @@ def _handle_pre_turn(
             already_confirmed = bool(binding and binding.get("renamed_for") == target)
             title_synced = (not already_confirmed) and bool(ev.session_title and ev.session_title == title)
             needs_rename = not (already_confirmed or title_synced)
-            health = core.evaluate_instance_health(conn, home, target, emit_stalled_events=True)
+            health = runtime.evaluate_instance_health(conn, home, target, emit_stalled_events=True)
             layers = core.collect_rule_layers(
                 home, cwd=ev.cwd, instance=existing, prefs_path=prefs_path, prefs_text=prefs_text, prefs_hash=prefs_hash,
             )
@@ -540,7 +541,7 @@ def _handle_pre_turn(
             if compacted:
                 hs["last_checkpoint_step"] = scan["max_checkpoint_step"]
                 compacted = False
-        health = core.evaluate_instance_health(conn, home, bound, emit_stalled_events=True)
+        health = runtime.evaluate_instance_health(conn, home, bound, emit_stalled_events=True)
 
         if manual_bind and not compacted:
             hs.update({
@@ -572,7 +573,7 @@ def _handle_pre_turn(
                     parts = "、".join(f"`{t['taskId']}` -> `{t['readySummaryFile']}`" for t in newly)
                     msgs.append(f"[dev-lead 任务结果待验收 | 实例={bound}] 在途任务简报刚刚落盘：{parts}。请只读 ≤8 行简报核收并通过 `core/cli.py task` 更新状态。")
                 try:
-                    from core.plugins.store_state import query_ui_state_by_slot
+                    from runtime.plugins.store_state import query_ui_state_by_slot
                     alert_rows = [
                         r for r in query_ui_state_by_slot(conn, only_enabled=True)
                         if str(r.get("severity") or "").lower() in ("warn", "danger", "high")

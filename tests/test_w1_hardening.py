@@ -21,12 +21,13 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
+import runtime  # noqa: E402
 from core import utils as cu  # noqa: E402
 from core.errors import GateSecurityError  # noqa: E402
-from core.plugins import apply_plugin_effects, list_plugins, pump_events, sync_plugins  # noqa: E402
-from core.router import intake_in_tx  # noqa: E402
+from runtime.plugins import apply_plugin_effects, list_plugins, pump_events, sync_plugins  # noqa: E402
+from runtime.router import intake_in_tx  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 HOOK_PATH = REPO_ROOT / "hooks" / "dev-lead-hook.py"
 INSTALLER_PATH = REPO_ROOT / "plugins" / "harnesses" / "installer.py"
 BUILTIN_DIR = REPO_ROOT / "plugins" / "builtin"
@@ -100,7 +101,7 @@ class TestW1Hardening(unittest.TestCase):
         finally:
             conn.close()
 
-        res = core.dispatch_to_lead(
+        res = runtime.dispatch_to_lead(
             self.home, "boss", "build", "调查公司大仓最近构建速度变慢的原因",
             body="明天下午给我结论",
         )
@@ -127,7 +128,7 @@ class TestW1Hardening(unittest.TestCase):
             self.assertEqual(dispatched[0]["taskId"], res["task_id"])
 
             # Existing task_id on same lead reuses that task instead of creating a duplicate
-            res2 = core.dispatch_to_lead(
+            res2 = runtime.dispatch_to_lead(
                 self.home, "boss", "build", "补充排查链接耗时", task_id=res["task_id"],
             )
             self.assertEqual(res2["task_id"], res["task_id"])
@@ -158,7 +159,7 @@ class TestW1Hardening(unittest.TestCase):
         try:
             core.upsert_instance(conn, self.home, "pay", scope="支付")
             # 1) CLI intake via full GitHub URL, then plugin effects.intake via owner/repo#123 -> deduped!
-            r1 = core.intake(self.home, "https://github.com/acme/pay/issues/123", "修复扣款重复", target_lead="pay")
+            r1 = runtime.intake(self.home, "https://github.com/acme/pay/issues/123", "修复扣款重复", target_lead="pay")
             self.assertFalse(r1["deduped"])
             self.assertEqual(r1["ext_ref"], "github:acme/pay#123")
 
@@ -352,10 +353,10 @@ class TestW1Hardening(unittest.TestCase):
                 core.complete_task(conn, self.home, t1["id"])
                 # 3) evaluate_instance_health(..., emit_stalled_events=True) emits `task_stalled` ONCE (anti-spam!)
                 t_stall = core.create_task(conn, self.home, "ops", "超时构建任务", code="T2", started_at_ms=1_000_000)
-                core.evaluate_instance_health(
+                runtime.evaluate_instance_health(
                     conn, self.home, "ops", now_ms_val=3_000_000, stall_threshold_ms=1_500_000, emit_stalled_events=True,
                 )
-                core.evaluate_instance_health(
+                runtime.evaluate_instance_health(
                     conn, self.home, "ops", now_ms_val=3_060_000, stall_threshold_ms=1_500_000, emit_stalled_events=True,
                 )
                 ev_types = [e["type"] for e in core.list_events(conn, "ops", limit=20)]
@@ -463,16 +464,24 @@ class TestW1Hardening(unittest.TestCase):
         self.assertEqual(err5["errorCode"], "PLUGIN_UNAVAILABLE")
 
     def test_7_lazy_imports_cached_normalize_harness_and_readonly_empty_drain(self) -> None:
-        # 1) Importing `core` in fresh process does NOT eagerly load `core.plugins`, `plugins.extensions.sync`, or `core.watchdog`
+        # 1) Importing `core` in fresh process does NOT eagerly load `runtime`, `runtime.plugins`, `plugins.extensions.sync`, or `runtime.watchdog`
         proc = subprocess.run(
             [
                 sys.executable, "-B", "-c",
-                "import json, sys, core; print(json.dumps({m: (m in sys.modules) for m in ('core.plugins', 'plugins.extensions.sync', 'core.watchdog')}))",
+                "import json, sys, core; print(json.dumps({m: (m in sys.modules) for m in ('runtime', 'runtime.plugins', 'plugins.extensions.sync', 'runtime.watchdog')}))",
             ],
             cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
         )
         loaded = json.loads(proc.stdout)
-        self.assertEqual(loaded, {"core.plugins": False, "plugins.extensions.sync": False, "core.watchdog": False})
+        self.assertEqual(loaded, {"runtime": False, "runtime.plugins": False, "plugins.extensions.sync": False, "runtime.watchdog": False})
+
+        # 1b) Zero-downtime `core/cli.py` trampoline forwards seamlessly to `runtime/cli.py`
+        tramp = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "core" / "cli.py"), "--home", str(self.home), "doctor"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
+        )
+        tramp_res = json.loads(tramp.stdout)
+        self.assertTrue(tramp_res.get("ok"), tramp_res)
 
         # 2) `normalize_harness` resolves builtin aliases via static map without scanning disk
         with mock.patch.object(cu, "collect_harness_specs", side_effect=AssertionError("should not scan disk")):

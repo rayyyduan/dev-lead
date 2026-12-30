@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError  # noqa: E402
-from core.mcp_server import DevLeadMCPServer  # noqa: E402
+from runtime.mcp_server import DevLeadMCPServer  # noqa: E402
 from core.memory import (  # noqa: E402
     add_memory,
     audit_memories,
@@ -44,7 +44,7 @@ from core.schema import open_db  # noqa: E402
 from core.store import create_task, list_outbox_events, upsert_instance  # noqa: E402
 from plugins.extensions.recall import sync_transcript_file  # noqa: E402
 
-CLI_PY = REPO_ROOT / "core" / "cli.py"
+CLI_PY = REPO_ROOT / "runtime" / "cli.py"
 
 
 def _run_cli(home: Path, *argv: str) -> subprocess.CompletedProcess[str]:
@@ -453,7 +453,7 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
             self.assertTrue(callable(getattr(recall_ext, attr)), f"plugins.extensions.recall.{attr} must be exported")
 
     def test_p1_1_mcp_null_and_non_bool_cannot_bypass_safe_defaults(self) -> None:
-        from core.mcp_recall_tools import handle_recall_tool
+        from runtime.mcp_recall_tools import handle_recall_tool
 
         # exclude_current: None MUST keep excluding current session (sess-cur-2).
         is_err_ex, sr_null = self._rpc_call_tool(

@@ -70,26 +70,15 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "infer_policy_action": (".policy", "infer_policy_action"),
     "merge_policies": (".policy", "merge_policies"),
     "parse_policy_document": (".policy", "parse_policy_document"),
-    # service
-    "DevLeadServiceServer": (".service", "DevLeadServiceServer"),
-    "query_service_status": (".service", "query_service_status"),
-    "send_service_request": (".service", "send_service_request"),
-    "serve_forever": (".service", "serve_forever"),
-    "socket_path_for": (".service", "socket_path_for"),
-    "stop_service": (".service", "stop_service"),
     # projection
     "is_readonly_projection_file": (".projection", "is_readonly_projection_file"),
     "render_state_markdown": (".projection", "render_state_markdown"),
     "render_state_md": (".projection", "render_state_md"),
-    # router
-    "dispatch_to_lead": (".router", "dispatch_to_lead"),
-    "format_compact_directory": (".router", "format_compact_directory"),
-    "format_meta_directory": (".router", "format_meta_directory"),
-    "handoff": (".router", "handoff"),
-    "intake": (".router", "intake"),
-    "intake_in_tx": (".router", "intake_in_tx"),
-    "list_lead_directory": (".router", "list_lead_directory"),
-    "match_leads": (".router", "match_leads"),
+    # directory
+    "format_compact_directory": (".directory", "format_compact_directory"),
+    "format_meta_directory": (".directory", "format_meta_directory"),
+    "list_lead_directory": (".directory", "list_lead_directory"),
+    "match_leads": (".directory", "match_leads"),
     # schema & utils constants
     "DB_FILENAME": (".utils", "DB_FILENAME"),
     "KERNEL_VERSION": (".utils", "KERNEL_VERSION"),
@@ -105,9 +94,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "schedule_post_commit": (".schema", "schedule_post_commit"),
     "schedule_projection": (".schema", "schedule_projection"),
     "tx": (".schema", "tx"),
-    # snapshots
-    "build_decisions_snapshot": (".snapshots", "build_decisions_snapshot"),
-    "build_overview_snapshot": (".snapshots", "build_overview_snapshot"),
     # store
     "ack_delivery": (".store", "ack_delivery"),
     "acquire_lease": (".store", "acquire_lease"),
@@ -171,15 +157,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "list_evidences": (".verification", "list_evidences"),
     "record_evidence": (".verification", "record_evidence"),
     "run_and_record_evidence": (".verification", "run_and_record_evidence"),
-    # notifications
-    "list_notifications": (".notifications", "list_notifications"),
-    "process_hub_event_for_notifications": (".notifications", "process_hub_event_for_notifications"),
-    "record_notification": (".notifications", "record_notification"),
-    "withdraw_notifications": (".notifications", "withdraw_notifications"),
-    # watchdog
-    "emit_stalled_task_events": (".watchdog", "emit_stalled_task_events"),
-    "evaluate_instance_health": (".watchdog", "evaluate_instance_health"),
-    "read_recent_summaries": (".watchdog", "read_recent_summaries"),
 }
 
 __all__ = sorted(_LAZY_EXPORTS.keys())

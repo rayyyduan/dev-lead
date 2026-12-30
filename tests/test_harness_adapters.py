@@ -590,7 +590,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertEqual(json.loads(bad.stdout), {})
 
     def test_builtin_harness_manifests_sync_and_facade_class_identity(self) -> None:
-        from core.plugins import load_manifest, sync_plugins
+        from runtime.plugins import load_manifest, sync_plugins
 
         builtin_root = REPO_ROOT / "plugins" / "builtin"
         expected_harnesses = {
@@ -708,7 +708,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         self.assertNotIn("matcher", cursor_manifest["contributes"]["harnesses"][0]["hookConfigSpec"]["events"]["preToolUse"][0])
 
     def test_virtual_fifth_harness_normalize_hook_snapshot_and_disk_user_plugin(self) -> None:
-        from core import build_decisions_snapshot, build_overview_snapshot
+        from runtime import build_decisions_snapshot, build_overview_snapshot
         from core import utils as cu
 
         # Graceful fallback for empty / unknown harnesses stays intact.

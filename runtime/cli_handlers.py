@@ -8,11 +8,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .gate import evaluate_pre_tool_use
+from core.gate import evaluate_pre_tool_use
 from .router import dispatch_to_lead, handoff, intake
-from .schema import open_db
+from core.schema import open_db
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
-from .store import (
+from core.store import (
     ack_delivery, acquire_lease, append_event, archive_task, bind_session, claim_deliveries,
     claim_owner, clear_pending_ack, complete_task, create_decision, create_task,
     delete_decision, delete_instance, delete_task, drain_inbox, enqueue_inbox,
@@ -23,8 +23,8 @@ from .store import (
     undo_decision_delivery, unsnooze_decision, update_decision, update_task,
     upsert_instance, verify_lease,
 )
-from .utils import DEFAULT_HARNESS, DEFAULT_UNDO_WINDOW_MS, format_decision_message, parse_timestamp_ms
-from .verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
+from core.utils import DEFAULT_HARNESS, DEFAULT_UNDO_WINDOW_MS, format_decision_message, parse_timestamp_ms
+from core.verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
 
 
 def _jparse(raw: str | None, default: Any) -> Any:
@@ -530,7 +530,7 @@ def _cmd_service(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_context(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    from .context_builder import build_recovery_context
+    from core.context_builder import build_recovery_context
 
     conn = open_db(home)
     try:
@@ -550,8 +550,8 @@ def _cmd_context(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_policy(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    from .policy import evaluate_policy
-    from .utils import db_path_for
+    from core.policy import evaluate_policy
+    from core.utils import db_path_for
 
     conn = open_db(home) if db_path_for(home).is_file() else None
     try:
@@ -577,7 +577,7 @@ def _cmd_policy(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     from .plugins.doctor import doctor_plugins
     from .service import query_service_status
-    from .utils import (
+    from core.utils import (
         KERNEL_VERSION,
         MIN_READER_SCHEMA_VERSION,
         SCHEMA_VERSION,

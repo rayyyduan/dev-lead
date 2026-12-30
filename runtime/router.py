@@ -11,15 +11,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .directory import (
+from core.directory import (
     format_compact_directory,
     format_meta_directory,
     list_lead_directory,
     match_leads,
 )
-from .errors import ERROR_DUPLICATE
-from .schema import bump_rev, open_db, schedule_projection, tx
-from .store import (
+from core.errors import ERROR_DUPLICATE
+from core.schema import bump_rev, open_db, schedule_projection, tx
+from core.store import (
     append_event,
     create_task,
     enqueue_inbox,
@@ -27,7 +27,7 @@ from .store import (
     get_instance,
     get_task,
 )
-from .utils import ROLE_LEAD, ROLE_META, normalize_ext_ref, now_ms, resolve_home
+from core.utils import ROLE_LEAD, ROLE_META, normalize_ext_ref, now_ms, resolve_home
 
 __all__ = [
     "dispatch_to_lead",

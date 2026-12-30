@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from core.runtime.base import (
+from runtime.drivers.base import (
     CancellationReceipt,
     ExecutionTarget,
     InvocationRequest,

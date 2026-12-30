@@ -14,12 +14,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = REPO_ROOT / "hooks" / "dev-lead-hook.py"
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
+import runtime  # noqa: E402
 
 EXPECTED_TIME_BAR = (
     r"$$\color{#5e5648}{\text{─}}\;"
@@ -271,7 +272,7 @@ class DevLeadHookE2ETest(unittest.TestCase):
         self.assertIn("handoff --ext-ref github:acme/pay#42 --from lead-b --to lead-a", d_col.get("reason", ""))
 
         # After transactional handoff to `lead-a`, dispatching `acme/pay#42` is ALLOWED!
-        core.handoff(self.home, "github:acme/pay#42", "lead-b", "lead-a")
+        runtime.handoff(self.home, "github:acme/pay#42", "lead-b", "lead-a")
         self.assertEqual(
             self._pre_tool(
                 conv_id="sess-a", art_dir=self.art_a, tool_name="invoke_subagent",
@@ -498,7 +499,7 @@ class DevLeadHookE2ETest(unittest.TestCase):
         self.assertIn(f"专属前缀：{expected_custom}", msg_old)
 
     def test_subagent_wakeup_silences_ready_and_plugin_alerts_until_next_user_input(self) -> None:
-        from core.plugins import put_plugin_ui_state, sync_plugins
+        from runtime.plugins import put_plugin_ui_state, sync_plugins
 
         # 1. Active task remains `active` across subagent wakeup -> silent on wakeup, fallback on next real user input.
         _append_jsonl(self.tr_a, {"step_index": 0, "type": "USER_INPUT", "content": "/dev-lead wake-ops"})
@@ -557,7 +558,7 @@ class DevLeadHookE2ETest(unittest.TestCase):
         )
 
         # 2. Task marked `done` by main conversation during wakeup turn -> next real USER_INPUT stays silent.
-        from core.plugins import clear_plugin_ui_state
+        from runtime.plugins import clear_plugin_ui_state
 
         conn = core.open_db(self.home)
         try:

@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from .context_builder import DEFAULT_TOKEN_BUDGET
-from .errors import ERROR_INVALID_ARGS, KernelError
-from .extensions import DEFAULT_IDLE_MINUTES
+from core.context_builder import DEFAULT_TOKEN_BUDGET
+from core.errors import ERROR_INVALID_ARGS, KernelError
+from core.extensions import DEFAULT_IDLE_MINUTES
 from .mcp_message_tools import build_message_tool_definitions
 from .mcp_recall_tools import build_recall_tool_definitions
-from .memory import DEFAULT_MEMORY_TOKEN_BUDGET
-from .utils import (
+from core.memory import DEFAULT_MEMORY_TOKEN_BUDGET
+from core.utils import (
     EVIDENCE_KINDS,
     MEMORY_KINDS,
     MEMORY_SCOPES,

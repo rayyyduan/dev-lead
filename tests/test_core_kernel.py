@@ -30,18 +30,14 @@ from core import (  # noqa: E402
     SCHEMA_VERSION,
     append_event,
     bind_session,
-    build_decisions_snapshot,
-    build_overview_snapshot,
     bump_rev,
     claim_owner,
     clear_pending_ack,
     complete_task,
     create_decision,
     create_task,
-    dispatch_to_lead,
     drain_inbox,
     enqueue_inbox,
-    evaluate_instance_health,
     evaluate_pre_tool_use,
     format_compact_directory,
     format_meta_directory,
@@ -51,8 +47,6 @@ from core import (  # noqa: E402
     get_meta,
     get_owner,
     get_session_binding,
-    handoff,
-    intake,
     is_readonly_projection_file,
     list_decisions,
     list_events,
@@ -70,8 +64,16 @@ from core import (  # noqa: E402
     update_decision,
     upsert_instance,
 )
+from runtime import (  # noqa: E402
+    build_decisions_snapshot,
+    build_overview_snapshot,
+    dispatch_to_lead,
+    evaluate_instance_health,
+    handoff,
+    intake,
+)
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
 
 def _worker_race_intake(home_str: str, ext_ref: str, target_lead: str, worker_idx: int, barrier: object, out_q: object) -> None:

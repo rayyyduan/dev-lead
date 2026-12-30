@@ -1,4 +1,4 @@
-"""CLI subcommand registration and handlers for `core/cli.py sync <action>`.
+"""CLI subcommand registration and handlers for `runtime/cli.py sync <action>`.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .extensions import require_sync_provider
+from core.extensions import require_sync_provider
 
 
 def _parse_set_value(raw: str) -> Any:
@@ -55,7 +55,7 @@ def register_sync_subparser(
     sub: argparse._SubParsersAction[argparse.ArgumentParser],
     home_parent: argparse.ArgumentParser,
 ) -> None:
-    """Attach `sync <action>` subcommands onto `core/cli.py`."""
+    """Attach `sync <action>` subcommands onto `runtime/cli.py`."""
     p_root = sub.add_parser("sync", parents=[home_parent], help="Cloud state synchronization commands.")
     ssub = p_root.add_subparsers(dest="sync_action", required=True)
 
@@ -99,7 +99,7 @@ def register_sync_subparser(
 
 
 def handle_sync_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    """Dispatch `core/cli.py sync <action>` commands."""
+    """Dispatch `runtime/cli.py sync <action>` commands."""
     sync = require_sync_provider()
     action = str(getattr(args, "sync_action", "") or "")
     if action == "backends":

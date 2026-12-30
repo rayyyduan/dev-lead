@@ -12,12 +12,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = REPO_ROOT / "hooks" / "dev-lead-hook.py"
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
+import runtime  # noqa: E402
 
 
 def _load_hook_module():
@@ -141,7 +142,7 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
 
     def test_intake_handoff_and_dispatch_anti_collision(self) -> None:
         # 1. Single Ingress `intake` auto-routes by keyword/cwd and deduplicates active `ext_ref`.
-        r1 = core.intake(
+        r1 = runtime.intake(
             self.home,
             "https://github.com/acme/web/issues/413",
             "修复分片上传 413 报错",
@@ -154,13 +155,13 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
         self.assertEqual(r1["owner_lead"], "frontend")
         self.assertEqual(r1["ext_ref"], "github:acme/web#413")
 
-        r_dup = core.intake(self.home, "github:acme/web#413", "重复工单", target_lead="backend")
+        r_dup = runtime.intake(self.home, "github:acme/web#413", "重复工单", target_lead="backend")
         self.assertTrue(r_dup["ok"])
         self.assertTrue(r_dup["deduped"])
         self.assertEqual(r_dup["owner_lead"], "frontend")
 
         # 2. Meta `dispatch_to_lead` blocks collision when `ext_ref` is actively owned by another lead.
-        col = core.dispatch_to_lead(
+        col = runtime.dispatch_to_lead(
             self.home, "director", "backend", "让后端接手 413", ext_ref="github:acme/web#413"
         )
         self.assertFalse(col["ok"])
@@ -169,7 +170,7 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
         self.assertIn("handoff", col["error"])
 
         # 3. Transactional `handoff` transfers active task cleanly from `frontend` to `backend`.
-        ho = core.handoff(self.home, "github:acme/web#413", "frontend", "backend", note="根因在服务端网关限流")
+        ho = runtime.handoff(self.home, "github:acme/web#413", "frontend", "backend", note="根因在服务端网关限流")
         self.assertTrue(ho["ok"])
         self.assertEqual((ho["from_lead"], ho["to_lead"]), ("frontend", "backend"))
 
@@ -186,7 +187,7 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
             conn.close()
 
         # 4. Meta `dispatch_to_lead` for a fresh work item delivers via SQLite inbox + audit event.
-        disp = core.dispatch_to_lead(
+        disp = runtime.dispatch_to_lead(
             self.home,
             "director",
             "backend",
@@ -255,7 +256,7 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
         self.assertNotIn("hooks/registry.py", meta_msg)
 
         # 3. Meta dispatches to `backend`, and `backend` owner consumes it atomically on next turn.
-        core.dispatch_to_lead(self.home, "boss", "backend", "修复对账超时", body="限 2 小时内定位")
+        runtime.dispatch_to_lead(self.home, "boss", "backend", "修复对账超时", body="限 2 小时内定位")
         tr_be = self.root / "art-be" / "t.jsonl"
         res_be = self.hook.process_hook_payload(
             {

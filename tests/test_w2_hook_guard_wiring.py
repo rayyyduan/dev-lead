@@ -22,7 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core.gate import evaluate_pre_tool_use  # noqa: E402
-from core.service import DevLeadServiceServer, send_service_request  # noqa: E402
+from runtime.service import DevLeadServiceServer, send_service_request  # noqa: E402
 from plugins.extensions.recall.transcript_search import POINTER_TOKEN_BUDGET, _estimate_tokens  # noqa: E402
 from plugins.extensions.recall.turn_guard import ENV_TURN_GUARD_MODE, TurnBudgetTracker  # noqa: E402
 
@@ -646,7 +646,7 @@ class TestPhase2BExtensionInversion(unittest.TestCase):
             get_sync_provider,
             unregister_turn_guard_provider,
         )
-        from core.runtime.base import get_registered_runtime_drivers
+        from runtime.drivers.base import get_registered_runtime_drivers
         from plugins.extensions import register_all_extensions
         from plugins.extensions.recall import register_recall_extension
 
@@ -676,8 +676,8 @@ class TestPhase2BExtensionInversion(unittest.TestCase):
         self.assertIsNotNone(get_default_turn_tracker())
 
     def test_p1_extension_discovery_blocks_env_rce_symlinks_and_untrusted_modules(self) -> None:
-        from core.plugins.registry import discover_extensions
-        from core.plugins.runner import (
+        from runtime.plugins.registry import discover_extensions
+        from runtime.plugins.runner import (
             _load_inproc_module,
             activate_extension_capability,
             clear_extension_activation_errors,

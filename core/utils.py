@@ -375,56 +375,59 @@ def rev_path_for(home: str | Path) -> Path:
     return resolve_home(home) / REV_FILENAME
 
 
-def is_valid_instance_name(name: str | None) -> bool:
+_SAFE_INBOUND_DIR_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+
+
+def _db_builtin_channel_inbound_dirs(conn: Any) -> frozenset[str]:
+    """Read builtin channel `inboundDir` entries directly from Layer 1 SQLite `plugins` metadata."""
+    if conn is None:
+        return frozenset()
+    try:
+        rows = conn.execute(
+            "SELECT manifest_json FROM plugins "
+            "WHERE source_layer = 'builtin' AND manifest_json LIKE '%\"inboundDir\"%'"
+        ).fetchall()
+    except Exception:
+        return frozenset()
+    found: set[str] = set()
+    for row in rows:
+        try:
+            raw = json.loads(row["manifest_json"] or "{}")
+        except (TypeError, KeyError, json.JSONDecodeError):
+            continue
+        contribs = raw.get("contributes") if isinstance(raw, dict) else None
+        channels = contribs.get("channels") if isinstance(contribs, dict) else None
+        if not isinstance(channels, list):
+            continue
+        for ch in channels:
+            if not isinstance(ch, dict):
+                continue
+            dname = str(ch.get("inboundDir") or "").strip().lower()
+            if dname and ".." not in dname and _SAFE_INBOUND_DIR_RE.match(dname):
+                found.add(dname)
+    return frozenset(found)
+
+
+def is_valid_instance_name(name: str | None, *, conn: Any = None) -> bool:
     return (
         isinstance(name, str)
         and bool(name)
         and ".." not in name
         and bool(SAFE_NAME_RE.match(name))
-        and not is_non_instance_home_entry(name)
+        and not is_non_instance_home_entry(name, conn=conn)
     )
 
 
-_BUILTIN_CHANNEL_INBOUND_DIRS_CACHE: frozenset[str] | None = None
-_SAFE_INBOUND_DIR_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
-
-
-def _builtin_channel_inbound_dirs() -> frozenset[str]:
-    """Read optional `contributes.channels[*].inboundDir` declarations from builtin manifests."""
-    global _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
-    if _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE is not None:
-        return _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
-    found: set[str] = set()
-    b_dir = _REPO_ROOT / "plugins" / "builtin"
-    if b_dir.is_dir():
-        for child in sorted(b_dir.iterdir(), key=lambda p: p.name):
-            mf = child / _PLUGIN_MANIFEST_FILENAME
-            if not child.is_dir() or child.name.startswith(".") or not mf.is_file():
-                continue
-            try:
-                raw = json.loads(mf.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            contribs = raw.get("contributes") if isinstance(raw, dict) else None
-            channels = contribs.get("channels") if isinstance(contribs, dict) else None
-            if not isinstance(channels, list):
-                continue
-            for ch in channels:
-                if not isinstance(ch, dict):
-                    continue
-                dname = str(ch.get("inboundDir") or "").strip().lower()
-                if dname and ".." not in dname and _SAFE_INBOUND_DIR_RE.match(dname):
-                    found.add(dname)
-    _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE = frozenset(found)
-    return _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
-
-
-def is_non_instance_home_entry(name: str | None) -> bool:
+def is_non_instance_home_entry(name: str | None, *, conn: Any = None) -> bool:
     """Return True when a top-level entry under `DEV_LEAD_HOME` is a shared/runtime non-instance path."""
     token_low = str(name or "").strip().lower()
     if not token_low or token_low.startswith(".") or token_low in HOME_NON_INSTANCE_ENTRIES:
         return True
-    if token_low in _builtin_channel_inbound_dirs():
+    from .extensions import get_extra_non_instance_home_entries
+
+    if token_low in get_extra_non_instance_home_entries():
+        return True
+    if conn is not None and token_low in _db_builtin_channel_inbound_dirs(conn):
         return True
     db_low = DB_FILENAME.lower()
     if token_low in (db_low, f"{db_low}-wal", f"{db_low}-shm", f"{db_low}-journal"):

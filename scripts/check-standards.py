@@ -28,8 +28,10 @@ from standards_architecture import (  # noqa: E402
     CORE_SCAN_GLOB,
     FORBIDDEN_CORE_BUSINESS_TERMS,
     FORBIDDEN_CORE_IMPORT_ROOTS,
+    FORBIDDEN_RUNTIME_IMPORT_PREFIXES,
     LEGACY_CORE_BUSINESS_TERMS,
     LEGACY_LAYER_VIOLATIONS,
+    RUNTIME_SCAN_GLOB,
     check_core_business_terms,
     check_layer_dependencies,
 )
@@ -81,6 +83,7 @@ __all__ = [
     "FILE_SIZE_SCAN_GLOBS",
     "FORBIDDEN_CORE_BUSINESS_TERMS",
     "FORBIDDEN_CORE_IMPORT_ROOTS",
+    "FORBIDDEN_RUNTIME_IMPORT_PREFIXES",
     "FORBIDDEN_STAGED_BASENAMES",
     "FORBIDDEN_STAGED_SUFFIXES",
     "HARD_SUBJECT_MAX_LEN",
@@ -93,6 +96,7 @@ __all__ = [
     "PLUGIN_MANIFEST_SCAN_GLOBS",
     "RECOMMENDED_SCOPES",
     "RECOMMENDED_SUBJECT_MAX_LEN",
+    "RUNTIME_SCAN_GLOB",
     "SEMVER_RE",
     "SERVICE_VERSION_RE",
     "TAG_SEMVER_RE",
@@ -119,7 +123,7 @@ DEFAULT_MAX_SOURCE_LINES = 1000
 
 FILE_SIZE_SCAN_GLOBS: tuple[str, ...] = (
     "core/**/*.py",
-    "core/plugins/**/*.py",
+    "runtime/**/*.py",
     "hooks/**/*.py",
     "plugins/harnesses/**/*.py",
     "plugins/extensions/**/*.py",

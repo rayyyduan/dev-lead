@@ -43,7 +43,7 @@ from core import (  # noqa: E402
     open_db,
     upsert_instance,
 )
-from core.plugins import (  # noqa: E402
+from runtime.plugins import (  # noqa: E402
     CIRCUIT_BASE_COOLDOWN_MS,
     CIRCUIT_MAX_COOLDOWN_MS,
     MANIFEST_FILENAME,
@@ -79,7 +79,7 @@ from core.plugins import (  # noqa: E402
 )
 from core.schema import CORE_DDL_STATEMENTS  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 CHECKER_PATH = REPO_ROOT / "scripts" / "check-standards.py"
 BUILTIN_DIR = REPO_ROOT / "plugins" / "builtin"
 
@@ -249,9 +249,9 @@ class TestSchemaV2AndBidirectionalGuard(unittest.TestCase):
 class TestManifestAndCompatibility(unittest.TestCase):
     def test_removed_heavy_modules_stay_deleted(self) -> None:
         for removed in ("staging", "compat", "sync_config", "sync_runner", "ui_slots"):
-            self.assertFalse((REPO_ROOT / "core" / "plugins" / f"{removed}.py").exists())
+            self.assertFalse((REPO_ROOT / "runtime" / "plugins" / f"{removed}.py").exists())
             with self.assertRaises(ModuleNotFoundError):
-                importlib.import_module(f"core.plugins.{removed}")
+                importlib.import_module(f"runtime.plugins.{removed}")
 
     def test_tolerant_unknown_fields_contributes_and_config_schema(self) -> None:
         raw = _make_manifest(
@@ -507,7 +507,7 @@ class TestRegistryDiscoveryAndTrustWall(unittest.TestCase):
         self.assertNotEqual(by_id2["ws.exec-tool"]["sha256"], by_id2["ws.exec-tool"]["trusted_sha256"])
 
     def test_sync_refreshes_builtin_permissions_without_escalating_user_plugins(self) -> None:
-        from core.plugins.effects import build_sanitized_env
+        from runtime.plugins.effects import build_sanitized_env
 
         builtin_dir = _write_plugin_dir(
             self.builtin_dir / "sync-gh",
@@ -793,7 +793,7 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
 
         # 2. Failure during open_db rolls back target_dir cleanly so subsequent install succeeds
         clean_src = _write_plugin_dir(self.root / "clean_pkg", _make_manifest("local.atomic-clean"))
-        with mock.patch("core.plugins.lifecycle.open_db", side_effect=RuntimeError("db busy")):
+        with mock.patch("runtime.plugins.lifecycle.open_db", side_effect=RuntimeError("db busy")):
             with self.assertRaisesRegex(RuntimeError, "db busy"):
                 install_plugin(self.home, clean_src, builtin_dir=self.builtin_dir)
         self.assertFalse((self.home / "plugins" / "local.atomic-clean").exists())
@@ -804,7 +804,7 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
             (dst / "half.txt").write_text("partial", encoding="utf-8")
             raise OSError("simulated disk full")
 
-        with mock.patch("core.plugins.lifecycle.shutil.copytree", side_effect=_partial_copytree):
+        with mock.patch("runtime.plugins.lifecycle.shutil.copytree", side_effect=_partial_copytree):
             with self.assertRaisesRegex(OSError, "disk full"):
                 install_plugin(self.home, clean_src, builtin_dir=self.builtin_dir)
         self.assertFalse((self.home / "plugins" / "local.atomic-clean").exists())

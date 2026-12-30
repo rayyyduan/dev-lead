@@ -1,12 +1,12 @@
 """Short-lived RPC handlers, async background dispatcher supervisor, CLI `comm`, and doctor health.
 
-Keeps `core/service.py`, `core/cli.py`, and `core/cli_handlers.py` lean while wiring:
+Keeps `runtime/service.py`, `runtime/cli.py`, and `runtime/cli_handlers.py` lean while wiring:
   - Non-blocking `MessageCenter` (`dispatch_on_write=False` in resident service mode)
   - Isolated `MessageCenterTransportServer` + dedicated background dispatcher worker pool
     (never blocking `dev-lead.sock` 8-thread hot path or HTTP channel bridge `202 Accepted`)
   - Generic plugin-governed `channel.v1` outbound deliverer (DB plugin record first, builtin manifest fallback)
   - Short-lived `comm_*` RPC handlers with strict session / `reply_token` verification
-  - `core/cli.py comm` with ops-only local admin and Fail-Closed session/token auth on `send`/`reply`
+  - `runtime/cli.py comm` with ops-only local admin and Fail-Closed session/token auth on `send`/`reply`
   - Doctor health diagnostics (never leaking tokens or secrets)
 
 Zero external dependencies — Python 3.12 standard library only.
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from core.errors import ERROR_INVALID_ARGS, KernelError
-from core.runtime.manager import RuntimeManager
+from runtime.drivers.manager import RuntimeManager
 from core.schema import open_db, tx
 from core.store import get_instance
 from core.store_comms import get_session_binding
@@ -75,7 +75,7 @@ def _parse_bool_env(name: str, *, default: bool) -> bool:
 
 def _resolve_builtin_channel_plugin_record(home: Path, plugin_id: str) -> dict[str, Any] | None:
     """Resolve an unregistered builtin `channel.v1` plugin record generically from plugin manifests."""
-    from core.plugins.registry import discover_plugins
+    from runtime.plugins.registry import discover_plugins
 
     target_pid = str(plugin_id or "").strip()
     if not target_pid:
@@ -653,7 +653,7 @@ def _json_arg(raw: str | None, default: Any) -> Any:
 
 
 def _try_uds_comm_rpc(home: Path, payload: dict[str, Any], *, socket_path: str | Path | None = None) -> dict[str, Any] | None:
-    from core.service import send_service_request, socket_path_for
+    from runtime.service import send_service_request, socket_path_for
 
     sock_p = socket_path_for(home, socket_path)
     if not sock_p.exists():
@@ -677,7 +677,7 @@ def _try_uds_comm_rpc(home: Path, payload: dict[str, Any], *, socket_path: str |
 def _resolve_cli_actor(
     home: Path, args: argparse.Namespace, *, action: str, env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Build verified RPC actor dict for `core/cli.py comm` (blocks admin spoofing on send/reply)."""
+    """Build verified RPC actor dict for `runtime/cli.py comm` (blocks admin spoofing on send/reply)."""
     src_env = os.environ if env is None else env
     env_sid, env_harness = _extract_env_session(src_env)
     arg_sid = str(getattr(args, "session_id", "") or "").strip()

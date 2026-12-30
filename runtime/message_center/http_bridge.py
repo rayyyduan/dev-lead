@@ -95,7 +95,7 @@ def discover_http_channel_bridges(
     builtin_dir: str | Path | None = None,
 ) -> list[HttpChannelBridgeConfig]:
     """Discover trusted, enabled loopback HTTP Channel Bridge specs (builtin prioritized over user)."""
-    from core.plugins.registry import discover_plugins
+    from runtime.plugins.registry import discover_plugins
 
     target_home = resolve_home(home) if home is not None else Path.home()
     scan = discover_plugins(target_home, builtin_dir=builtin_dir)

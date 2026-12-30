@@ -74,13 +74,13 @@ def run_cmd(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout: int = 90
 
 
 def run_core_cli(dl_home: Path, env: dict[str, str], *args: str, expect_ok: bool = True) -> dict[str, Any]:
-    proc = run_cmd([sys.executable, str(REPO_ROOT / "core" / "cli.py"), "--home", str(dl_home), *args], cwd=REPO_ROOT, env=env, timeout=40)
+    proc = run_cmd([sys.executable, str(REPO_ROOT / "runtime" / "cli.py"), "--home", str(dl_home), *args], cwd=REPO_ROOT, env=env, timeout=40)
     raw = (proc.stdout or proc.stderr).strip()
     parsed = json.loads(raw) if raw.startswith("{") else {"ok": proc.returncode == 0, "raw": raw}
     if expect_ok:
-        assert_true(proc.returncode == 0, f"core/cli.py {' '.join(args)} failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+        assert_true(proc.returncode == 0, f"runtime/cli.py {' '.join(args)} failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
     else:
-        assert_true(proc.returncode != 0, f"core/cli.py {' '.join(args)} unexpectedly succeeded:\n{proc.stdout}")
+        assert_true(proc.returncode != 0, f"runtime/cli.py {' '.join(args)} unexpectedly succeeded:\n{proc.stdout}")
     return parsed
 
 

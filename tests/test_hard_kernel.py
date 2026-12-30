@@ -35,7 +35,6 @@ from core import (  # noqa: E402
     compute_workspace_revision,
     create_decision,
     create_task,
-    evaluate_instance_health,
     evaluate_task_verification,
     finish_delivery,
     finish_run,
@@ -60,8 +59,9 @@ from core import (  # noqa: E402
     verify_lease,
 )
 from core.schema import CORE_DDL_STATEMENTS, INSTANCE_RULES_DDL_STATEMENTS, PLUGIN_DDL_STATEMENTS  # noqa: E402
+from runtime import evaluate_instance_health  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
 
 def _run_cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:

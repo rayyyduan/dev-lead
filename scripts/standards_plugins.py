@@ -34,7 +34,7 @@ def _load_manifest_parser():
     repo_str = str(repo_root)
     if repo_str not in sys.path:
         sys.path.insert(0, repo_str)
-    from core.plugins.manifest import ManifestError, parse_manifest
+    from runtime.plugins.manifest import ManifestError, parse_manifest
 
     return ManifestError, parse_manifest
 

@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from core.errors import KernelError
-from core.message_center import (
+from runtime.message_center import (
     ActorContext,
     ChannelDeliveryReceipt,
     ERR_AMBIGUOUS_ROUTE,
@@ -39,7 +39,7 @@ from core.message_center import (
     SendRequest,
     save_comm_policy,
 )
-from core.message_center.store import (
+from runtime.message_center.store import (
     claim_delivery_by_id,
     get_delivery,
     get_invocation,
@@ -49,7 +49,7 @@ from core.message_center.store import (
     list_runtime_records,
     transition_delivery,
 )
-from core.runtime import (
+from runtime.drivers import (
     ExecutionTarget,
     InvocationStatus,
     RuntimeDriver,
@@ -504,7 +504,7 @@ class TestMessageCenterDomain(unittest.TestCase):
         self.assertEqual(ctx_bud.exception.error_code, ERR_BUDGET_EXCEEDED)
 
         # Verify invocation budget enforcement (maxRootInvocations=1).
-        from core.message_center import enforce_invocation_budget
+        from runtime.message_center import enforce_invocation_budget
 
         enforce_invocation_budget(self.conn, root_id=b0.root_id, policy={"budgets": {"maxRootInvocations": 1}})
         with self.assertRaises(KernelError) as ctx_inv_bud:
@@ -1274,7 +1274,7 @@ class TestReviewFixRegressions(unittest.TestCase):
         os.environ["DEV_LEAD_WECOM_IPC_TOKEN"] = "secret-ipc-must-not-leak"
         try:
             codex_drv = CodexCLIDriver(bin_path="codex", enabled=True, runner=_capture_runner)
-            from core.runtime.base import InvocationRequest
+            from runtime.drivers.base import InvocationRequest
 
             req = InvocationRequest(
                 invocation_id="inv-cli-1", delivery_id="del-cli-1", message_id="msg-cli-1",
@@ -1331,7 +1331,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             os.environ.pop("DEV_LEAD_WECOM_IPC_TOKEN", None)
 
     def test_format_agent_prompt_body_first_and_metadata_footer(self) -> None:
-        from core.message_center import Envelope, format_agent_prompt
+        from runtime.message_center import Envelope, format_agent_prompt
 
         env_reply = Envelope(
             message_id="msg-prompt-1",
@@ -1453,9 +1453,9 @@ class TestReviewFixRegressions(unittest.TestCase):
         self.assertEqual(req_row.last_error_code, "INVOCATION_ORPHANED")
 
     def test_t18_wecom_group_and_single_inbound_route_stickiness_and_validation(self) -> None:
-        from core.message_center.dispatcher import build_channel_destination
-        from core.message_center.models import ERR_INVALID_MESSAGE
-        from core.message_center.store import get_message
+        from runtime.message_center.dispatcher import build_channel_destination
+        from runtime.message_center.models import ERR_INVALID_MESSAGE
+        from runtime.message_center.store import get_message
 
         center = MessageCenter(self.home, dispatch_on_write=False)
         center.register_channel(
@@ -1589,7 +1589,7 @@ class TestReviewFixRegressions(unittest.TestCase):
     def test_t18_e2e_group_inbound_to_plugin_channel_deliverer_wecom_report(self) -> None:
         import http.server
         from unittest import mock
-        from core.plugins import sync_plugins
+        from runtime.plugins import sync_plugins
 
         received: list[dict[str, Any]] = []
 
@@ -1676,9 +1676,9 @@ class TestReviewFixRegressions(unittest.TestCase):
             stub.server_close()
 
     def test_t18_p2_channel_config_merge_and_chattype_conflict_guards(self) -> None:
-        from core.message_center.dispatcher import _merge_channel_plugin_config
-        from core.message_center.models import ERR_INVALID_MESSAGE
-        from core.message_center.store import get_message
+        from runtime.message_center.dispatcher import _merge_channel_plugin_config
+        from runtime.message_center.models import ERR_INVALID_MESSAGE
+        from runtime.message_center.store import get_message
 
         # P2-1: empty string in channel.config must NOT clobber plugin config, and internal routing keys are filtered out
         base_rec = {
@@ -1806,7 +1806,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             server.stop()
 
     def test_generic_http_channel_bridge_discovery_and_custom_plugin_bridge(self) -> None:
-        from core.message_center.transports import (
+        from runtime.message_center.transports import (
             HttpChannelBridgeConfig,
             discover_http_channel_bridges,
             resolve_default_http_bridge,
@@ -1863,14 +1863,14 @@ class TestReviewFixRegressions(unittest.TestCase):
         self.assertFalse(bridge_file.exists())
 
     def test_http_bridge_security_traversal_rejection_db_trust_and_builtin_priority(self) -> None:
-        from core.message_center.http_bridge import (
+        from runtime.message_center.http_bridge import (
             HttpChannelBridgeConfig,
             discover_http_channel_bridges,
             is_safe_bridge_filename,
             resolve_default_http_bridge,
         )
-        from core.plugins.lifecycle import disable_plugin
-        from core.plugins.registry import sync_plugins
+        from runtime.plugins.lifecycle import disable_plugin
+        from runtime.plugins.registry import sync_plugins
 
         # 1. Single-segment bridgeFilename validation rejects traversal, abs paths, hidden files, non-json
         for bad_name in ("/tmp/evil.json", "../../.zshrc", "../escape.json", "sub/bridge.json", ".hidden.json", "bridge.txt", "a\\b.json"):
@@ -1933,7 +1933,7 @@ class TestReviewFixRegressions(unittest.TestCase):
         self.assertEqual([b.plugin_id for b in after_disable], ["acme.alpha-bridge"])
 
     def test_runtime_driver_registration_is_pure_dependency_inversion(self) -> None:
-        from core.runtime.base import (
+        from runtime.drivers.base import (
             clear_registered_runtime_drivers,
             get_registered_runtime_drivers,
             register_runtime_driver,

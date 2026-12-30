@@ -17,11 +17,11 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .errors import GateSecurityError
-from .gate import evaluate_pre_tool_use
-from .schema import open_db
-from .store import append_event, get_session_binding
-from .utils import DEFAULT_HARNESS, db_path_for, normalize_harness
+from core.errors import GateSecurityError
+from core.gate import evaluate_pre_tool_use
+from core.schema import open_db
+from core.store import append_event, get_session_binding
+from core.utils import DEFAULT_HARNESS, db_path_for, normalize_harness
 
 _HOOK_HANDLER_LOCK = threading.Lock()
 _REGISTERED_HOOK_HANDLER: Any = None

@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.mcp_server import DevLeadMCPServer
+from runtime.mcp_server import DevLeadMCPServer
 from core.schema import (
     CORE_DDL_STATEMENTS,
     HARD_KERNEL_DDL_STATEMENTS,
@@ -27,7 +27,7 @@ from core.schema import (
     open_db,
 )
 from core.schema_extensions import apply_v7_ddl
-from core.snapshots import build_overview_snapshot
+from runtime.snapshots import build_overview_snapshot
 from core.store import complete_task, create_task, get_task, update_task, upsert_instance
 from core.task_titles import (
     MAX_SHORT_TITLE_CHARS,

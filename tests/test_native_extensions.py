@@ -30,8 +30,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
-from core.mcp_server import DevLeadMCPServer, SUPPORTED_PROTOCOL_VERSIONS, TOOLS  # noqa: E402
-from core.service import DevLeadServiceServer  # noqa: E402
+from runtime.mcp_server import DevLeadMCPServer, SUPPORTED_PROTOCOL_VERSIONS, TOOLS  # noqa: E402
+from runtime.service import DevLeadServiceServer  # noqa: E402
 from plugins.harnesses.antigravity_sessions import (  # noqa: E402
     CONVERSATION_SERVICE_PREFIX,
     archive_done_sessions,
@@ -39,9 +39,9 @@ from plugins.harnesses.antigravity_sessions import (  # noqa: E402
     list_sessions_panorama,
 )
 
-MCP_SERVER_PY = REPO_ROOT / "core" / "mcp_server.py"
+MCP_SERVER_PY = REPO_ROOT / "runtime" / "mcp_server.py"
 MCP_LAUNCHER_SH = REPO_ROOT / "scripts" / "dev-lead-mcp.sh"
-CLI_PY = REPO_ROOT / "core" / "cli.py"
+CLI_PY = REPO_ROOT / "runtime" / "cli.py"
 INSTALL_SH = REPO_ROOT / "install.sh"
 UNINSTALL_SH = REPO_ROOT / "uninstall.sh"
 AGENTS_DIR = REPO_ROOT / "plugins" / "dev-lead-panel" / "agents"

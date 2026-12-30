@@ -39,7 +39,7 @@ _SKILL_TOOLS = frozenset({"skill", "use_skill", "load_skill"})
 _SHELL_COMPOUND_RE = re.compile(r"[;\n`|<>]|&&|\|\||\$\(")
 _FREE_SHELL_RE = re.compile(
     r"^(?:git(?:\s+-C\s+\S+)?\s+(?:status|rev-parse|symbolic-ref|branch\s+--show-current|diff\s+--(?:stat|name-only|name-status))\b"
-    r"|python3?(?:\.\d+)?\s+(?:\S*[/\\])?core[/\\]cli\.py\b|dev-lead\b|(?:pwd|whoami|hostname|date|uname)\b)",
+    r"|python3?(?:\.\d+)?\s+(?:\S*[/\\])?(?:core|runtime)[/\\]cli\.py\b|dev-lead\b|(?:pwd|whoami|hostname|date|uname)\b)",
     re.IGNORECASE,
 )
 _WIDE_SEARCH_RE = re.compile(r"\b(?:rg|ripgrep|ag|fd)\s+|\bgrep\s+(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive)\b|\bfind\s+\S+\s+-[A-Za-z]+", re.IGNORECASE)

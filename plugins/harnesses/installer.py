@@ -260,10 +260,12 @@ def _write_install_meta(
 
 
 def _sync_builtin_plugins_after_install(repo_dir: Path, dev_lead_home: Path) -> None:
-    """Fail-open invoke `core/cli.py plugin sync` so builtin safety gates activate on fresh installs."""
-    cli_path = repo_dir / "core" / "cli.py"
+    """Fail-open invoke `runtime/cli.py plugin sync` so builtin safety gates activate on fresh installs."""
+    cli_path = repo_dir / "runtime" / "cli.py"
     if not cli_path.is_file():
-        print(f"  [skip] Plugins -> {cli_path} not found (sandbox/minimal layout)")
+        cli_path = repo_dir / "core" / "cli.py"
+    if not cli_path.is_file():
+        print(f"  [skip] Plugins -> {repo_dir / 'runtime' / 'cli.py'} not found (sandbox/minimal layout)")
         return
     env = {
         **os.environ,

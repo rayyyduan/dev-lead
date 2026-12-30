@@ -41,7 +41,7 @@ from core import (  # noqa: E402
     open_db,
     upsert_instance,
 )
-from core.plugins import (  # noqa: E402
+from runtime.plugins import (  # noqa: E402
     CIRCUIT_BASE_COOLDOWN_MS,
     PUMP_LOCK_FILENAME,
     get_plugin_cursor,
@@ -55,7 +55,7 @@ from core.plugins import (  # noqa: E402
     trigger_async_pump,
 )
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 BUILTIN_DIR = REPO_ROOT / "plugins" / "builtin"
 HOOK_PATH = REPO_ROOT / "hooks" / "dev-lead-hook.py"
 
@@ -247,7 +247,7 @@ class TestWebhookNotifierPumpAndCircuitBreaker(unittest.TestCase):
                 conn.close()
 
             # Single-flight `.pump.lock` skips cleanly if another worker holds the lock (POSIX flock + Windows msvcrt)
-            from core.plugins.pump import _acquire_pump_lock, _release_pump_lock
+            from runtime.plugins.pump import _acquire_pump_lock, _release_pump_lock
 
             lock_fd = _acquire_pump_lock(self.home)
             self.assertIsNotNone(lock_fd)
@@ -322,7 +322,7 @@ class TestWebhookNotifierPumpAndCircuitBreaker(unittest.TestCase):
             self.assertFalse(trigger_async_pump(self.home))
 
         with mock.patch.dict(os.environ, {"DEV_LEAD_IN_PUMP": "0", "DEV_LEAD_DISABLE_ASYNC_PUMP": "0"}):
-            with mock.patch("core.plugins.pump.subprocess.Popen") as spy_popen:
+            with mock.patch("runtime.plugins.pump.subprocess.Popen") as spy_popen:
                 conn = open_db(self.home)
                 try:
                     append_event(conn, self.home, "dev-core", "decision_created", {"title": "Async fire"})

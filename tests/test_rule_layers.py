@@ -27,7 +27,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = REPO_ROOT / "hooks" / "dev-lead-hook.py"
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 CHECKER_PATH = REPO_ROOT / "scripts" / "check-standards.py"
 GUARD_PATH = REPO_ROOT / "plugins" / "builtin" / "protected-device-guard" / "entry.py"
 
@@ -35,7 +35,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
-from core.plugins.effects import PluginReadView  # noqa: E402
+import runtime  # noqa: E402
+from runtime.plugins.effects import PluginReadView  # noqa: E402
 from core.schema import CORE_DDL_STATEMENTS, PLUGIN_DDL_STATEMENTS  # noqa: E402
 from hooks import messages as hm  # noqa: E402
 from plugins.extensions.sync import apply_remote_snapshot, build_envelope, export_snapshot, merge_snapshots  # noqa: E402
@@ -408,7 +409,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
         )
         self.assertEqual(res3["instance"]["rules_md"], "通过 stdin 写入的专属规则")
 
-        ov = core.build_overview_snapshot(self.home_a)
+        ov = runtime.build_overview_snapshot(self.home_a)
         by_name = {item["name"]: item for item in ov["instances"]}
         self.assertTrue(by_name["legacy-lead"]["hasRules"])
 
@@ -416,7 +417,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
         self._run_cli(self.home_a, "instance", "upsert", "--name", "legacy-lead", "--rules", "")
         state_cleared = (self.home_a / "legacy-lead" / "state.md").read_text(encoding="utf-8")
         self.assertNotIn("## 专属角色与规则", state_cleared)
-        ov2 = core.build_overview_snapshot(self.home_a)
+        ov2 = runtime.build_overview_snapshot(self.home_a)
         by_name2 = {item["name"]: item for item in ov2["instances"]}
         self.assertFalse(by_name2["legacy-lead"]["hasRules"])
 

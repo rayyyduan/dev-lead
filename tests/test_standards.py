@@ -1123,6 +1123,33 @@ class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
             self.assertIn("core/bad_rel.py:2", joined)
             self.assertIn("core/sub/bad_sub_rel.py:1", joined)
 
+    def test_ast_layer_deps_blocks_runtime_static_imports_of_hooks_or_concrete_plugins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core_dir = root / "core"
+            rt_dir = root / "runtime"
+            rt_sub = rt_dir / "plugins"
+            core_dir.mkdir(parents=True)
+            rt_sub.mkdir(parents=True)
+
+            (core_dir / "ok.py").write_text("import json\n", encoding="utf-8")
+            (rt_dir / "ok.py").write_text("from core.utils import now_ms\n", encoding="utf-8")
+            res_ok = self.mod.check_layer_dependencies(root, legacy_violations={})
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            (rt_dir / "bad_hooks.py").write_text("import hooks.messages\n", encoding="utf-8")
+            (rt_dir / "bad_builtin.py").write_text("from plugins.builtin.wecom_notifier import entry\n", encoding="utf-8")
+            (rt_dir / "bad_harnesses.py").write_text("from plugins import harnesses\n", encoding="utf-8")
+            (rt_sub / "bad_rel.py").write_text("from ...plugins.harnesses import installer\n", encoding="utf-8")
+
+            res_bad = self.mod.check_layer_dependencies(root, legacy_violations={})
+            self.assertFalse(res_bad.ok)
+            joined = "\n".join(res_bad.errors)
+            self.assertIn("runtime/bad_hooks.py:1", joined)
+            self.assertIn("runtime/bad_builtin.py:1", joined)
+            self.assertIn("runtime/bad_harnesses.py:1", joined)
+            self.assertIn("runtime/plugins/bad_rel.py:1", joined)
+
     def test_core_business_terms_blocks_new_terms_and_enforces_ratchet(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

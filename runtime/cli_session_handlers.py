@@ -1,4 +1,4 @@
-"""CLI subparser and handlers for `core/cli.py session list|handoff|archive-done`.
+"""CLI subparser and handlers for `runtime/cli.py session list|handoff|archive-done`.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -9,9 +9,9 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from .context_builder import DEFAULT_TOKEN_BUDGET
-from .extensions import DEFAULT_IDLE_MINUTES, require_session_provider
-from .schema import open_db
+from core.context_builder import DEFAULT_TOKEN_BUDGET
+from core.extensions import DEFAULT_IDLE_MINUTES, require_session_provider
+from core.schema import open_db
 
 
 def register_session_subparser(

@@ -33,8 +33,8 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core.errors import KernelError  # noqa: E402
-from core.mcp_server import DevLeadMCPServer  # noqa: E402
-from core.message_center.models import (  # noqa: E402
+from runtime.mcp_server import DevLeadMCPServer  # noqa: E402
+from runtime.message_center.models import (  # noqa: E402
     ERR_BUDGET_EXCEEDED,
     ERR_CYCLE_DETECTED,
     ERR_DUPLICATE_TERMINAL,
@@ -44,7 +44,7 @@ from core.message_center.models import (  # noqa: E402
     ERR_SESSION_MISMATCH,
     ERR_UNAUTHORIZED,
 )
-from core.service import (  # noqa: E402
+from runtime.service import (  # noqa: E402
     DevLeadServiceServer,
     LOCK_FILENAME,
     lock_path_for,
@@ -52,7 +52,7 @@ from core.service import (  # noqa: E402
     stop_service,
 )
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 HOST_DRIVER_MJS = REPO_ROOT / "plugins" / "dev-lead-panel" / "sidecars" / "panel" / "lib" / "host" / "driver.mjs"
 HAS_NODE = shutil.which("node") is not None
 
@@ -277,7 +277,7 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         if extra_env:
             env.update(extra_env)
         proc = subprocess.Popen(
-            [sys.executable, "-m", "core.service", "--home", str(self.home)],
+            [sys.executable, "-m", "runtime.service", "--home", str(self.home)],
             cwd=str(REPO_ROOT),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1049,7 +1049,7 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         dup_env["DEV_LEAD_COMM_TRANSPORTS"] = "1"
         dup_env["DEV_LEAD_WECOM_BRIDGE_HTTP"] = "0"
         dup_proc = subprocess.run(
-            [sys.executable, "-m", "core.service", "--home", str(self.home)],
+            [sys.executable, "-m", "runtime.service", "--home", str(self.home)],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,

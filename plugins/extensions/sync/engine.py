@@ -505,8 +505,8 @@ def _collect_sync_env_hints(rec: dict[str, Any], spec: dict[str, Any]) -> list[s
 def _ensure_sync_plugins_ready(
     home_path: Path, *, builtin_dir: str | Path | None = None, workspace: str | Path | None = None,
 ) -> None:
-    from core.plugins.registry import sync_plugins
-    from core.plugins.store import list_plugin_records
+    from runtime.plugins.registry import sync_plugins
+    from runtime.plugins.store import list_plugin_records
 
     if builtin_dir is not None or workspace is not None:
         sync_plugins(home_path, workspace=workspace, builtin_dir=builtin_dir)
@@ -521,7 +521,7 @@ def _ensure_sync_plugins_ready(
 
 
 def _find_sync_backend(conn: sqlite3.Connection, selector: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    from core.plugins.store import is_plugin_circuit_open, list_plugin_records
+    from runtime.plugins.store import is_plugin_circuit_open, list_plugin_records
 
     clean = str(selector or "").strip()
     if not clean:
@@ -559,7 +559,7 @@ def list_sync_backends(
     home: str | Path, *, builtin_dir: str | Path | None = None, workspace: str | Path | None = None,
 ) -> dict[str, Any]:
     """List registered sync backend plugins without making network calls."""
-    from core.plugins.store import list_plugin_records
+    from runtime.plugins.store import list_plugin_records
 
     home_path = resolve_home(home)
     _ensure_sync_plugins_ready(home_path, builtin_dir=builtin_dir, workspace=workspace)
@@ -590,7 +590,7 @@ def list_sync_backends(
 
 def get_sync_status(home: str | Path) -> dict[str, Any]:
     """Pure local sync status read (zero network, zero subprocess overhead)."""
-    from core.plugins.store import list_plugin_records
+    from runtime.plugins.store import list_plugin_records
 
     home_path = resolve_home(home)
     conn = open_db(home_path)
@@ -625,8 +625,8 @@ def configure_sync_backend(
     disable: bool = False, builtin_dir: str | Path | None = None, workspace: str | Path | None = None,
 ) -> dict[str, Any]:
     """Configure or disable active cloud sync backend while blocking plaintext credentials."""
-    from core.plugins.manifest import validate_config
-    from core.plugins.store import upsert_plugin_record
+    from runtime.plugins.manifest import validate_config
+    from runtime.plugins.store import upsert_plugin_record
 
     home_path = resolve_home(home)
     if not disable:
@@ -689,9 +689,9 @@ def _redact_sync_error(raw: str) -> str:
 def _call_sync_op(
     conn: sqlite3.Connection, home_path: Path, rec: dict[str, Any], *, operation: str, payload: dict[str, Any],
 ) -> dict[str, Any]:
-    from core.plugins.effects import WorkspaceTrustError
-    from core.plugins.runner import MAX_SYNC_STDOUT_BYTES, run_subprocess_stdio
-    from core.plugins.store import record_plugin_failure, record_plugin_success
+    from runtime.plugins.effects import WorkspaceTrustError
+    from runtime.plugins.runner import MAX_SYNC_STDOUT_BYTES, run_subprocess_stdio
+    from runtime.plugins.store import record_plugin_failure, record_plugin_success
 
     pid, ref_ms = str(rec["id"]), now_ms()
     try:

@@ -1,4 +1,4 @@
-"""CLI subparser and handlers for `core/cli.py memory ...`.
+"""CLI subparser and handlers for `runtime/cli.py memory ...`.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from .memory import (
+from core.memory import (
     DEFAULT_MEMORY_LIMIT,
     DEFAULT_MEMORY_TOKEN_BUDGET,
     add_memory,
@@ -22,9 +22,9 @@ from .memory import (
     search_memories,
     supersede_memory,
 )
-from .memory_guard import DEFAULT_CONSOLIDATION_INTERVAL_MS, DEFAULT_CONSOLIDATION_MIN_CANDIDATES
-from .schema import open_db
-from .utils import MEMORY_KINDS, MEMORY_SCOPES, OUTBOX_DOMAINS, parse_timestamp_ms
+from core.memory_guard import DEFAULT_CONSOLIDATION_INTERVAL_MS, DEFAULT_CONSOLIDATION_MIN_CANDIDATES
+from core.schema import open_db
+from core.utils import MEMORY_KINDS, MEMORY_SCOPES, OUTBOX_DOMAINS, parse_timestamp_ms
 
 
 def _split_tags(raw_tags: list[str] | None) -> list[str]:

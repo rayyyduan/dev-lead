@@ -13,6 +13,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import runtime  # noqa: E402
+from core.extensions import (  # noqa: E402
+    unregister_home_non_instance_provider,
+    unregister_plugin_gate_evaluator,
+)
 from core.gate import evaluate_pre_tool_use  # noqa: E402
 from core.schema import open_db  # noqa: E402
 from core.store import claim_owner, upsert_instance  # noqa: E402
@@ -143,6 +148,17 @@ class TestGate3HomeIsolation(unittest.TestCase):
             {"CommandLine": f"wb-ops issue upload 7254 --image {self.inbound_img}"},
         )
         self.assertEqual(res_upload["decision"], "ALLOW", res_upload)
+
+        # Even in pure-kernel mode without runtime non-instance provider registered,
+        # Gate 3 still allows `wecom-inbound` based on DB truth + disk instance markers.
+        unregister_home_non_instance_provider()
+        try:
+            res_pure = evaluate_pre_tool_use(
+                self.home, "sess-lead-a", "antigravity", "read_file", {"Path": str(self.inbound_img)},
+            )
+            self.assertEqual(res_pure["decision"], "ALLOW", res_pure)
+        finally:
+            runtime.register_runtime_providers()
 
     def test_shared_dirs_and_runtime_sockets_not_misclassified(self) -> None:
         for dirname in sorted(HOME_SHARED_DIRS):
@@ -437,6 +453,111 @@ class TestGate3HomeIsolation(unittest.TestCase):
             )
             self.assertEqual(res["decision"], "DENY", f"Gate 2 write {target}")
             self.assertEqual(res["rule"], "readonly_projection")
+
+    def test_pure_kernel_unregistered_plugin_gate_fail_closed_and_fail_open(self) -> None:
+        conn = open_db(self.home)
+        try:
+            conn.execute(
+                "INSERT INTO plugins (id, version, source_layer, root_path, manifest_json, "
+                "failure_policy, status, installed_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "builtin.test-closed-gate",
+                    "1.0.0",
+                    "builtin",
+                    str(self.home / "plugins" / "closed"),
+                    '{"id":"builtin.test-closed-gate","failurePolicy":"fail_closed","contributes":{"gateRules":[{"id":"r1"}]}}',
+                    "fail_closed",
+                    "enabled",
+                    1000,
+                    1000,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO plugins (id, version, source_layer, root_path, manifest_json, "
+                "failure_policy, status, installed_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "builtin.test-open-gate",
+                    "1.0.0",
+                    "builtin",
+                    str(self.home / "plugins" / "open"),
+                    '{"id":"builtin.test-open-gate","failurePolicy":"fail_open","rules":[{"id":"r2"}]}',
+                    "fail_open",
+                    "enabled",
+                    1000,
+                    1000,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        unregister_plugin_gate_evaluator()
+        try:
+            # 1) Enabled fail_closed gate plugin MUST fail-closed (never silently ALLOW)
+            res_closed = evaluate_pre_tool_use(
+                self.home, "sess-lead-a", "antigravity", "run_command", {"CommandLine": "git status"},
+            )
+            self.assertEqual(res_closed["decision"], "DENY", res_closed)
+            self.assertEqual(res_closed["rule"], "plugin_gate_unavailable")
+            self.assertIn("builtin.test-closed-gate", res_closed.get("plugin_ids") or [])
+
+            # 2) Only enabled fail_open gate plugin -> ALLOW with explicit warning
+            conn = open_db(self.home)
+            try:
+                conn.execute("UPDATE plugins SET status = 'disabled' WHERE id = 'builtin.test-closed-gate'")
+                conn.commit()
+            finally:
+                conn.close()
+
+            res_open = evaluate_pre_tool_use(
+                self.home, "sess-lead-a", "antigravity", "run_command", {"CommandLine": "git status"},
+            )
+            self.assertEqual(res_open["decision"], "ALLOW", res_open)
+            warnings = res_open.get("warnings") or []
+            self.assertTrue(
+                any(w.get("pluginId") == "builtin.test-open-gate" and w.get("rule") == "plugin_gate_unavailable" for w in warnings),
+                warnings,
+            )
+        finally:
+            runtime.register_runtime_providers()
+
+    def test_pure_kernel_unregistered_non_instance_provider_falls_back_to_db_builtin_inbound_dir(self) -> None:
+        conn = open_db(self.home)
+        try:
+            conn.execute(
+                "INSERT INTO plugins (id, version, source_layer, root_path, manifest_json, "
+                "failure_policy, status, installed_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "builtin.test-channel",
+                    "1.0.0",
+                    "builtin",
+                    str(self.home / "plugins" / "ch"),
+                    '{"id":"builtin.test-channel","contributes":{"channels":[{"id":"wecom","inboundDir":"wecom-inbound"}]}}',
+                    "fail_open",
+                    "enabled",
+                    1000,
+                    1000,
+                ),
+            )
+            conn.commit()
+
+            inbound_state = self.home / "wecom-inbound" / "state.md"
+            inbound_state.write_text("# uploaded note\n", encoding="utf-8")
+
+            unregister_home_non_instance_provider()
+            try:
+                self.assertTrue(is_non_instance_home_entry("wecom-inbound", conn=conn))
+                self.assertTrue(is_non_instance_home_entry("WECOM-INBOUND", conn=conn))
+                self.assertFalse(is_non_instance_home_entry("lead-b", conn=conn))
+                for sid in ("sess-meta", "sess-lead-a"):
+                    res = evaluate_pre_tool_use(
+                        self.home, sid, "antigravity", "read_file", {"Path": str(inbound_state)}, conn=conn,
+                    )
+                    self.assertEqual(res["decision"], "ALLOW", f"{sid} pure-kernel DB inboundDir fallback: {res}")
+            finally:
+                runtime.register_runtime_providers()
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

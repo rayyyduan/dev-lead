@@ -31,7 +31,7 @@ def _diagnose_plugin_row(conn: Any, rec: dict[str, Any], ref_ms: int) -> list[di
         issues.append({
             "severity": "error", "pluginId": pid, "code": "missing_manifest",
             "message": f"插件 {pid} 的目录或清单文件已丢失：{root}",
-            "hint": f"运行 python3 core/cli.py plugin sync 清理失效索引，或重新安装插件。",
+            "hint": f"运行 python3 runtime/cli.py plugin sync 清理失效索引，或重新安装插件。",
         })
         return issues
 
@@ -51,13 +51,13 @@ def _diagnose_plugin_row(conn: Any, rec: dict[str, Any], ref_ms: int) -> list[di
             issues.append({
                 "severity": "warn", "pluginId": pid, "code": "workspace_untrusted",
                 "message": f"工作区可执行插件 {pid} 当前处于未信任挂起状态，未参与运行。",
-                "hint": f"核对代码安全后运行：python3 core/cli.py plugin trust {pid}",
+                "hint": f"核对代码安全后运行：python3 runtime/cli.py plugin trust {pid}",
             })
         elif rec["trusted_sha256"] != disk_sha:
             issues.append({
                 "severity": "warn", "pluginId": pid, "code": "workspace_tampered",
                 "message": f"工作区插件 {pid} 磁盘文件内容与已信任指纹不一致，已触发安全锁定。",
-                "hint": f"检查 git diff 确认无误后重新执行：python3 core/cli.py plugin trust {pid}",
+                "hint": f"检查 git diff 确认无误后重新执行：python3 runtime/cli.py plugin trust {pid}",
             })
 
     if rec["status"] == "incompatible":
@@ -82,7 +82,7 @@ def _diagnose_plugin_row(conn: Any, rec: dict[str, Any], ref_ms: int) -> list[di
                 f"高敏闸门插件 {pid}（fail_closed）已连续出错 {rec['consecutive_failures']} 次，"
                 f"最近错误：{rec['last_error'] or '未知'}（系统不会自动熔断绕过）。"
             ),
-            "hint": f"排查原因，或人工临时停用：python3 core/cli.py plugin disable {pid}",
+            "hint": f"排查原因，或人工临时停用：python3 runtime/cli.py plugin disable {pid}",
         })
     elif is_plugin_circuit_open(rec, now_ms_val=ref_ms):
         remain_min = max(1, int((int(rec["tripped_until_ms"]) - ref_ms) / 60000))
@@ -92,7 +92,7 @@ def _diagnose_plugin_row(conn: Any, rec: dict[str, Any], ref_ms: int) -> list[di
                 f"插件 {pid} 连续失败 {rec['consecutive_failures']} 次已自动熔断，"
                 f"预计剩余冷却约 {remain_min} 分钟；最近错误：{rec['last_error'] or '未知'}。"
             ),
-            "hint": f"修复后可手动恢复：python3 core/cli.py plugin enable {pid}",
+            "hint": f"修复后可手动恢复：python3 runtime/cli.py plugin enable {pid}",
         })
 
     kv_bytes = get_plugin_kv_usage_bytes(conn, pid)
@@ -153,7 +153,7 @@ def doctor_plugins(
                 issues.append({
                     "severity": "info", "pluginId": pid, "code": "orphan_kv_data",
                     "message": f"检测到已卸载插件 {pid} 遗留的 {int(row['cnt'])} 条 KV 数据。",
-                    "hint": f"若不再需要，可运行：python3 core/cli.py plugin uninstall {pid} --purge-data",
+                    "hint": f"若不再需要，可运行：python3 runtime/cli.py plugin uninstall {pid} --purge-data",
                 })
 
         expired_ui = int(

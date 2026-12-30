@@ -16,10 +16,10 @@ from __future__ import annotations
 import os
 from typing import Any, Mapping
 
-from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
-from .extensions import require_recall_provider
-from .memory_guard import redact_sensitive_text
-from .schema import open_db
+from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
+from core.extensions import require_recall_provider
+from core.memory_guard import redact_sensitive_text
+from core.schema import open_db
 
 RECALL_TOOL_NAMES: tuple[str, ...] = (
     "devlead_transcript_search",

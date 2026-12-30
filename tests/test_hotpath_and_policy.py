@@ -19,12 +19,13 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
+import runtime  # noqa: E402
 from core.context_builder import build_recovery_context, estimate_tokens  # noqa: E402
 from core.policy import evaluate_policy, merge_policies, parse_policy_document  # noqa: E402
-from core.service import DevLeadServiceServer, query_service_status, send_service_request  # noqa: E402
+from runtime.service import DevLeadServiceServer, query_service_status, send_service_request  # noqa: E402
 from plugins.harnesses import get_plugin, list_plugins  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 SERVICE_SH = REPO_ROOT / "scripts" / "dev-lead-service.sh"
 INSTALL_SH = REPO_ROOT / "install.sh"
 GO_DIR = REPO_ROOT / "native" / "dev-lead-hook"
@@ -189,7 +190,7 @@ class TestHotPathServiceAndGoHook(unittest.TestCase):
         self.assertEqual(build.returncode, 0, f"go build failed: {build.stderr}")
 
         svc_proc = subprocess.Popen(
-            [sys.executable, "-m", "core.service", "--home", str(self.home)],
+            [sys.executable, "-m", "runtime.service", "--home", str(self.home)],
             cwd=str(REPO_ROOT),
             env={**os.environ, "DEV_LEAD_HOME": str(self.home), "PYTHONPATH": str(REPO_ROOT)},
             stdout=subprocess.DEVNULL,
@@ -458,7 +459,7 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
                 "cwd": str(self.root / "repo"),
             })
             prefs_path, prefs_text, _ = hm.ensure_prefs(self.home)
-            health = core.evaluate_instance_health(conn, self.home, "mega-lead", emit_stalled_events=False)
+            health = runtime.evaluate_instance_health(conn, self.home, "mega-lead", emit_stalled_events=False)
             msg = hm.build_recovery_message(
                 conn, self.home, plugin, ev, "mega-lead",
                 reason="compact", created=False, health=health, needs_rename=False,
@@ -693,7 +694,7 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
 
     def test_plugin_disable_escape_hatch_restored_for_device_and_git_gates(self) -> None:
         from core.gate import evaluate_pre_tool_use
-        from core.plugins import disable_plugin, sync_plugins
+        from runtime.plugins import disable_plugin, sync_plugins
 
         builtin_dir = REPO_ROOT / "plugins" / "builtin"
         sync_plugins(self.home, builtin_dir=builtin_dir)

@@ -36,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core import append_event, open_db  # noqa: E402
-from core.plugins import (  # noqa: E402
+from runtime.plugins import (  # noqa: E402
     get_plugin_cursor,
     get_plugin_record,
     pump_events,
@@ -45,7 +45,7 @@ from core.plugins import (  # noqa: E402
     sync_plugins,
 )
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 BUILTIN_DIR = REPO_ROOT / "plugins" / "builtin"
 PLUGIN_DIR = BUILTIN_DIR / "wecom-notifier"
 PLUGIN_BIN_DIR = PLUGIN_DIR / "bin"
@@ -723,8 +723,8 @@ class TestWecomNotifierPlugin(unittest.TestCase):
         self.assertEqual(bad_op["errorCode"], "UNSUPPORTED_OPERATION")
 
     def test_manifest_declares_channel_v1_and_works_with_plugin_channel_runner(self) -> None:
-        from core.plugins.manifest import evaluate_compatibility, load_manifest
-        from core.plugins.runner import run_subprocess_stdio
+        from runtime.plugins.manifest import evaluate_compatibility, load_manifest
+        from runtime.plugins.runner import run_subprocess_stdio
 
         manifest = load_manifest(PLUGIN_DIR)
         self.assertEqual(manifest.min_kernel_version, "0.0.1")

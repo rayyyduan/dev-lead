@@ -30,7 +30,7 @@ from core.store import (
     mark_session_renamed,
 )
 from core.utils import DEFAULT_HARNESS, ms_to_iso, now_ms, resolve_home
-from core.watchdog import evaluate_instance_health, resolve_stall_threshold_ms
+from runtime.watchdog import evaluate_instance_health, resolve_stall_threshold_ms
 
 from .antigravity_rpc import (
     CONVERSATION_SERVICE_PREFIX,

@@ -32,6 +32,38 @@ _EXTENSION_ID_RE = re.compile(r"^ext\.[a-z][a-z0-9._-]{0,63}$")
 _EXTENSION_CAP_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _EXTENSION_FUNC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _EXTENSION_MODULE_ALLOWLIST_RE = re.compile(r"^plugins\.(?:extensions|harnesses)(?:\.[a-z][a-z0-9_]*)*$")
+_SAFE_INBOUND_DIR_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+_BUILTIN_CHANNEL_INBOUND_DIRS_CACHE: frozenset[str] | None = None
+
+
+def get_builtin_channel_inbound_dirs() -> frozenset[str]:
+    """Read optional `contributes.channels[*].inboundDir` declarations from builtin manifests."""
+    global _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
+    if _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE is not None:
+        return _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
+    found: set[str] = set()
+    b_dir = DEFAULT_BUILTIN_PLUGINS_DIR
+    if b_dir.is_dir():
+        for child in sorted(b_dir.iterdir(), key=lambda p: p.name):
+            mf = child / MANIFEST_FILENAME
+            if not child.is_dir() or child.name.startswith(".") or not mf.is_file():
+                continue
+            try:
+                raw = json.loads(mf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            contribs = raw.get("contributes") if isinstance(raw, dict) else None
+            channels = contribs.get("channels") if isinstance(contribs, dict) else None
+            if not isinstance(channels, list):
+                continue
+            for ch in channels:
+                if not isinstance(ch, dict):
+                    continue
+                dname = str(ch.get("inboundDir") or "").strip().lower()
+                if dname and ".." not in dname and _SAFE_INBOUND_DIR_RE.match(dname):
+                    found.add(dname)
+    _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE = frozenset(found)
+    return _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
 
 
 def _scan_layer_dir(layer: str, base_dir: Path) -> tuple[list[tuple[PluginManifest, Path, str]], list[dict[str, str]]]:
@@ -122,14 +154,14 @@ def _resolve_synced_status(
     if layer == "workspace" and manifest.is_executable:
         if not trusted_sha:
             diagnostics.insert(
-                0, f"工作区可执行插件默认挂起（untrusted），请审查后运行：python3 core/cli.py plugin trust {manifest.id}"
+                0, f"工作区可执行插件默认挂起（untrusted），请审查后运行：python3 runtime/cli.py plugin trust {manifest.id}"
             )
             return "untrusted", diagnostics, ""
         if trusted_sha != disk_sha:
             diagnostics.insert(
                 0,
                 f"工作区插件文件已改动（SHA-256 指纹失配），已自动退回 untrusted；"
-                f"请核对后重新执行：python3 core/cli.py plugin trust {manifest.id}",
+                f"请核对后重新执行：python3 runtime/cli.py plugin trust {manifest.id}",
             )
             return "untrusted", diagnostics, trusted_sha
 
@@ -306,7 +338,7 @@ def enable_plugin(
             if not rec["trusted_sha256"] or rec["trusted_sha256"] != disk_sha:
                 raise PermissionError(
                     f"工作区可执行插件 {plugin_id} 尚未信任或文件已变更，禁止直接 enable；"
-                    f"请审查后运行：python3 core/cli.py plugin trust {plugin_id}"
+                    f"请审查后运行：python3 runtime/cli.py plugin trust {plugin_id}"
                 )
         if max(rec["data_schema_version"], get_plugin_kv_max_schema_version(conn, plugin_id)) > manifest.data_schema_version:
             raise ValueError(f"插件 {plugin_id} 本地数据版本高于当前代码支持版本，无法启用。")
@@ -454,6 +486,7 @@ def list_plugins(home: str | Path, *, status: str | None = None, source_layer: s
 __all__ = [
     "BUILTIN_NAMESPACE_PREFIX", "DEFAULT_BUILTIN_PLUGINS_DIR",
     "DEFAULT_EXTENSIONS_DIR", "EXTENSION_MANIFEST_FILENAME",
-    "discover_extensions", "discover_plugins", "enable_plugin", "list_plugins",
+    "discover_extensions", "discover_plugins", "enable_plugin",
+    "get_builtin_channel_inbound_dirs", "list_plugins",
     "sync_plugins", "trust_workspace_plugin",
 ]

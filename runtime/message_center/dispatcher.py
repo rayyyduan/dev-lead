@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
 
 from core.errors import KernelError
-from core.runtime.base import ExecutionTarget, InvocationRequest, SubmissionReceipt
-from core.runtime.manager import RuntimeManager
+from runtime.drivers.base import ExecutionTarget, InvocationRequest, SubmissionReceipt
+from runtime.drivers.manager import RuntimeManager
 from core.schema import tx
 from core.store import get_instance
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
@@ -128,7 +128,7 @@ class PluginChannelDeliverer:
         self, conn: sqlite3.Connection, home: Path, record: dict[str, Any], channel: Channel,
         delivery: Delivery, envelope: Envelope, route: dict[str, Any],
     ) -> ChannelDeliveryReceipt:
-        from core.plugins.runner import run_subprocess_stdio
+        from runtime.plugins.runner import run_subprocess_stdio
 
         manifest = record.get("manifest") or {}
         compat = manifest.get("compatibility") or {}
@@ -197,7 +197,7 @@ class PluginChannelDeliverer:
         if handler is not None:
             return handler(channel, delivery, envelope, route)
 
-        from core.plugins.store import get_plugin_record
+        from runtime.plugins.store import get_plugin_record
 
         record = get_plugin_record(conn, channel.plugin_id)
         if record is None:

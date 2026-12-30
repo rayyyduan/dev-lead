@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 
-from core.runtime.base import (
+from runtime.drivers.base import (
     CancellationReceipt,
     ExecutionTarget,
     InvocationRequest,
@@ -303,7 +303,7 @@ class CursorHookDriver:
 
 
 def register_builtin_runtime_drivers() -> None:
-    """Register all 4 builtin host RuntimeDriver classes into `core.runtime.base`."""
+    """Register all 4 builtin host RuntimeDriver classes into `runtime.drivers.base`."""
     register_runtime_driver("antigravity", AntigravityRemoteDriver)
     register_runtime_driver("claude", ClaudeCLIDriver)
     register_runtime_driver("codex", CodexCLIDriver)

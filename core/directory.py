@@ -12,10 +12,10 @@ import sqlite3
 from pathlib import Path, PurePath
 from typing import Any
 
+from .extensions import get_health_evaluator
 from .schema import open_db
 from .store import list_decisions, list_instances, list_tasks
 from .utils import DEFAULT_HARNESS, ROLE_LEAD, ROLE_META, db_path_for, ms_to_iso, resolve_home
-from .watchdog import evaluate_instance_health
 
 _CMD_PREFIX_RE = re.compile(r"^(?:/compact\s+)?/dev-lead(?:\s+|$)", re.IGNORECASE)
 _ASCII_ONLY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$", re.IGNORECASE)
@@ -111,8 +111,10 @@ def list_lead_directory(
         active_tasks = list_tasks(conn, name, status="active")
         alert_count = 0
         if home is not None and active_tasks:
-            health = evaluate_instance_health(conn, home, name, now_ms_val=now_ms_val)
-            alert_count = int(health["alertCount"])
+            health_evaluator = get_health_evaluator()
+            if callable(health_evaluator):
+                health = health_evaluator(conn, home, name, now_ms_val=now_ms_val)
+                alert_count = int(health.get("alertCount") or 0) if isinstance(health, dict) else 0
         repos = list(inst["repos"])
         if not repos and inst["workspace"]:
             repos = [inst["workspace"]]

@@ -20,13 +20,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .extensions import get_health_evaluator, get_recent_summaries_reader
 from .layers import collect_rule_layers
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, search_memories
 from .store import get_instance, list_decisions, list_tasks
 from .store_runs import list_leases
-from .utils import now_ms, resolve_home
+from .utils import is_valid_instance_name, now_ms, resolve_home
 from .verification import list_evidences
-from .watchdog import evaluate_instance_health, read_recent_summaries
 
 DEFAULT_TOKEN_BUDGET = 2500
 SECTION_ORDER: tuple[str, ...] = (
@@ -74,6 +74,41 @@ def estimate_tokens(text: str) -> int:
 def _cli_base(home: Path) -> str:
     py_cmd = "python" if os.name == "nt" else "python3"
     return f"{py_cmd} core/cli.py --home {home.as_posix()}"
+
+
+def _fallback_recent_summaries(home: Path, lead_name: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Pure-kernel fallback reading recent `reports/*.summary.md` when runtime watchdog is unregistered."""
+    if not is_valid_instance_name(lead_name):
+        return []
+    reports_dir = home / lead_name / "reports"
+    if not reports_dir.is_dir():
+        return []
+    entries: list[tuple[int, str, Path]] = []
+    try:
+        for p in reports_dir.iterdir():
+            if not p.is_file() or p.name.startswith(".") or not p.name.endswith(".summary.md"):
+                continue
+            try:
+                mtime_ms = int(round(p.stat().st_mtime * 1000))
+            except OSError:
+                mtime_ms = 0
+            entries.append((mtime_ms, p.name, p))
+    except OSError:
+        return []
+    entries.sort(key=lambda item: (-item[0], item[1]))
+    out: list[dict[str, Any]] = []
+    for mtime_ms, fname, fpath in entries[: max(1, int(limit))]:
+        first_line = ""
+        try:
+            for ln in fpath.read_text(encoding="utf-8", errors="ignore").splitlines():
+                clean = ln.strip()
+                if clean:
+                    first_line = clean[:160]
+                    break
+        except OSError:
+            pass
+        out.append({"file": fname, "relPath": f"reports/{fname}", "mtimeMs": mtime_ms, "firstLine": first_line})
+    return out
 
 
 def _truncate_text_to_tokens(text: str, budget: int) -> tuple[str, bool]:
@@ -360,12 +395,25 @@ def build_recovery_context(
     eff_budget = max(120, int(token_budget))
     inst = get_instance(conn, lead_name) or {"name": lead_name, "role": "lead", "scope": "", "key_decisions": []}
     eff_layers = layers if layers is not None else collect_rule_layers(home_path, cwd=cwd, instance=inst)
-    eff_health = health if health is not None else evaluate_instance_health(conn, home_path, lead_name, emit_stalled_events=False)
+    if health is not None:
+        eff_health = health
+    else:
+        health_evaluator = get_health_evaluator()
+        eff_health = (
+            health_evaluator(conn, home_path, lead_name, emit_stalled_events=False)
+            if callable(health_evaluator)
+            else {"tasks": [], "alertCount": 0}
+        )
 
     active_tasks = list_tasks(conn, lead_name, status="active")
     done_tasks = list_tasks(conn, lead_name, status="done")
     pending_decisions = list_decisions(conn, lead_name, status="pending")
-    summaries = read_recent_summaries(home_path, lead_name, limit=12)
+    summaries_reader = get_recent_summaries_reader()
+    summaries = (
+        summaries_reader(home_path, lead_name, limit=12)
+        if callable(summaries_reader)
+        else _fallback_recent_summaries(home_path, lead_name, limit=12)
+    )
     health_by_id = {str(t.get("id") or ""): t for t in (eff_health.get("tasks") or [])}
 
     cli = _cli_base(home_path)

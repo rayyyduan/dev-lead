@@ -41,7 +41,7 @@ import { startServer } from '../plugins/dev-lead-panel/sidecars/panel/server.mjs
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
-const CORE_CLI = join(REPO_ROOT, 'core', 'cli.py');
+const CORE_CLI = join(REPO_ROOT, 'runtime', 'cli.py');
 const PY_BIN = process.env.DEV_LEAD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 process.env.DEV_LEAD_DISABLE_ASYNC_PUMP = '1';
 const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', DEV_LEAD_DISABLE_ASYNC_PUMP: '1' };

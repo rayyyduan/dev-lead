@@ -40,7 +40,7 @@ from core import (  # noqa: E402
     open_db,
     upsert_instance,
 )
-from core.plugins import (  # noqa: E402
+from runtime.plugins import (  # noqa: E402
     MANIFEST_FILENAME,
     WorkspaceTrustError,
     apply_plugin_effects,
@@ -60,9 +60,9 @@ from core.plugins import (  # noqa: E402
     sync_plugins,
     trust_workspace_plugin,
 )
-from core.plugins import runner as plugin_runner  # noqa: E402
+from runtime.plugins import runner as plugin_runner  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 BUILTIN_DIR = REPO_ROOT / "plugins" / "builtin"
 DAILY_BRIEF_SRC = REPO_ROOT / "plugins" / "examples" / "local-daily-brief"
 

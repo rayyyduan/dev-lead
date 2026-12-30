@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from core.router import intake_in_tx
+from runtime.router import intake_in_tx
 from core.schema import bump_rev, schedule_projection, tx
 from core.store import (
     append_event, list_decisions, list_instances, list_tasks,
@@ -61,7 +61,7 @@ def verify_workspace_trust(conn: sqlite3.Connection, record: dict[str, Any]) -> 
 
     msg = (
         f"工作区插件 {pid} 文件已被修改或未完成信任校验（SHA-256 指纹失配），"
-        f"已自动降级为 untrusted 并阻断执行；请审查代码后重新运行：python3 core/cli.py plugin trust {pid}"
+        f"已自动降级为 untrusted 并阻断执行；请审查代码后重新运行：python3 runtime/cli.py plugin trust {pid}"
     )
     existing_diag = list(record.get("diagnostics") or [])
     new_diag = [msg, *[d for d in existing_diag if d != msg]][:10]

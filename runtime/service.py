@@ -5,8 +5,8 @@ budgeted context builds) by keeping modules pre-imported, rule/policy caches war
 invalidated), and per-thread SQLite WAL connections open inside a single local daemon.
 
 Usage:
-    python3 -m core.service --home <dir> [--socket <path>]
-    python3 core/cli.py --home <dir> service serve|status|stop
+    python3 -m runtime.service --home <dir> [--socket <path>]
+    python3 runtime/cli.py --home <dir> service serve|status|stop
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -28,10 +28,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
-from .errors import classify_error_code
-from .extensions import create_turn_tracker
-from .gate import evaluate_pre_tool_use
+from core.context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
+from core.errors import classify_error_code
+from core.extensions import create_turn_tracker
+from core.gate import evaluate_pre_tool_use
 from .hook_dispatch import (
     format_core_pre_tool_output,
     get_registered_hook_handler,
@@ -41,9 +41,9 @@ from .hook_dispatch import (
     parse_hook_harness_arg,
     register_hook_handler,
 )
-from .policy import evaluate_policy
-from .schema import open_db
-from .utils import (
+from core.policy import evaluate_policy
+from core.schema import open_db
+from core.utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
     KERNEL_VERSION,
@@ -893,7 +893,7 @@ def serve_forever(
 
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
-    parser = argparse.ArgumentParser(prog="python3 -m core.service", description="dev-lead local UDS control plane")
+    parser = argparse.ArgumentParser(prog="python3 -m runtime.service", description="dev-lead local UDS control plane")
     parser.add_argument("--home", default=None, help="Override DEV_LEAD_HOME directory.")
     parser.add_argument("--socket", default=None, help="Override Unix domain socket path.")
     parser.add_argument("--no-wecom-http", action="store_true", help="Disable loopback WeCom HTTP inbound listener.")

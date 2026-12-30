@@ -208,7 +208,7 @@ def record_plugin_failure(
                 "tripped_until_ms": None, "status": row["status"],
                 "hint": (
                     f"安全闸门插件 {plugin_id} 执行异常，已按 fail_closed 策略拒绝放行（永不自动熔断绕过）；"
-                    f"如需排查或临时停用，请运行：python3 core/cli.py plugin disable {plugin_id}"
+                    f"如需排查或临时停用，请运行：python3 runtime/cli.py plugin disable {plugin_id}"
                 ),
             }
 

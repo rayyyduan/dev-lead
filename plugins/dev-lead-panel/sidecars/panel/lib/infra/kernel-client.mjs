@@ -1,5 +1,5 @@
 /**
- * Infrastructure Layer — Thin async RPC client for `core/cli.py` (SQLite WAL kernel).
+ * Infrastructure Layer — Thin async RPC client for `runtime/cli.py` (SQLite WAL kernel).
  *
  * Single source of truth for all domain state reads and transactional writes.
  * Pure read calls (`decisions-snapshot`, `overview-snapshot`) NEVER mutate disk.
@@ -41,8 +41,11 @@ export function resolveCoreCliPath({ coreCliPath = '', devLeadHome = '', env = p
   const candidates = [
     String(coreCliPath || '').trim(),
     String(env?.DEV_LEAD_CORE_CLI || '').trim(),
+    resolvePath(MODULE_DIR, '../../../../../..', 'runtime', 'cli.py'),
     resolvePath(MODULE_DIR, '../../../../../..', 'core', 'cli.py'),
+    metaRepo ? join(metaRepo, 'runtime', 'cli.py') : '',
     metaRepo ? join(metaRepo, 'core', 'cli.py') : '',
+    env?.DEV_LEAD_REPO_DIR ? join(String(env.DEV_LEAD_REPO_DIR).trim(), 'runtime', 'cli.py') : '',
     env?.DEV_LEAD_REPO_DIR ? join(String(env.DEV_LEAD_REPO_DIR).trim(), 'core', 'cli.py') : '',
   ].filter(Boolean);
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Layer 2 resident service launcher: registers extensions & injects `hooks/dev-lead-hook.py`.
 
-Keeps dependency direction strictly unidirectional (`hooks/` -> `plugins/` -> `core/`):
-`core/service.py` never imports or path-loads `hooks/` or `plugins/`.
+Keeps dependency direction strictly unidirectional (`hooks/` -> `plugins/` -> `runtime/` -> `core/`):
+`runtime/service.py` never imports or path-loads `hooks/` or `plugins/`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from core import service as core_service  # noqa: E402
+from runtime import service as runtime_service  # noqa: E402
 from plugins.extensions import register_all_extensions  # noqa: E402
 
 
@@ -29,13 +29,13 @@ def _load_and_register_hook() -> None:
     prewarm = getattr(mod, "prewarm", None)
     if callable(prewarm):
         prewarm()
-    core_service.register_hook_handler(mod)
+    runtime_service.register_hook_handler(mod)
 
 
 def main(argv: list[str] | None = None) -> int:
     register_all_extensions()
     _load_and_register_hook()
-    return core_service.main(argv)
+    return runtime_service.main(argv)
 
 
 if __name__ == "__main__":

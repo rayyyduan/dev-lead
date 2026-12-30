@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import GateSecurityError
-from .extensions import get_default_turn_tracker
+from .extensions import get_default_turn_tracker, get_plugin_gate_evaluator
 from .projection import is_readonly_projection_file
 from .schema import open_db
 from .store import get_instance, get_owner, get_session_binding, list_tasks
@@ -33,6 +33,7 @@ from .utils import (
     ext_refs_match,
     extract_ext_refs,
     is_non_instance_home_entry,
+    jloads,
     normalize_harness,
     resolve_home,
 )
@@ -65,7 +66,7 @@ _SHELL_WRITE_RE = re.compile(
     r"|set-content|add-content|out-file|remove-item|move-item|copy-item|clear-content)\b)",
     re.IGNORECASE,
 )
-_CORE_CLI_CONTROL_RE = re.compile(r"core[/\\]cli\.py\b.*\b(?:handoff|intake|gate)\b", re.IGNORECASE)
+_CORE_CLI_CONTROL_RE = re.compile(r"(?:core|runtime)[/\\]cli\.py\b.*\b(?:handoff|intake|gate)\b", re.IGNORECASE)
 _TOKEN_PATH_RE = re.compile(r"""(?:["']([^"'\n]+)["']|([^\s"'`|&;<>()]+))""")
 
 
@@ -237,6 +238,67 @@ def _deny(rule: str, reason: str, lead_name: str | None, **extra: Any) -> dict[s
     return {"decision": "DENY", "rule": rule, "reason": reason, "lead_name": lead_name, **extra}
 
 
+def _check_unregistered_plugin_gates(
+    conn: sqlite3.Connection,
+    bound_lead: str | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Fail-Closed safeguard when pure kernel runs without a registered runtime plugin gate evaluator."""
+    try:
+        rows = conn.execute(
+            "SELECT id, failure_policy, manifest_json FROM plugins "
+            "WHERE status IN ('enabled', 'enabled_degraded') "
+            "AND (manifest_json LIKE '%\"gateRules\"%' OR manifest_json LIKE '%\"rules\"%') "
+            "ORDER BY source_layer, id"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return None, []
+    fail_closed_ids: list[str] = []
+    fail_open_ids: list[str] = []
+    for row in rows:
+        manifest = jloads(row["manifest_json"], {})
+        if not isinstance(manifest, dict):
+            continue
+        has_gates = bool(
+            manifest.get("rules")
+            or ((manifest.get("contributes") or {}).get("gateRules") if isinstance(manifest.get("contributes"), dict) else None)
+        )
+        if not has_gates:
+            continue
+        pid = str(row["id"] or "").strip()
+        if not pid:
+            continue
+        policy = str(row["failure_policy"] or manifest.get("failurePolicy") or "fail_open").strip().lower()
+        if policy == "fail_closed":
+            fail_closed_ids.append(pid)
+        else:
+            fail_open_ids.append(pid)
+    if fail_closed_ids:
+        return (
+            _deny(
+                "plugin_gate_unavailable",
+                f"未加载 runtime 插件执行器，无法评估已启用的 fail_closed 安全闸门插件"
+                f"（{', '.join(fail_closed_ids)}）；为防止静默放行高敏安全闸门已按 fail-closed 拦截，"
+                "请先加载 `runtime` 或经 `hooks/service_runner.py` / `runtime/cli.py` 执行。",
+                bound_lead,
+                plugin_ids=fail_closed_ids,
+            ),
+            [],
+        )
+    if fail_open_ids:
+        return (
+            None,
+            [
+                {
+                    "pluginId": pid,
+                    "rule": "plugin_gate_unavailable",
+                    "message": f"未加载 runtime 插件执行器，已按 fail_open 跳过闸门插件 {pid}。",
+                }
+                for pid in fail_open_ids
+            ],
+        )
+    return None, []
+
+
 def evaluate_pre_tool_use(
     home: str | Path,
     session_id: str,
@@ -326,7 +388,7 @@ def evaluate_pre_tool_use(
                     continue
                 db_other = _find_other_instance(conn, first, bound_lead)
                 if db_other is None:
-                    if first.lower() == bound_lead.lower() or is_non_instance_home_entry(first):
+                    if first.lower() == bound_lead.lower() or is_non_instance_home_entry(first, conn=conn):
                         continue
                 is_known_other = db_other is not None or _is_disk_instance_dir(home_path / first)
                 if is_known_other:
@@ -388,35 +450,41 @@ def evaluate_pre_tool_use(
 
         plugin_warnings: list[Any] = []
         # Plugin gate rules execute ONLY after all 4 core hard gates have passed (plugins can never override core DENY).
+        plugin_gate_evaluator = get_plugin_gate_evaluator()
         if conn is not None:
-            from .plugins.runner import evaluate_plugin_gates
+            if callable(plugin_gate_evaluator):
+                tool_classes: list[str] = []
+                if is_shell:
+                    tool_classes.append("shell")
+                if is_dispatch:
+                    tool_classes.append("dispatch")
+                if is_write:
+                    tool_classes.append("write")
+                if not tool_classes:
+                    tool_classes.append("read")
 
-            tool_classes: list[str] = []
-            if is_shell:
-                tool_classes.append("shell")
-            if is_dispatch:
-                tool_classes.append("dispatch")
-            if is_write:
-                tool_classes.append("write")
-            if not tool_classes:
-                tool_classes.append("read")
-
-            plugin_event = {
-                "tool_name": tool_name,
-                "tool_classes": tool_classes,
-                "command": shell_cmd,
-                "target_paths": dedup_paths,
-                "tool_input": tool_input,
-                "lead_name": bound_lead,
-                "lead_role": bound_role,
-                "harness": norm_harness,
-                "session_id": sid,
-            }
-            plugin_res = evaluate_plugin_gates(conn, home_path, plugin_event)
-            if plugin_res.get("decision") == "DENY":
-                return plugin_res
-            if plugin_res.get("warnings"):
-                plugin_warnings = list(plugin_res["warnings"])
+                plugin_event = {
+                    "tool_name": tool_name,
+                    "tool_classes": tool_classes,
+                    "command": shell_cmd,
+                    "target_paths": dedup_paths,
+                    "tool_input": tool_input,
+                    "lead_name": bound_lead,
+                    "lead_role": bound_role,
+                    "harness": norm_harness,
+                    "session_id": sid,
+                }
+                plugin_res = plugin_gate_evaluator(conn, home_path, plugin_event)
+                if isinstance(plugin_res, dict) and plugin_res.get("decision") == "DENY":
+                    return plugin_res
+                if isinstance(plugin_res, dict) and plugin_res.get("warnings"):
+                    plugin_warnings = list(plugin_res["warnings"])
+            else:
+                deny_unavail, warn_unavail = _check_unregistered_plugin_gates(conn, bound_lead)
+                if deny_unavail is not None:
+                    return deny_unavail
+                if warn_unavail:
+                    plugin_warnings.extend(warn_unavail)
 
         # Structured hard policy + active lease conflict guard.
         from .policy import evaluate_policy, infer_policy_action

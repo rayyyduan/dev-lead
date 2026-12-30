@@ -213,11 +213,9 @@ def create_decision(
             schedule_projection(conn, home, lead)
         row = conn.execute("SELECT * FROM decisions WHERE id = ?", (stable_id,)).fetchone()
     if not conn.in_transaction:
-        try:
-            from .plugins.pump import trigger_async_pump
-            trigger_async_pump(home, conn=conn)
-        except Exception:
-            pass
+        from .extensions import trigger_async_pump_if_registered
+
+        trigger_async_pump_if_registered(home, conn=conn)
     return row_to_decision(row)
 
 
@@ -661,11 +659,9 @@ def submit_decision_delivery(
         del_after = conn.execute("SELECT * FROM decision_deliveries WHERE delivery_id = ?", (delivery_id,)).fetchone()
 
     if not conn.in_transaction:
-        try:
-            from .plugins.pump import trigger_async_pump
-            trigger_async_pump(home, conn=conn)
-        except Exception:
-            pass
+        from .extensions import trigger_async_pump_if_registered
+
+        trigger_async_pump_if_registered(home, conn=conn)
     return {
         "ok": True, "idempotent": False, "decision": row_to_decision(dec_after),
         "delivery": row_to_delivery(del_after), "inbox_id": inbox_id, "message": final_msg,

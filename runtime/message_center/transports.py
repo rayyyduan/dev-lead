@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from core.errors import KernelError
-from core.runtime.base import InvocationRequest, SessionRef, SessionState, SubmissionReceipt
+from runtime.drivers.base import InvocationRequest, SessionRef, SessionState, SubmissionReceipt
 from core.utils import atomic_write_text, chmod_private, jdumps, now_ms, resolve_home
 
 from .center import MessageCenter

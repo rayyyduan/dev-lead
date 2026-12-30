@@ -29,12 +29,12 @@ from typing import Any
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
-from core.plugins import (  # noqa: E402
+from runtime.plugins import (  # noqa: E402
     CORE_RESERVED_COMMANDS,
     KNOWN_CONTRIBUTES_KEYS,
     MAX_INPROC_TIMEOUT_MS,

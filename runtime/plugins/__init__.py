@@ -63,6 +63,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "DEFAULT_BUILTIN_PLUGINS_DIR": (".registry", "DEFAULT_BUILTIN_PLUGINS_DIR"),
     "discover_plugins": (".registry", "discover_plugins"),
     "enable_plugin": (".registry", "enable_plugin"),
+    "get_builtin_channel_inbound_dirs": (".registry", "get_builtin_channel_inbound_dirs"),
     "list_plugins": (".registry", "list_plugins"),
     "sync_plugins": (".registry", "sync_plugins"),
     "trust_workspace_plugin": (".registry", "trust_workspace_plugin"),

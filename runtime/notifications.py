@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from .utils import jdumps, jloads, now_ms
+from core.utils import jdumps, jloads, now_ms
 
 NOTIFICATION_EVENT_TYPES: tuple[str, ...] = (
     "decision_waiting",

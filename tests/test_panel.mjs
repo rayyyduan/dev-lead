@@ -41,7 +41,7 @@ import { computeSnoozeUntilMs, formatDecisionMessage, startServer } from '../plu
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const SERVER_PATH = join(REPO_ROOT, 'plugins', 'dev-lead-panel', 'sidecars', 'panel', 'server.mjs');
-const CORE_CLI = join(REPO_ROOT, 'core', 'cli.py');
+const CORE_CLI = join(REPO_ROOT, 'runtime', 'cli.py');
 const PY_BIN = process.env.DEV_LEAD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 process.env.DEV_LEAD_DISABLE_ASYNC_PUMP = '1';
 const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', DEV_LEAD_DISABLE_ASYNC_PUMP: '1' };
@@ -1020,7 +1020,7 @@ describe('server.mjs — Phase 4 plugin proxy (/api/plugins, /api/plugins/:id/ac
 import sys
 sys.path.insert(0, ${JSON.stringify(REPO_ROOT)})
 from core.schema import open_db
-from core.plugins.store_state import put_plugin_ui_state, record_plugin_failure
+from runtime.plugins.store_state import put_plugin_ui_state, record_plugin_failure
 conn = open_db(${JSON.stringify(devLeadHome)})
 try:
     put_plugin_ui_state(
@@ -1133,7 +1133,7 @@ finally:
           [
             '-c',
             `import sys; sys.path.insert(0, ${JSON.stringify(REPO_ROOT)}); `
-            + `from core.schema import open_db; from core.plugins.store_state import query_ui_state_by_slot; `
+            + `from core.schema import open_db; from runtime.plugins.store_state import query_ui_state_by_slot; `
             + `c = open_db(${JSON.stringify(devLeadHome)}); `
             + `rows = [r for r in query_ui_state_by_slot(c, 'overview_card') if r['card_id'] == 'repo-health-patrol']; `
             + `c.close(); print(len(rows))`,
@@ -1295,7 +1295,7 @@ finally:
     const tmp = mkdtempSync(join(tmpdir(), 'dev-lead-pwa-'));
     let srv;
     try {
-      const cli = join(import.meta.dirname, '..', 'core', 'cli.py');
+      const cli = join(import.meta.dirname, '..', 'runtime', 'cli.py');
       const runCli = (args) =>
         execFileSync('python3', [cli, '--home', tmp, ...args], { encoding: 'utf-8' });
       runCli(['instance', 'upsert', '--name', 'mobile-demo', '--scope', '移动决策台测试']);

@@ -45,8 +45,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import core  # noqa: E402
-from core.plugins.effects import build_sanitized_env  # noqa: E402
-from core.plugins.manifest import load_manifest, validate_config  # noqa: E402
+from runtime.plugins.effects import build_sanitized_env  # noqa: E402
+from runtime.plugins.manifest import load_manifest, validate_config  # noqa: E402
 from plugins.extensions.sync import (  # noqa: E402
     configure_sync_backend,
     get_sync_last_state,

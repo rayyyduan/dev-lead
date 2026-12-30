@@ -14,6 +14,7 @@ from typing import Any
 
 import core
 from core import utils as cu
+import runtime
 from hooks import layer_sync as hls
 from plugins.harnesses import HarnessPlugin, NormalizedEvent
 
@@ -331,7 +332,7 @@ def build_recovery_message(
         "核心规则：", *build_style_rule_lines(style, header), *recovery_rules,
         f"只读投影：`{state_path}`（严禁手改，写操作走 `{cli_pref} ...`） | 全局偏好：`{prefs_path}` | 报告目录：`{home / lead / 'reports'}`",
     ])
-    if recent := [s["file"] for s in core.read_recent_summaries(home, lead, limit=8)]:
+    if recent := [s["file"] for s in runtime.read_recent_summaries(home, lead, limit=8)]:
         lines.append(f"近期已有子代理简报（接管/恢复时按需核收）：{', '.join(recent)}")
 
     if role == cu.ROLE_META:

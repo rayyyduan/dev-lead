@@ -23,12 +23,18 @@ from pathlib import Path
 from standards_git import CheckResult
 
 CORE_SCAN_GLOB = "core/**/*.py"
+RUNTIME_SCAN_GLOB = "runtime/**/*.py"
 EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules"})
 
 FORBIDDEN_CORE_IMPORT_ROOTS: tuple[str, ...] = (
     "plugins",
     "hooks",
     "runtime",
+)
+FORBIDDEN_RUNTIME_IMPORT_PREFIXES: tuple[str, ...] = (
+    "hooks",
+    "plugins.builtin",
+    "plugins.harnesses",
 )
 
 # Shrink-only ratchet for `core/` -> `plugins|hooks|runtime` imports (ZERO exemptions).
@@ -58,9 +64,9 @@ FORBIDDEN_CORE_BUSINESS_TERMS: tuple[str, ...] = (
 LEGACY_CORE_BUSINESS_TERMS: dict[str, dict[str, int]] = {}
 
 
-def _iter_core_python_files(repo_root: Path) -> list[tuple[str, Path]]:
+def _iter_python_files(repo_root: Path, scan_glob: str) -> list[tuple[str, Path]]:
     targets: list[tuple[str, Path]] = []
-    for path in sorted(repo_root.glob(CORE_SCAN_GLOB)):
+    for path in sorted(repo_root.glob(scan_glob)):
         if path.is_symlink() or not path.is_file():
             continue
         try:
@@ -72,6 +78,64 @@ def _iter_core_python_files(repo_root: Path) -> list[tuple[str, Path]]:
         targets.append((rel_path.as_posix(), path))
     targets.sort(key=lambda item: item[0])
     return targets
+
+
+def _iter_core_python_files(repo_root: Path) -> list[tuple[str, Path]]:
+    return _iter_python_files(repo_root, CORE_SCAN_GLOB)
+
+
+def _iter_runtime_python_files(repo_root: Path) -> list[tuple[str, Path]]:
+    return _iter_python_files(repo_root, RUNTIME_SCAN_GLOB)
+
+
+def _matches_forbidden_prefix(mod_name: str, prefixes: tuple[str, ...]) -> bool:
+    clean = str(mod_name or "").strip()
+    if not clean:
+        return False
+    for pref in prefixes:
+        if clean == pref or clean.startswith(f"{pref}."):
+            return True
+    return False
+
+
+def _extract_forbidden_static_prefix_imports(
+    source: str,
+    rel_path: str,
+    forbidden_prefixes: tuple[str, ...],
+) -> tuple[list[tuple[int, str]], str | None]:
+    """Detect static `import` / `from ... import` (including escaping relative imports) matching prefixes."""
+    try:
+        tree = ast.parse(source, filename=rel_path)
+    except SyntaxError as exc:
+        return [], f"{rel_path}: syntax error during AST layer check: {exc}"
+
+    pkg_depth = max(1, len(Path(rel_path).parts) - 1)
+    hits: list[tuple[int, str]] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _matches_forbidden_prefix(alias.name, forbidden_prefixes):
+                    hits.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                for alias in node.names:
+                    full = f"{node.module}.{alias.name}"
+                    if _matches_forbidden_prefix(node.module, forbidden_prefixes) or _matches_forbidden_prefix(full, forbidden_prefixes):
+                        hits.append((node.lineno, full))
+            elif node.level > pkg_depth:
+                if node.module:
+                    for alias in node.names:
+                        full = f"{node.module}.{alias.name}"
+                        if _matches_forbidden_prefix(node.module, forbidden_prefixes) or _matches_forbidden_prefix(full, forbidden_prefixes):
+                            hits.append((node.lineno, full))
+                else:
+                    for alias in node.names:
+                        if _matches_forbidden_prefix(alias.name, forbidden_prefixes):
+                            hits.append((node.lineno, alias.name))
+
+    hits.sort(key=lambda item: (item[0], item[1]))
+    return hits, None
 
 
 def _collect_path_tokens(node: ast.AST | None, env_tokens: dict[str, set[str]]) -> set[str]:
@@ -243,12 +307,14 @@ def check_layer_dependencies(
     repo_root: Path,
     *,
     forbidden_roots: tuple[str, ...] = FORBIDDEN_CORE_IMPORT_ROOTS,
+    forbidden_runtime_prefixes: tuple[str, ...] = FORBIDDEN_RUNTIME_IMPORT_PREFIXES,
     legacy_violations: dict[str, dict[str, int]] | None = None,
 ) -> CheckResult:
-    """Verify `core/**/*.py` never introduces forbidden imports of `plugins|hooks|runtime`."""
+    """Verify `core/**/*.py` forbids `plugins|hooks|runtime` and `runtime/**/*.py` forbids static `hooks|plugins.builtin|plugins.harnesses`."""
     result = CheckResult(name="layer-deps")
     effective_legacy = LEGACY_LAYER_VIOLATIONS if legacy_violations is None else legacy_violations
     targets = _iter_core_python_files(repo_root)
+    runtime_targets = _iter_runtime_python_files(repo_root)
     seen_files = {rel for rel, _ in targets}
 
     legacy_files_checked = 0
@@ -292,6 +358,23 @@ def check_layer_dependencies(
                         "legacy violations are shrink-only"
                     )
 
+    for rel_path, abs_path in runtime_targets:
+        try:
+            source = abs_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append(f"{rel_path}: failed to read file for runtime AST layer check: {exc}")
+            continue
+
+        rt_hits, rt_parse_err = _extract_forbidden_static_prefix_imports(source, rel_path, forbidden_runtime_prefixes)
+        if rt_parse_err:
+            result.errors.append(rt_parse_err)
+            continue
+        for lineno, mod_name in rt_hits:
+            result.errors.append(
+                f"{rel_path}:{lineno}: forbidden static runtime import `{mod_name}` "
+                f"(Layer 2 `runtime/` must not statically import {', '.join(forbidden_runtime_prefixes)})"
+            )
+
     for legacy_rel in sorted(effective_legacy):
         if legacy_rel not in seen_files:
             result.warnings.append(
@@ -300,8 +383,9 @@ def check_layer_dependencies(
 
     if result.ok:
         result.detail = (
-            f"{len(targets)} core file(s) AST-checked "
-            f"(forbidden roots: {', '.join(forbidden_roots)}; {legacy_files_checked} legacy ratchet entry/entries intact)"
+            f"{len(targets)} core + {len(runtime_targets)} runtime file(s) AST-checked "
+            f"(core forbids: {', '.join(forbidden_roots)}; runtime forbids static: {', '.join(forbidden_runtime_prefixes)}; "
+            f"{legacy_files_checked} legacy ratchet entry/entries intact)"
         )
     return result
 
@@ -402,8 +486,10 @@ __all__ = [
     "CORE_SCAN_GLOB",
     "FORBIDDEN_CORE_BUSINESS_TERMS",
     "FORBIDDEN_CORE_IMPORT_ROOTS",
+    "FORBIDDEN_RUNTIME_IMPORT_PREFIXES",
     "LEGACY_CORE_BUSINESS_TERMS",
     "LEGACY_LAYER_VIOLATIONS",
+    "RUNTIME_SCAN_GLOB",
     "check_core_business_terms",
     "check_layer_dependencies",
 ]

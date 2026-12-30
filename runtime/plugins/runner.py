@@ -456,10 +456,10 @@ def evaluate_plugin_gates(conn: sqlite3.Connection, home: str | Path, event: dic
 
 
 def run_cli_extension_command(home: str | Path, cmd_name: str, extra_args: list[str]) -> dict[str, Any]:
-    """Route `core/cli.py x <cmd> [args...]` to the enabled plugin declaring `cliCommands`."""
+    """Route `runtime/cli.py x <cmd> [args...]` to the enabled plugin declaring `cliCommands`."""
     clean_cmd = str(cmd_name or "").strip()
     if not clean_cmd:
-        raise ValueError("缺少扩展子命令名，用法：python3 core/cli.py x <cmd> [args...]")
+        raise ValueError("缺少扩展子命令名，用法：python3 runtime/cli.py x <cmd> [args...]")
     if clean_cmd in CORE_RESERVED_COMMANDS:
         raise ValueError(f"命令名 {clean_cmd!r} 属于内核保留命令，禁止插件覆盖。")
     home_path = resolve_home(home)

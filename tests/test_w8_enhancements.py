@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import core  # noqa: E402
 from core.errors import ERROR_INVALID_ARGS, ERROR_INVALID_STATE_TRANSITION, KernelError  # noqa: E402
-from core.mcp_server import DevLeadMCPServer  # noqa: E402
+from runtime.mcp_server import DevLeadMCPServer  # noqa: E402
 from core.memory import (  # noqa: E402
     add_memory,
     distill_task_memory,
@@ -45,9 +45,9 @@ from core.schema import (  # noqa: E402
 from core.store import acquire_lease, complete_task, create_task, get_lease, list_leases, upsert_instance  # noqa: E402
 from core.store_runs import finish_run, heartbeat_run, start_run  # noqa: E402
 from core.verification import build_task_receipt  # noqa: E402
-from core.watchdog import evaluate_instance_health  # noqa: E402
+from runtime.watchdog import evaluate_instance_health  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
 
 def _run_cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:

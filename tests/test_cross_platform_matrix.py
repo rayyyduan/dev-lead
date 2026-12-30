@@ -32,14 +32,14 @@ if str(REPO_ROOT) not in sys.path:
 import core  # noqa: E402
 from core import utils as cu  # noqa: E402
 from core.gate import _resolve_candidate_path, evaluate_pre_tool_use  # noqa: E402
-from core.plugins import (  # noqa: E402
+from runtime.plugins import (  # noqa: E402
     WINDOWS_SAFE_BASE_ENV_KEYS,
     build_sanitized_env,
     put_plugin_ui_state,
     sync_plugins,
     trigger_async_pump,
 )
-from core.plugins.pump import _acquire_pump_lock, _release_pump_lock  # noqa: E402
+from runtime.plugins.pump import _acquire_pump_lock, _release_pump_lock  # noqa: E402
 from plugins.extensions.sync.envelope import (  # noqa: E402
     portable_instance_view,
     portable_task_view,
@@ -722,7 +722,7 @@ class TestCrossPlatformTransportPathsEnvAndLocking(unittest.TestCase):
         self.assertNotIn("ANTIGRAVITY_SIDECAR_UI_TOKEN", cleaned_cur)
 
         # Simulate Windows (`os.name == "nt"`): verify every required Windows base key is preserved.
-        with mock.patch("core.plugins.effects.os.name", "nt"):
+        with mock.patch("runtime.plugins.effects.os.name", "nt"):
             cleaned_win = build_sanitized_env(fake_home, rec, base_env=base_env)
         for key in WINDOWS_SAFE_BASE_ENV_KEYS:
             self.assertEqual(cleaned_win.get(key), base_env[key], f"Windows base key {key} must be preserved")
@@ -732,7 +732,7 @@ class TestCrossPlatformTransportPathsEnvAndLocking(unittest.TestCase):
         self.assertNotIn("ANTIGRAVITY_SIDECAR_UI_TOKEN", cleaned_win)
 
     def test_cross_platform_pump_lock_and_detached_spawn_flags(self) -> None:
-        from core.plugins.pump import _detached_popen_kwargs
+        from runtime.plugins.pump import _detached_popen_kwargs
 
         with tempfile.TemporaryDirectory() as tmpdir:
             home = Path(tmpdir)
@@ -764,7 +764,7 @@ class TestCrossPlatformTransportPathsEnvAndLocking(unittest.TestCase):
                 sync_plugins(home, builtin_dir=BUILTIN_DIR)
             with (
                 mock.patch.dict(os.environ, {"DEV_LEAD_DISABLE_ASYNC_PUMP": "0", "DEV_LEAD_IN_PUMP": "0"}),
-                mock.patch("core.plugins.pump.subprocess.Popen") as spy_live,
+                mock.patch("runtime.plugins.pump.subprocess.Popen") as spy_live,
             ):
                 self.assertTrue(trigger_async_pump(home))
                 _, live_kw = spy_live.call_args

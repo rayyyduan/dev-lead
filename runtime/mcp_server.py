@@ -22,17 +22,17 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 if __package__ in (None, ""):
-    _core_dir = str(Path(__file__).resolve().parent)
+    _runtime_dir = str(Path(__file__).resolve().parent)
     _repo_root = str(Path(__file__).resolve().parent.parent)
-    sys.path[:] = [p for p in sys.path if p != _core_dir]
+    sys.path[:] = [p for p in sys.path if p != _runtime_dir]
     if _repo_root not in sys.path:
         sys.path.insert(0, _repo_root)
-    __package__ = "core"
+    __package__ = "runtime"
 
 from .cli_handlers import _cmd_doctor
-from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
-from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
-from .extensions import DEFAULT_IDLE_MINUTES, require_session_provider
+from core.context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
+from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
+from core.extensions import DEFAULT_IDLE_MINUTES, require_session_provider
 from .mcp_message_tools import MESSAGE_TOOL_NAMES, handle_message_tool
 from .mcp_recall_tools import RECALL_TOOL_NAMES, handle_recall_tool
 from .mcp_tools import (
@@ -45,11 +45,11 @@ from .mcp_tools import (
     normalize_decision_options,
     validate_args_against_schema,
 )
-from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, add_memory, search_memories, supersede_memory
-from .schema import open_db
+from core.memory import DEFAULT_MEMORY_TOKEN_BUDGET, add_memory, search_memories, supersede_memory
+from core.schema import open_db
 from .service import send_service_request, socket_path_for
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
-from .store import (
+from core.store import (
     complete_task,
     create_decision,
     create_task,
@@ -57,8 +57,8 @@ from .store import (
     resolve_decision,
     update_task,
 )
-from .utils import KERNEL_VERSION, parse_timestamp_ms, resolve_home
-from .verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
+from core.utils import KERNEL_VERSION, parse_timestamp_ms, resolve_home
+from core.verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
     "2025-06-18",

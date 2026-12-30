@@ -181,10 +181,12 @@ def run_install(repo_dir: Path, meta: dict) -> tuple[bool, str]:
 
 
 def run_plugin_sync(repo_dir: Path, home_dir: Path) -> dict:
-    """Idempotently refresh SQLite plugin index via `python3 core/cli.py plugin sync` (Fail-Open)."""
-    cli_path = repo_dir / "core" / "cli.py"
+    """Idempotently refresh SQLite plugin index via `python3 runtime/cli.py plugin sync` (Fail-Open)."""
+    cli_path = repo_dir / "runtime" / "cli.py"
     if not cli_path.is_file():
-        return {"ok": False, "skipped": True, "syncedCount": None, "warning": f"未找到 {cli_path}，已跳过插件索引刷新。"}
+        cli_path = repo_dir / "core" / "cli.py"
+    if not cli_path.is_file():
+        return {"ok": False, "skipped": True, "syncedCount": None, "warning": f"未找到 {repo_dir / 'runtime' / 'cli.py'}，已跳过插件索引刷新。"}
     env = dict(os.environ)
     env["DEV_LEAD_HOME"] = str(home_dir)
     try:

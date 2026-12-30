@@ -26,7 +26,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Mapping
 
-from .errors import ERROR_INVALID_ARGS, KernelError
+from core.errors import ERROR_INVALID_ARGS, KernelError
 from .message_center.models import (
     ERR_FORBIDDEN_ACTOR,
     ERR_SESSION_MISMATCH,
@@ -40,10 +40,10 @@ from .message_center.rpc import (
     handle_comm_rpc,
     normalize_message_kind,
 )
-from .schema import open_db
-from .store import get_instance
-from .store_comms import get_session_binding
-from .utils import DEFAULT_HARNESS, ROLE_META, normalize_harness, now_ms
+from core.schema import open_db
+from core.store import get_instance
+from core.store_comms import get_session_binding
+from core.utils import DEFAULT_HARNESS, ROLE_META, normalize_harness, now_ms
 
 MESSAGE_TOOL_NAMES: tuple[str, ...] = (
     "devlead_message_send",

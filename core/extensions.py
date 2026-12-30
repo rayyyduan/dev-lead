@@ -26,17 +26,158 @@ _SYNC_PROVIDER: Any = None
 _RECALL_PROVIDER: Any = None
 _TURN_GUARD_FACTORY: Callable[[], Any] | None = None
 _DEFAULT_TURN_TRACKER: Any = None
+_EXTENSION_ACTIVATOR: Callable[[str], bool] | None = None
+_PLUGIN_GATE_EVALUATOR: Callable[..., dict[str, Any]] | None = None
+_ASYNC_PUMP_TRIGGER: Callable[..., bool] | None = None
+_HEALTH_EVALUATOR: Callable[..., dict[str, Any]] | None = None
+_RECENT_SUMMARIES_READER: Callable[..., list[dict[str, Any]]] | None = None
+_HOME_NON_INSTANCE_PROVIDER: Callable[[], Any] | None = None
+
+
+def register_extension_activator(activator: Callable[[str], bool]) -> None:
+    """Register the runtime manifest-driven extension activator (Layer 2 -> Layer 1)."""
+    global _EXTENSION_ACTIVATOR
+    with _LOCK:
+        _EXTENSION_ACTIVATOR = activator
+
+
+def unregister_extension_activator() -> None:
+    global _EXTENSION_ACTIVATOR
+    with _LOCK:
+        _EXTENSION_ACTIVATOR = None
+
+
+def get_extension_activator() -> Callable[[str], bool] | None:
+    with _LOCK:
+        return _EXTENSION_ACTIVATOR
 
 
 def ensure_extension_loaded(capability: str) -> bool:
-    """Ask the Layer 1 manifest-driven plugin host to activate `capability` if available."""
+    """Ask the registered runtime plugin host to activate `capability` if available."""
+    with _LOCK:
+        activator = _EXTENSION_ACTIVATOR
+    if not callable(activator):
+        return False
     try:
-        from .plugins.runner import activate_extension_capability
-
-        return bool(activate_extension_capability(capability))
+        return bool(activator(capability))
     except Exception as exc:
         print(f"[dev-lead:extensions] failed to load capability {capability!r}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return False
+
+
+# -- Plugin gate evaluator (optional, registered by runtime/plugins) -------
+
+def register_plugin_gate_evaluator(evaluator: Callable[..., dict[str, Any]]) -> None:
+    """Register the runtime plugin gate evaluator consumed after the 4 core hard gates."""
+    global _PLUGIN_GATE_EVALUATOR
+    with _LOCK:
+        _PLUGIN_GATE_EVALUATOR = evaluator
+
+
+def unregister_plugin_gate_evaluator() -> None:
+    global _PLUGIN_GATE_EVALUATOR
+    with _LOCK:
+        _PLUGIN_GATE_EVALUATOR = None
+
+
+def get_plugin_gate_evaluator() -> Callable[..., dict[str, Any]] | None:
+    with _LOCK:
+        return _PLUGIN_GATE_EVALUATOR
+
+
+# -- Async event pump trigger (optional, registered by runtime/plugins) ----
+
+def register_async_pump_trigger(trigger: Callable[..., bool]) -> None:
+    """Register the post-commit async event pump trigger (Layer 2 -> Layer 1)."""
+    global _ASYNC_PUMP_TRIGGER
+    with _LOCK:
+        _ASYNC_PUMP_TRIGGER = trigger
+
+
+def unregister_async_pump_trigger() -> None:
+    global _ASYNC_PUMP_TRIGGER
+    with _LOCK:
+        _ASYNC_PUMP_TRIGGER = None
+
+
+def trigger_async_pump_if_registered(home: Any, *, conn: Any = None) -> bool:
+    """Fire the registered async event pump trigger if available; no-op in pure kernel mode."""
+    with _LOCK:
+        trigger = _ASYNC_PUMP_TRIGGER
+    if not callable(trigger):
+        return False
+    try:
+        return bool(trigger(home, conn=conn))
+    except Exception:
+        return False
+
+
+# -- Watchdog health & summary providers (optional, registered by runtime) -
+
+def register_health_evaluator(evaluator: Callable[..., dict[str, Any]]) -> None:
+    """Register the runtime instance health evaluator (Layer 2 -> Layer 1)."""
+    global _HEALTH_EVALUATOR
+    with _LOCK:
+        _HEALTH_EVALUATOR = evaluator
+
+
+def unregister_health_evaluator() -> None:
+    global _HEALTH_EVALUATOR
+    with _LOCK:
+        _HEALTH_EVALUATOR = None
+
+
+def get_health_evaluator() -> Callable[..., dict[str, Any]] | None:
+    with _LOCK:
+        return _HEALTH_EVALUATOR
+
+
+def register_recent_summaries_reader(reader: Callable[..., list[dict[str, Any]]]) -> None:
+    """Register the runtime recent summary reader (Layer 2 -> Layer 1)."""
+    global _RECENT_SUMMARIES_READER
+    with _LOCK:
+        _RECENT_SUMMARIES_READER = reader
+
+
+def unregister_recent_summaries_reader() -> None:
+    global _RECENT_SUMMARIES_READER
+    with _LOCK:
+        _RECENT_SUMMARIES_READER = None
+
+
+def get_recent_summaries_reader() -> Callable[..., list[dict[str, Any]]] | None:
+    with _LOCK:
+        return _RECENT_SUMMARIES_READER
+
+
+# -- Home non-instance entry provider (optional, registered by runtime) ----
+
+def register_home_non_instance_provider(provider: Callable[[], Any]) -> None:
+    """Register provider returning additional non-instance top-level home entries (e.g. channel inboundDir)."""
+    global _HOME_NON_INSTANCE_PROVIDER
+    with _LOCK:
+        _HOME_NON_INSTANCE_PROVIDER = provider
+
+
+def unregister_home_non_instance_provider() -> None:
+    global _HOME_NON_INSTANCE_PROVIDER
+    with _LOCK:
+        _HOME_NON_INSTANCE_PROVIDER = None
+
+
+def get_extra_non_instance_home_entries() -> frozenset[str]:
+    """Return additional non-instance top-level home directory names registered by runtime."""
+    with _LOCK:
+        provider = _HOME_NON_INSTANCE_PROVIDER
+    if not callable(provider):
+        return frozenset()
+    try:
+        items = provider()
+        if not items:
+            return frozenset()
+        return frozenset(str(item).strip().lower() for item in items if isinstance(item, str) and item.strip())
+    except Exception:
+        return frozenset()
 
 
 # -- Session PA provider ---------------------------------------------------
@@ -186,17 +327,35 @@ __all__ = [
     "create_turn_tracker",
     "ensure_extension_loaded",
     "get_default_turn_tracker",
+    "get_extension_activator",
+    "get_extra_non_instance_home_entries",
+    "get_health_evaluator",
+    "get_plugin_gate_evaluator",
     "get_recall_provider",
+    "get_recent_summaries_reader",
     "get_session_provider",
     "get_sync_provider",
+    "register_async_pump_trigger",
+    "register_extension_activator",
+    "register_health_evaluator",
+    "register_home_non_instance_provider",
+    "register_plugin_gate_evaluator",
     "register_recall_provider",
+    "register_recent_summaries_reader",
     "register_session_provider",
     "register_sync_provider",
     "register_turn_guard_provider",
     "require_recall_provider",
     "require_session_provider",
     "require_sync_provider",
+    "trigger_async_pump_if_registered",
+    "unregister_async_pump_trigger",
+    "unregister_extension_activator",
+    "unregister_health_evaluator",
+    "unregister_home_non_instance_provider",
+    "unregister_plugin_gate_evaluator",
     "unregister_recall_provider",
+    "unregister_recent_summaries_reader",
     "unregister_session_provider",
     "unregister_sync_provider",
     "unregister_turn_guard_provider",

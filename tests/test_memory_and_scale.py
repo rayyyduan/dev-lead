@@ -43,7 +43,7 @@ from core.schema import (  # noqa: E402
 )
 from core.store import create_task, list_outbox_events, list_tasks, upsert_instance  # noqa: E402
 
-CLI_PATH = REPO_ROOT / "core" / "cli.py"
+CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -406,7 +406,7 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
         self.assertEqual(json.loads(list_p.stdout)["count"], 2)
 
         # Verify PreToolUse hot path never invokes workspace plugin marketplace discovery.
-        from core.plugins import registry as plug_reg
+        from runtime.plugins import registry as plug_reg
 
         with mock.patch.object(plug_reg, "discover_plugins", side_effect=AssertionError("hot path must not scan plugins")):
             res = core.evaluate_pre_tool_use(
