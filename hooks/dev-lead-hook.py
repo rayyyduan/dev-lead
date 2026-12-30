@@ -689,6 +689,11 @@ def _is_security_block_exception(exc: BaseException) -> bool:
     return type(exc).__name__ in ("GateSecurityError", "WorkspaceTrustError")
 
 
+def prewarm() -> None:
+    """Pre-import Layer 2 harness plugins and register their spec provider with `core.utils`."""
+    import plugins.harnesses as _harnesses  # noqa: F401
+
+
 def _format_pre_tool_deny_fallback(reason: str, payload: Any = None, harness: str | None = None) -> dict[str, Any]:
     try:
         from plugins.harnesses import detect_plugin

@@ -41,7 +41,17 @@
           "inbound.text",
           "outbound.markdown",
           "outbound.owner"
-        ]
+        ],
+        "inboundDir": "wecom-inbound",
+        "httpBridge": {
+          "bridgeFilename": "wecom-bridge.json",
+          "inboundPath": "/v1/channels/wecom/inbound",
+          "defaultChannelId": "wecom-default",
+          "enableEnv": "DEV_LEAD_WECOM_BRIDGE_HTTP",
+          "channelIdEnv": "DEV_LEAD_WECOM_CHANNEL_ID",
+          "allowedChatTypes": ["single", "group", "direct"],
+          "defaultSource": "wecom"
+        }
       }
     ],
     "notifiers": [

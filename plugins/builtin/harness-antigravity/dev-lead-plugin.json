@@ -39,6 +39,15 @@
           "fallbackDisableEnv": "DEV_LEAD_INBOX_FALLBACK",
           "requiresConversationId": true
         },
+        "capabilities": {
+          "supports_katex": true,
+          "supports_user_markdown": true,
+          "supports_token_count": true,
+          "supports_compact_event": false,
+          "supports_native_session_api": true,
+          "supports_pre_tool_use_matcher": true,
+          "delivery_mode": "agentapi"
+        },
         "installMeta": {
           "installOrder": 10,
           "defaultSelectedInAuto": true,

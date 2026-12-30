@@ -3,8 +3,9 @@
 Runs in one dedicated background thread hosting up to three isolated listeners:
   1. `dev-lead-runtime.sock` — bidirectional JSON-Lines UDS for RuntimeDriver reverse registration & invoke
   2. `dev-lead-channel.sock` — bidirectional JSON-Lines UDS for authenticated external Channel Gateways
-  3. Optional `127.0.0.1:0` loopback HTTP inbound (`POST /v1/channels/wecom/inbound`) compatible with `wb-wecom`,
-     atomically publishing `0600` `<home>/wecom-bridge.json` and cleaning it up on exit after verifying `pid+token`.
+  3. Optional `127.0.0.1:0` loopback HTTP Channel Bridge declared by channel plugin manifests
+     (`contributes.channels[*].httpBridge`), atomically publishing a `0600` `<home>/<bridgeFilename>`
+     descriptor and cleaning it up on exit after verifying `pid+token`.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -30,13 +31,18 @@ from core.runtime.base import InvocationRequest, SessionRef, SessionState, Submi
 from core.utils import atomic_write_text, chmod_private, jdumps, now_ms, resolve_home
 
 from .center import MessageCenter
+from .http_bridge import (
+    HttpChannelBridgeConfig,
+    discover_http_channel_bridges,
+    is_safe_bridge_filename,
+    resolve_default_http_bridge,
+)
 from .models import (
     ERR_FORBIDDEN_ACTOR,
     ERR_INVALID_MESSAGE,
     ERR_PAYLOAD_TOO_LARGE,
     ERR_UNAUTHORIZED,
     MAX_FRAME_BYTES,
-    VALID_WECOM_CHAT_TYPES,
     ActorContext,
     InboundEvent,
     normalize_chat_type,
@@ -46,8 +52,6 @@ from .store import get_channel
 
 RUNTIME_SOCK_FILENAME = "dev-lead-runtime.sock"
 CHANNEL_SOCK_FILENAME = "dev-lead-channel.sock"
-WECOM_BRIDGE_FILENAME = "wecom-bridge.json"
-WECOM_INBOUND_PATH = "/v1/channels/wecom/inbound"
 
 _LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 _MAX_CONNECTIONS = 64
@@ -135,14 +139,22 @@ class _RuntimeConnSession:
 
 
 class MessageCenterTransportServer:
-    """Dedicated asyncio background server hosting Runtime UDS, Channel UDS, and optional WeCom HTTP."""
+    """Dedicated asyncio background server hosting Runtime UDS, Channel UDS, and optional HTTP Channel Bridge."""
 
     def __init__(
         self, home: str | Path, center: MessageCenter, *, runtime_sock_path: str | Path | None = None,
         channel_sock_path: str | Path | None = None, runtime_token: str = "",
-        channel_tokens: dict[str, str] | None = None, enable_wecom_http: bool = False,
-        wecom_channel_id: str = "wecom-default", allowed_wecom_channel_ids: tuple[str, ...] | set[str] | None = None,
-        wecom_bridge_path: str | Path | None = None, max_workers: int = 4,
+        channel_tokens: dict[str, str] | None = None,
+        enable_http_bridge: bool | None = None,
+        http_bridge: HttpChannelBridgeConfig | None = None,
+        http_bridge_channel_id: str | None = None,
+        allowed_http_bridge_channel_ids: tuple[str, ...] | set[str] | None = None,
+        http_bridge_path: str | Path | None = None,
+        enable_wecom_http: bool | None = None,
+        wecom_channel_id: str | None = None,
+        allowed_wecom_channel_ids: tuple[str, ...] | set[str] | None = None,
+        wecom_bridge_path: str | Path | None = None,
+        max_workers: int = 4,
     ) -> None:
         self.home, self.center = resolve_home(home), center
         self.runtime_sock_path = Path(runtime_sock_path) if runtime_sock_path else (self.home / RUNTIME_SOCK_FILENAME)
@@ -150,15 +162,30 @@ class MessageCenterTransportServer:
         self._runtime_token = str(runtime_token or "").strip()
         self._channel_tokens = {str(k).strip(): str(v).strip() for k, v in (channel_tokens or {}).items() if str(k).strip() and str(v).strip()}
         self._token_lock = threading.RLock()
-        self.enable_wecom_http = bool(enable_wecom_http)
-        self.wecom_channel_id = str(wecom_channel_id or "wecom-default").strip()
-        self._allowed_wecom_channels = (
-            frozenset(str(c).strip() for c in allowed_wecom_channel_ids if str(c).strip())
-            if allowed_wecom_channel_ids is not None else None
+
+        eff_enable = enable_http_bridge if enable_http_bridge is not None else bool(enable_wecom_http)
+        self.http_bridge: HttpChannelBridgeConfig | None = (
+            http_bridge if http_bridge is not None else resolve_default_http_bridge(self.home)
         )
-        self.wecom_bridge_path = Path(wecom_bridge_path) if wecom_bridge_path else (self.home / WECOM_BRIDGE_FILENAME)
+        self.enable_http_bridge = bool(eff_enable and self.http_bridge is not None)
+        self.enable_wecom_http = self.enable_http_bridge
+        explicit_cid = http_bridge_channel_id if http_bridge_channel_id is not None else wecom_channel_id
+        default_cid = self.http_bridge.default_channel_id if self.http_bridge is not None else ""
+        self.http_bridge_channel_id = str(explicit_cid or default_cid).strip()
+        raw_allowed = allowed_http_bridge_channel_ids if allowed_http_bridge_channel_ids is not None else allowed_wecom_channel_ids
+        self._allowed_http_bridge_channels = (
+            frozenset(str(c).strip() for c in raw_allowed if str(c).strip())
+            if raw_allowed is not None else None
+        )
+        raw_bpath = http_bridge_path if http_bridge_path is not None else wecom_bridge_path
+        if raw_bpath is not None:
+            self.http_bridge_path: Path | None = Path(raw_bpath)
+        elif self.http_bridge is not None:
+            self.http_bridge_path = self.http_bridge.resolve_bridge_path(self.home)
+        else:
+            self.http_bridge_path = None
         self._max_workers = max(1, min(int(max_workers or 4), 32))
-        self._wecom_token, self._wecom_url, self._wecom_port = "", "", 0
+        self._http_bridge_token, self._http_bridge_url, self._http_bridge_port = "", "", 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._executor: ThreadPoolExecutor | None = None
@@ -169,12 +196,24 @@ class MessageCenterTransportServer:
         self._stopped = False
 
     @property
+    def http_bridge_url(self) -> str:
+        return self._http_bridge_url
+
+    @property
+    def http_bridge_port(self) -> int:
+        return self._http_bridge_port
+
+    @property
     def wecom_url(self) -> str:
-        return self._wecom_url
+        return self._http_bridge_url
 
     @property
     def wecom_port(self) -> int:
-        return self._wecom_port
+        return self._http_bridge_port
+
+    @property
+    def wecom_bridge_path(self) -> Path | None:
+        return self.http_bridge_path
 
     def issue_channel_token(self, channel_id: str, token: str | None = None) -> str:
         cid = str(channel_id or "").strip()
@@ -219,7 +258,7 @@ class MessageCenterTransportServer:
         if self._executor is not None:
             self._executor.shutdown(wait=True, cancel_futures=True)
             self._executor = None
-        self._cleanup_wecom_bridge_file()
+        self._cleanup_http_bridge_file()
         for sock_path in (self.runtime_sock_path, self.channel_sock_path):
             try:
                 if sock_path.exists():
@@ -283,19 +322,19 @@ class MessageCenterTransportServer:
         chmod_private(self.channel_sock_path, 0o600)
         self._servers.append(ch_srv)
 
-        if self.enable_wecom_http:
+        if self.enable_http_bridge and self.http_bridge is not None:
             http_srv = await asyncio.start_server(
-                self._handle_wecom_http_client,
+                self._handle_http_bridge_client,
                 host="127.0.0.1",
                 port=0,
                 limit=MAX_FRAME_BYTES + 8192,
             )
             self._servers.append(http_srv)
             sock_info = http_srv.sockets[0].getsockname()
-            self._wecom_port = int(sock_info[1])
-            self._wecom_token = secrets.token_hex(32)
-            self._wecom_url = f"http://127.0.0.1:{self._wecom_port}{WECOM_INBOUND_PATH}"
-            self._publish_wecom_bridge_file()
+            self._http_bridge_port = int(sock_info[1])
+            self._http_bridge_token = secrets.token_hex(32)
+            self._http_bridge_url = f"http://127.0.0.1:{self._http_bridge_port}{self.http_bridge.inbound_path}"
+            self._publish_http_bridge_file()
 
     async def _async_shutdown(self) -> None:
         for srv in list(self._servers):
@@ -312,29 +351,31 @@ class MessageCenterTransportServer:
                 pass
         self._active_conns.clear()
 
-    def _publish_wecom_bridge_file(self) -> None:
+    def _publish_http_bridge_file(self) -> None:
+        if self.http_bridge_path is None:
+            return
         doc = {
-            "url": self._wecom_url,
-            "token": self._wecom_token,
+            "url": self._http_bridge_url,
+            "token": self._http_bridge_token,
             "pid": os.getpid(),
             "updated_at_ms": now_ms(),
         }
-        atomic_write_text(self.wecom_bridge_path, jdumps(doc) + "\n", mode=0o600)
+        atomic_write_text(self.http_bridge_path, jdumps(doc) + "\n", mode=0o600)
 
-    def _cleanup_wecom_bridge_file(self) -> None:
-        if not self.enable_wecom_http or not self._wecom_token:
+    def _cleanup_http_bridge_file(self) -> None:
+        if not self.enable_http_bridge or not self._http_bridge_token or self.http_bridge_path is None:
             return
         try:
-            if not self.wecom_bridge_path.is_file():
+            if not self.http_bridge_path.is_file():
                 return
-            raw = self.wecom_bridge_path.read_text(encoding="utf-8")
+            raw = self.http_bridge_path.read_text(encoding="utf-8")
             doc = json.loads(raw)
             if not isinstance(doc, dict):
                 return
             file_pid = int(doc.get("pid") or -1)
             file_tok = str(doc.get("token") or "")
-            if file_pid == os.getpid() and hmac.compare_digest(file_tok, self._wecom_token):
-                self.wecom_bridge_path.unlink(missing_ok=True)
+            if file_pid == os.getpid() and hmac.compare_digest(file_tok, self._http_bridge_token):
+                self.http_bridge_path.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -680,21 +721,22 @@ class MessageCenterTransportServer:
                 pass
 
     # -----------------------------------------------------------------------
-    # 3. `wb-wecom` Compatible Loopback HTTP Inbound (`POST /v1/channels/wecom/inbound`)
+    # 3. Generic Plugin-Declared Loopback HTTP Channel Bridge
     # -----------------------------------------------------------------------
 
-    def _check_wecom_channel_sync(self, channel_id: str) -> bool:
+    def _check_http_bridge_channel_sync(self, channel_id: str) -> bool:
         cid = str(channel_id or "").strip()
-        if not cid:
+        cfg = self.http_bridge
+        if not cid or cfg is None:
             return False
-        if self._allowed_wecom_channels is not None:
-            if cid not in self._allowed_wecom_channels:
+        if self._allowed_http_bridge_channels is not None:
+            if cid not in self._allowed_http_bridge_channels:
                 return False
         with self.center._connection() as conn:
             ch = get_channel(conn, cid)
         if ch is not None:
-            return ch.plugin_id == "builtin.wecom-notifier"
-        return cid == self.wecom_channel_id
+            return ch.plugin_id == cfg.plugin_id
+        return cid == self.http_bridge_channel_id
 
     async def _send_http_json(self, writer: asyncio.StreamWriter, status: int, reason: str, body: dict[str, Any]) -> None:
         raw = jdumps(body).encode("utf-8")
@@ -707,9 +749,13 @@ class MessageCenterTransportServer:
         writer.write(headers + raw)
         await writer.drain()
 
-    async def _handle_wecom_http_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _handle_http_bridge_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._active_conns.add(writer)
+        cfg = self.http_bridge
         try:
+            if cfg is None:
+                await self._send_http_json(writer, 503, "Service Unavailable", {"ok": False, "errorCode": "BRIDGE_UNAVAILABLE"})
+                return
             peer = writer.get_extra_info("peername")
             peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
             if peer_ip not in _LOOPBACK_ADDRS:
@@ -740,7 +786,7 @@ class MessageCenterTransportServer:
                     k, v = text_line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
-            if raw_path != WECOM_INBOUND_PATH:
+            if raw_path != cfg.inbound_path:
                 await self._send_http_json(writer, 404, "Not Found", {"ok": False, "errorCode": "NOT_FOUND"})
                 return
             if method != "POST":
@@ -752,7 +798,7 @@ class MessageCenterTransportServer:
                 await self._send_http_json(writer, 401, "Unauthorized", {"ok": False, "errorCode": ERR_UNAUTHORIZED})
                 return
             provided_tok = auth[7:].strip()
-            if not self._wecom_token or not hmac.compare_digest(provided_tok, self._wecom_token):
+            if not self._http_bridge_token or not hmac.compare_digest(provided_tok, self._http_bridge_token):
                 await self._send_http_json(writer, 401, "Unauthorized", {"ok": False, "errorCode": ERR_UNAUTHORIZED})
                 return
 
@@ -777,10 +823,10 @@ class MessageCenterTransportServer:
                 await self._send_http_json(writer, 400, "Bad Request", {"ok": False, "errorCode": "INVALID_JSON"})
                 return
 
-            channel_id = str(payload.get("channel_id") or self.wecom_channel_id).strip()
-            allowed_ch = await self._run_blocking(self._check_wecom_channel_sync, channel_id)
+            channel_id = str(payload.get("channel_id") or self.http_bridge_channel_id).strip()
+            allowed_ch = await self._run_blocking(self._check_http_bridge_channel_sync, channel_id)
             if not allowed_ch:
-                await self._send_http_json(writer, 403, "Forbidden", {"ok": False, "errorCode": ERR_FORBIDDEN_ACTOR, "error": "Channel is not permitted on WeCom HTTP inbound."})
+                await self._send_http_json(writer, 403, "Forbidden", {"ok": False, "errorCode": ERR_FORBIDDEN_ACTOR, "error": "Channel is not permitted on HTTP channel bridge inbound."})
                 return
             try:
                 external_msg_id = sanitize_inbound_id(payload.get("msg_id"), field="msg_id")
@@ -790,10 +836,10 @@ class MessageCenterTransportServer:
                 conversation_id = explicit_conv_id or explicit_chatid or sender_id
 
                 raw_chattype = normalize_chat_type(
-                    payload.get("chattype"), field="chattype", allowed=VALID_WECOM_CHAT_TYPES
+                    payload.get("chattype"), field="chattype", allowed=cfg.allowed_chat_types
                 )
                 raw_conv_type = normalize_chat_type(
-                    payload.get("conversation_type"), field="conversation_type", allowed=VALID_WECOM_CHAT_TYPES
+                    payload.get("conversation_type"), field="conversation_type", allowed=cfg.allowed_chat_types
                 )
                 if raw_chattype and raw_conv_type and (raw_chattype == "group") != (raw_conv_type == "group"):
                     raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chattype and conversation_type.")
@@ -803,7 +849,7 @@ class MessageCenterTransportServer:
                     eff_chat_type = "group"
                 conversation_type = eff_chat_type or "direct"
 
-                meta: dict[str, Any] = {"source": str(payload.get("source") or "wecom").strip() or "wecom"}
+                meta: dict[str, Any] = {"source": str(payload.get("source") or cfg.default_source).strip() or cfg.default_source}
                 if eff_chat_type:
                     meta["chattype"] = "single" if eff_chat_type == "direct" else eff_chat_type
                 if explicit_chatid:
@@ -825,12 +871,12 @@ class MessageCenterTransportServer:
                 actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
                 receipt = await self._run_blocking(self.center.ingest, actor, event)
             except KernelError as exc:
-                await self._send_http_json(writer, 422, "Unprocessable Entity", {"ok": False, "errorCode": exc.error_code, "error": _redact_token(str(exc), self._wecom_token)})
+                await self._send_http_json(writer, 422, "Unprocessable Entity", {"ok": False, "errorCode": exc.error_code, "error": _redact_token(str(exc), self._http_bridge_token)})
                 return
             await self._send_http_json(writer, 202, "Accepted", receipt.to_dict())
         except Exception as exc:
             try:
-                await self._send_http_json(writer, 500, "Internal Server Error", {"ok": False, "errorCode": "INTERNAL_ERROR", "error": _redact_token(str(exc), self._wecom_token)})
+                await self._send_http_json(writer, 500, "Internal Server Error", {"ok": False, "errorCode": "INTERNAL_ERROR", "error": _redact_token(str(exc), self._http_bridge_token)})
             except Exception:
                 pass
         finally:
@@ -844,8 +890,9 @@ class MessageCenterTransportServer:
 
 __all__ = [
     "CHANNEL_SOCK_FILENAME",
+    "HttpChannelBridgeConfig",
     "MessageCenterTransportServer",
     "RUNTIME_SOCK_FILENAME",
-    "WECOM_BRIDGE_FILENAME",
-    "WECOM_INBOUND_PATH",
+    "discover_http_channel_bridges",
+    "resolve_default_http_bridge",
 ]

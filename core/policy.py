@@ -21,7 +21,6 @@ from .store_runs import list_leases
 from .utils import now_ms, resolve_home
 
 POLICY_ACTIONS: tuple[str, ...] = ("read", "write", "execute", "destructive")
-_MUTATING_ACTIONS = frozenset({"write", "edit", "execute", "destructive"})
 _ACTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
 _POLICY_BLOCK_RE = re.compile(r"```(?:dev-lead-policy|policy)\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)

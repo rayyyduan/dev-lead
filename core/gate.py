@@ -6,7 +6,7 @@ Enforces four non-bypassable invariants before tool execution:
      (when readonly-marked or DB-managed) and `<home>/dev-lead.db`.
   3. Cross-lead isolation: blocks reading/writing `<home>/<B>/` when bound to `<A>`
      (allowing shared/runtime home entries like `preferences.md`, `local.md`, `projects/`,
-     `machines/`, `wecom-inbound/`; meta-lead may read-only `reports/*.summary.md`).
+     `machines/`, `*-inbound/`; meta-lead may read-only `reports/*.summary.md`).
   4. Active `ext_ref` anti-collision: blocks dispatching/writing an external ref currently
      actively owned by another lead, returning the exact `handoff` CLI hint.
 """

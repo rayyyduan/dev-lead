@@ -31,17 +31,9 @@ FORBIDDEN_CORE_IMPORT_ROOTS: tuple[str, ...] = (
     "runtime",
 )
 
-# Shrink-only ratchet for pre-existing `core/` -> `plugins|hooks|runtime` imports.
-# Keys are exact module/symbol targets (per alias) to prevent single-line multi-alias bypasses.
-# Entries are scheduled for removal in Phases 2 & 3; new entries or higher counts fail CI.
-LEGACY_LAYER_VIOLATIONS: dict[str, dict[str, int]] = {
-    # Phase 3: move CLI handlers out of `core/` into `runtime/cli/`.
-    "core/cli_handlers.py": {"plugins.harnesses.list_plugins": 1},
-    # Phase 3: move UDS daemon out of `core/` into `runtime/service/`.
-    "core/service.py": {"plugins.harnesses": 1},
-    # Phase 2: decouple harness alias resolution from `core/utils.py`.
-    "core/utils.py": {"plugins.harnesses.registry": 1},
-}
+# Shrink-only ratchet for `core/` -> `plugins|hooks|runtime` imports (ZERO exemptions).
+# Any new entry or violation fails CI immediately.
+LEGACY_LAYER_VIOLATIONS: dict[str, dict[str, int]] = {}
 
 FORBIDDEN_CORE_BUSINESS_TERMS: tuple[str, ...] = (
     "sim-mgr",
@@ -61,18 +53,9 @@ FORBIDDEN_CORE_BUSINESS_TERMS: tuple[str, ...] = (
     "受保护测试机",
 )
 
-# Shrink-only ratchet for pre-existing domain/tool terms in `core/` awaiting Phase 2 plugin extraction.
-# Note: `core/policy.py` has ZERO exemptions and must remain 100% clean.
-LEGACY_CORE_BUSINESS_TERMS: dict[str, dict[str, int]] = {
-    # Phase 2: remove direct WeCom env/plugin invocation from `core/message_center/rpc.py`.
-    "core/message_center/rpc.py": {"wb-wecom": 1},
-    # Phase 2: extract WeCom loopback HTTP transport into `plugins/builtin/wecom-notifier`.
-    "core/message_center/transports.py": {"wb-wecom": 2},
-    # Phase 2: extract dev turn-guard rules into `plugins/builtin/dev-turn-guard`.
-    "core/turn_guard.py": {"flutter": 2, "gradle": 2, "lark-cli": 1, "xcodebuild": 1},
-    # Phase 2: extract cnb.cool external-ref parser into dev plugin.
-    "core/utils.py": {"cnb.cool": 6},
-}
+# Shrink-only ratchet for domain/tool terms in `core/` (ZERO exemptions).
+# Any new domain/personal-tool term in `core/` fails CI immediately.
+LEGACY_CORE_BUSINESS_TERMS: dict[str, dict[str, int]] = {}
 
 
 def _iter_core_python_files(repo_root: Path) -> list[tuple[str, Path]]:
@@ -91,22 +74,78 @@ def _iter_core_python_files(repo_root: Path) -> list[tuple[str, Path]]:
     return targets
 
 
+def _collect_path_tokens(node: ast.AST | None, env_tokens: dict[str, set[str]]) -> set[str]:
+    """Extract constant string/path tokens referenced by an AST expression (with single-hop var resolution)."""
+    if node is None:
+        return set()
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {seg for seg in re.split(r"[/\\]+", node.value.strip()) if seg}
+    if isinstance(node, ast.Name):
+        return set(env_tokens.get(node.id, ()))
+    if isinstance(node, ast.JoinedStr):
+        out: set[str] = set()
+        for val in node.values:
+            out.update(_collect_path_tokens(val, env_tokens))
+        return out
+    if isinstance(node, ast.FormattedValue):
+        return _collect_path_tokens(node.value, env_tokens)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
+        return _collect_path_tokens(node.left, env_tokens) | _collect_path_tokens(node.right, env_tokens)
+    if isinstance(node, ast.Call):
+        out: set[str] = set()
+        for arg in node.args:
+            out.update(_collect_path_tokens(arg, env_tokens))
+        for kw in node.keywords:
+            out.update(_collect_path_tokens(kw.value, env_tokens))
+        return out
+    return set()
+
+
 def _extract_dynamic_import_arg(call: ast.Call) -> str | None:
     fn = call.func
     is_dynamic = (
-        (isinstance(fn, ast.Name) and fn.id in ("__import__", "import_module"))
-        or (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
+        (isinstance(fn, ast.Name) and fn.id in ("__import__", "import_module", "run_module"))
+        or (isinstance(fn, ast.Attribute) and fn.attr in ("import_module", "run_module"))
     )
     if not is_dynamic:
         return None
     arg_node: ast.AST | None = call.args[0] if call.args else None
     if arg_node is None:
         for kw in call.keywords:
-            if kw.arg == "name":
+            if kw.arg in ("name", "mod_name"):
                 arg_node = kw.value
                 break
     if isinstance(arg_node, ast.Constant) and isinstance(arg_node.value, str):
         return arg_node.value.strip()
+    return None
+
+
+def _extract_path_loader_target(
+    call: ast.Call,
+    env_tokens: dict[str, set[str]],
+    forbidden_set: set[str],
+) -> str | None:
+    """Detect `spec_from_file_location` / `SourceFileLoader` / `runpy.run_path` targeting forbidden roots."""
+    fn = call.func
+    fn_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+    if fn_name not in ("spec_from_file_location", "SourceFileLoader", "run_path"):
+        return None
+    path_node: ast.AST | None = None
+    if fn_name == "run_path":
+        path_node = call.args[0] if call.args else None
+        kw_names = ("path_name",)
+    else:
+        path_node = call.args[1] if len(call.args) >= 2 else None
+        kw_names = ("location", "path")
+    if path_node is None:
+        for kw in call.keywords:
+            if kw.arg in kw_names:
+                path_node = kw.value
+                break
+    tokens = _collect_path_tokens(path_node, env_tokens)
+    for root in sorted(forbidden_set):
+        if root in tokens:
+            return f"{fn_name}({root})"
     return None
 
 
@@ -121,6 +160,21 @@ def _extract_forbidden_imports(
         return [], f"{rel_path}: syntax error during AST layer check: {exc}"
 
     forbidden_set = set(forbidden_roots)
+    # Collect simple constant/path variable bindings so indirect `spec_from_file_location(name, _VAR)` is caught.
+    env_tokens: dict[str, set[str]] = {}
+    for _pass in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                toks = _collect_path_tokens(node.value, env_tokens)
+                if toks:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            env_tokens.setdefault(tgt.id, set()).update(toks)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                toks = _collect_path_tokens(node.value, env_tokens)
+                if toks:
+                    env_tokens.setdefault(node.target.id, set()).update(toks)
+
     # Package depth below repo root: `core/foo.py` -> 1 (`from ..x` escapes `core/`);
     # `core/sub/foo.py` -> 2 (`from ..x` stays in `core/`, `from ...x` escapes `core/`).
     pkg_depth = max(1, len(Path(rel_path).parts) - 1)
@@ -151,15 +205,18 @@ def _extract_forbidden_imports(
                             hits.append((node.lineno, alias.name))
         elif isinstance(node, ast.Call):
             dyn_target = _extract_dynamic_import_arg(node)
-            if not dyn_target:
+            if dyn_target:
+                if dyn_target.startswith("."):
+                    stripped = dyn_target.lstrip(".")
+                    rel_level = len(dyn_target) - len(stripped)
+                    if rel_level > pkg_depth and stripped and stripped.split(".", 1)[0] in forbidden_set:
+                        hits.append((node.lineno, stripped))
+                elif dyn_target.split(".", 1)[0] in forbidden_set:
+                    hits.append((node.lineno, dyn_target))
                 continue
-            if dyn_target.startswith("."):
-                stripped = dyn_target.lstrip(".")
-                rel_level = len(dyn_target) - len(stripped)
-                if rel_level > pkg_depth and stripped and stripped.split(".", 1)[0] in forbidden_set:
-                    hits.append((node.lineno, stripped))
-            elif dyn_target.split(".", 1)[0] in forbidden_set:
-                hits.append((node.lineno, dyn_target))
+            path_hit = _extract_path_loader_target(node, env_tokens, forbidden_set)
+            if path_hit:
+                hits.append((node.lineno, path_hit))
 
     hits.sort(key=lambda item: (item[0], item[1]))
     return hits, None

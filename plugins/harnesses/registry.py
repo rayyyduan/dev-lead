@@ -14,6 +14,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from core.utils import invalidate_harness_cache, register_harness_spec_provider
+
 from .base import DEFAULT_HARNESS_ID, HarnessPlugin, default_badge_spec
 from .loader import (
     MANIFEST_FILENAME,
@@ -84,6 +86,7 @@ def _sync_user_plugins(home: str | Path | None = None) -> None:
     _LAST_USER_SIG = sig
 
     if home_path is None or not sig[1]:
+        invalidate_harness_cache()
         return
 
     contribs = discover_harness_manifests(home=home_path, include_user=True)
@@ -109,6 +112,7 @@ def _sync_user_plugins(home: str | Path | None = None) -> None:
             if key and key not in _ALIASES:
                 _ALIASES[key] = canonical
         _USER_LOADED_NAMES.add(canonical)
+    invalidate_harness_cache()
 
 
 def register_plugin(
@@ -141,6 +145,7 @@ def register_plugin(
         if existing and existing != canonical and not replace:
             raise ValueError(f"Alias {key!r} is already bound to plugin {existing!r}")
         _ALIASES[key] = canonical
+    invalidate_harness_cache()
     return inst
 
 
@@ -153,6 +158,7 @@ def unregister_plugin(name: str) -> bool:
     _remove_plugin_internal(canonical)
     _PINNED_NAMES.discard(canonical)
     _USER_LOADED_NAMES.discard(canonical)
+    invalidate_harness_cache()
     return True
 
 
@@ -348,3 +354,4 @@ def _register_builtin_plugins() -> None:
 
 
 _register_builtin_plugins()
+register_harness_spec_provider(list_harness_specs)

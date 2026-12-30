@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 import sqlite3
+import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,7 +51,7 @@ class ChannelDeliveryReceipt:
 
 @runtime_checkable
 class ChannelDeliverer(Protocol):
-    """Pluggable outbound channel adapter (`builtin.wecom-notifier` / `channel.v1` / custom)."""
+    """Pluggable outbound channel adapter (`channel.v1` / notifier / custom)."""
 
     def deliver(
         self, conn: sqlite3.Connection, home: Path, channel: Channel,
@@ -109,7 +110,7 @@ def build_channel_destination(route: dict[str, Any]) -> dict[str, Any]:
 
 
 class PluginChannelDeliverer:
-    """Default outbound deliverer delegating to registered handlers or `channel.v1`/`wecom-notifier` plugins."""
+    """Default outbound deliverer delegating to registered handlers or `channel.v1`/notifier plugins."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -123,6 +124,70 @@ class PluginChannelDeliverer:
         with self._lock:
             self._handlers.pop(str(channel_or_plugin_id).strip(), None)
 
+    def _deliver_with_plugin_record(
+        self, conn: sqlite3.Connection, home: Path, record: dict[str, Any], channel: Channel,
+        delivery: Delivery, envelope: Envelope, route: dict[str, Any],
+    ) -> ChannelDeliveryReceipt:
+        from core.plugins.runner import run_subprocess_stdio
+
+        manifest = record.get("manifest") or {}
+        compat = manifest.get("compatibility") or {}
+        all_caps = set(compat.get("requiredCapabilities") or ()) | set(compat.get("optionalCapabilities") or ())
+        supports_channel_v1 = bool((manifest.get("contributes") or {}).get("channels")) or ("channel.v1" in all_caps)
+        text = str((envelope.content or {}).get("text") or "").strip()
+        title = str((envelope.content or {}).get("title") or "").strip()
+        eff_record = _merge_channel_plugin_config(record, channel.config)
+
+        try:
+            if supports_channel_v1:
+                out = run_subprocess_stdio(
+                    conn, home, eff_record, operation="channel.deliver", apply_effects=False,
+                    payload={
+                        "channelId": channel.channel_id, "accountRef": channel.account_ref,
+                        "deliveryId": delivery.delivery_id, "idempotencyKey": delivery.delivery_id,
+                        "source": str(route.get("source") or "dev-lead-channel"),
+                        "destination": build_channel_destination(route),
+                        "content": {"type": "markdown", "text": text, "title": title},
+                    },
+                )
+            else:
+                out = run_subprocess_stdio(
+                    conn, home, eff_record, operation="notifier.deliver", apply_effects=False,
+                    payload={
+                        "batchId": delivery.delivery_id,
+                        "events": [{
+                            "id": delivery.delivery_id,
+                            "leadName": str(route.get("fromLead") or envelope.sender_endpoint.removeprefix("lead:")),
+                            "eventType": envelope.kind,
+                            "payload": {
+                                "title": title or f"回复（{envelope.correlation_id}）",
+                                "message": text, "requestId": envelope.correlation_id,
+                            },
+                        }],
+                    },
+                )
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="CHANNEL_TIMEOUT", error=str(exc))
+        except Exception as exc:
+            err_code = str(getattr(exc, "error_code", "") or "").strip()
+            err_text = str(exc)
+            if err_code == "IPC_TIMEOUT" or "IPC_TIMEOUT" in err_text or "TIMEOUT" in err_text.upper():
+                return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="IPC_TIMEOUT", error=err_text)
+            for perm_code in ("EMPTY_CONTENT", "INVALID_DESTINATION", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
+                if err_code == perm_code or perm_code in err_text:
+                    return ChannelDeliveryReceipt(ok=False, state="failed", error_code=perm_code, error=err_text)
+            return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code=err_code or "CHANNEL_ERROR", error=err_text)
+
+        res = out.get("result") if isinstance(out.get("result"), dict) else {}
+        if res.get("skipped"):
+            return ChannelDeliveryReceipt(
+                ok=False, state="retry_wait", error_code="CHANNEL_SKIPPED",
+                error=f"Channel plugin skipped delivery: {res.get('skipped')}",
+            )
+        prov_id = str(res.get("providerMessageId") or res.get("dedupeKey") or f"out-{delivery.delivery_id}").strip()
+        final_state = "accepted" if str(res.get("state") or "").strip().lower() == "accepted" else "completed"
+        return ChannelDeliveryReceipt(ok=True, state=final_state, provider_message_id=prov_id)
+
     def deliver(
         self, conn: sqlite3.Connection, home: Path, channel: Channel,
         delivery: Delivery, envelope: Envelope, route: dict[str, Any],
@@ -132,7 +197,6 @@ class PluginChannelDeliverer:
         if handler is not None:
             return handler(channel, delivery, envelope, route)
 
-        from core.plugins.runner import run_subprocess_stdio
         from core.plugins.store import get_plugin_record
 
         record = get_plugin_record(conn, channel.plugin_id)
@@ -146,60 +210,7 @@ class PluginChannelDeliverer:
                 ok=False, state="failed", error_code="PLUGIN_DISABLED",
                 error=f"Channel plugin {channel.plugin_id} is not enabled (status={record.get('status')}).",
             )
-        manifest = record.get("manifest") or {}
-        compat = manifest.get("compatibility") or {}
-        all_caps = set(compat.get("requiredCapabilities") or ()) | set(compat.get("optionalCapabilities") or ())
-        supports_channel_v1 = bool((manifest.get("contributes") or {}).get("channels")) or ("channel.v1" in all_caps)
-        text = str((envelope.content or {}).get("text") or "").strip()
-        eff_record = _merge_channel_plugin_config(record, channel.config)
-
-        try:
-            if supports_channel_v1:
-                out = run_subprocess_stdio(
-                    conn, home, eff_record, operation="channel.deliver", apply_effects=False,
-                    payload={
-                        "channelId": channel.channel_id, "accountRef": channel.account_ref,
-                        "deliveryId": delivery.delivery_id, "idempotencyKey": delivery.delivery_id,
-                        "destination": build_channel_destination(route),
-                        "content": {"type": "markdown", "text": text},
-                    },
-                )
-            else:
-                out = run_subprocess_stdio(
-                    conn, home, eff_record, operation="notifier.deliver", apply_effects=False,
-                    payload={
-                        "batchId": delivery.delivery_id,
-                        "events": [{
-                            "id": delivery.delivery_id,
-                            "leadName": str(route.get("fromLead") or envelope.sender_endpoint.removeprefix("lead:")),
-                            "eventType": envelope.kind,
-                            "payload": {
-                                "title": str((envelope.content or {}).get("title") or f"回复（{envelope.correlation_id}）"),
-                                "message": text, "requestId": envelope.correlation_id,
-                            },
-                        }],
-                    },
-                )
-        except TimeoutError as exc:
-            return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="CHANNEL_TIMEOUT", error=str(exc))
-        except Exception as exc:
-            err_text = str(exc)
-            if "IPC_TIMEOUT" in err_text or "TIMEOUT" in err_text.upper():
-                return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="IPC_TIMEOUT", error=err_text)
-            for perm_code in ("EMPTY_CONTENT", "INVALID_DESTINATION", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
-                if perm_code in err_text:
-                    return ChannelDeliveryReceipt(ok=False, state="failed", error_code=perm_code, error=err_text)
-            return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code="CHANNEL_ERROR", error=err_text)
-
-        res = out.get("result") if isinstance(out.get("result"), dict) else {}
-        if res.get("skipped"):
-            return ChannelDeliveryReceipt(
-                ok=False, state="retry_wait", error_code="CHANNEL_SKIPPED",
-                error=f"Channel plugin skipped delivery: {res.get('skipped')}",
-            )
-        prov_id = str(res.get("providerMessageId") or res.get("dedupeKey") or f"out-{delivery.delivery_id}").strip()
-        final_state = "accepted" if str(res.get("state") or "").strip().lower() == "accepted" else "completed"
-        return ChannelDeliveryReceipt(ok=True, state=final_state, provider_message_id=prov_id)
+        return self._deliver_with_plugin_record(conn, home, record, channel, delivery, envelope, route)
 
 
 def _compute_backoff_ms(attempt_count: int, *, retry_after_ms: int | None = None) -> int:

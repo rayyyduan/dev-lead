@@ -3,8 +3,8 @@
 Keeps `core/service.py`, `core/cli.py`, and `core/cli_handlers.py` lean while wiring:
   - Non-blocking `MessageCenter` (`dispatch_on_write=False` in resident service mode)
   - Isolated `MessageCenterTransportServer` + dedicated background dispatcher worker pool
-    (never blocking `dev-lead.sock` 8-thread hot path or WeCom HTTP `202 Accepted`)
-  - Default `builtin.wecom-notifier` `channel.v1` outbound deliverer (plugin-governed first, builtin fallback)
+    (never blocking `dev-lead.sock` 8-thread hot path or HTTP channel bridge `202 Accepted`)
+  - Generic plugin-governed `channel.v1` outbound deliverer (DB plugin record first, builtin manifest fallback)
   - Short-lived `comm_*` RPC handlers with strict session / `reply_token` verification
   - `core/cli.py comm` with ops-only local admin and Fail-Closed session/token auth on `send`/`reply`
   - Doctor health diagnostics (never leaking tokens or secrets)
@@ -18,8 +18,6 @@ import argparse
 import json
 import os
 import sqlite3
-import subprocess
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,12 +29,10 @@ from core.runtime.drivers import RuntimeManager
 from core.schema import open_db, tx
 from core.store import get_instance
 from core.store_comms import get_session_binding
-from core.utils import DEFAULT_HARNESS, ROLE_META, db_path_for, jdumps, normalize_harness, now_ms, resolve_home
+from core.utils import DEFAULT_HARNESS, ROLE_META, db_path_for, normalize_harness, now_ms, resolve_home
 
 from .center import MessageCenter
-from .dispatcher import (
-    ChannelDeliverer, ChannelDeliveryReceipt, PluginChannelDeliverer, build_channel_destination,
-)
+from .dispatcher import ChannelDeliverer, ChannelDeliveryReceipt, PluginChannelDeliverer
 from .models import (
     ERR_EPOCH_MISMATCH, ERR_FORBIDDEN_ACTOR, ERR_SESSION_MISMATCH, ERR_UNAUTHORIZED,
     ActorContext, Channel, Delivery, Envelope, ReplyRequest, SendRequest,
@@ -46,17 +42,8 @@ from .store import (
     list_bindings, list_channels, list_deliveries, list_runtime_records,
 )
 from .transports import (
-    CHANNEL_SOCK_FILENAME, MessageCenterTransportServer, RUNTIME_SOCK_FILENAME, WECOM_BRIDGE_FILENAME,
-)
-
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-_WECOM_PLUGIN_ENTRY = _REPO_ROOT / "plugins" / "builtin" / "wecom-notifier" / "bin" / "run.py"
-
-_SAFE_SUBPROCESS_ENV_KEYS: tuple[str, ...] = (
-    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING",
-)
-_WECOM_ALLOWED_ENV_KEYS: tuple[str, ...] = (
-    "WB_WECOM_CONFIG_DIR", "DEV_LEAD_WECOM_CONFIG", "DEV_LEAD_WECOM_IPC_URL", "DEV_LEAD_WECOM_NOTIFY",
+    CHANNEL_SOCK_FILENAME, HttpChannelBridgeConfig, MessageCenterTransportServer,
+    RUNTIME_SOCK_FILENAME, resolve_default_http_bridge,
 )
 
 MESSAGE_KIND_ALIASES: dict[str, str] = {
@@ -76,6 +63,8 @@ def normalize_message_kind(raw_kind: str | None, *, default: str = "lead.consult
 
 
 def _parse_bool_env(name: str, *, default: bool) -> bool:
+    if not name:
+        return default
     raw = os.environ.get(name, "").strip().lower()
     if raw in ("0", "false", "off", "no"):
         return False
@@ -84,89 +73,59 @@ def _parse_bool_env(name: str, *, default: bool) -> bool:
     return default
 
 
-def _build_wecom_subprocess_env() -> dict[str, str]:
-    env: dict[str, str] = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-    for key in (*_SAFE_SUBPROCESS_ENV_KEYS, *_WECOM_ALLOWED_ENV_KEYS):
-        val = os.environ.get(key)
-        if val is not None:
-            env[key] = val
-    return env
+def _resolve_builtin_channel_plugin_record(home: Path, plugin_id: str) -> dict[str, Any] | None:
+    """Resolve an unregistered builtin `channel.v1` plugin record generically from plugin manifests."""
+    from core.plugins.registry import discover_plugins
 
-
-def _deliver_via_wecom_plugin(
-    channel: Channel, delivery: Delivery, envelope: Envelope, route: dict[str, Any],
-) -> ChannelDeliveryReceipt:
-    """Fallback direct `channel.deliver` invocation for `builtin.wecom-notifier` when not registered in `plugins` table."""
-    if not _WECOM_PLUGIN_ENTRY.is_file():
-        return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code="PLUGIN_ENTRY_MISSING", error="builtin.wecom-notifier entrypoint not found")
-    cfg = dict(channel.config or {})
-    timeout_sec = max(2.0, min(float(cfg.get("timeoutSec") or 4) + 4.0, 20.0))
-    req_doc = {
-        "protocolVersion": "1.0",
-        "operation": "channel.deliver",
-        "config": cfg,
-        "payload": {
-            "channelId": channel.channel_id,
-            "accountRef": channel.account_ref,
-            "deliveryId": delivery.delivery_id,
-            "idempotencyKey": delivery.delivery_id,
-            "source": str(route.get("source") or "dev-lead-channel"),
-            "destination": build_channel_destination(route),
-            "content": {
-                "type": "markdown",
-                "text": str((envelope.content or {}).get("text") or "").strip(),
-                "title": str((envelope.content or {}).get("title") or "").strip(),
-            },
-        },
+    target_pid = str(plugin_id or "").strip()
+    if not target_pid:
+        return None
+    scan = discover_plugins(home)
+    entry = (scan.get("plugins") or {}).get(target_pid)
+    if not isinstance(entry, dict) or entry.get("layer") != "builtin":
+        return None
+    manifest = entry.get("manifest")
+    root_path = entry.get("root_path")
+    if manifest is None or root_path is None:
+        return None
+    if getattr(manifest, "runtime_mode", "") != "subprocess_stdio":
+        return None
+    contributes = getattr(manifest, "contributes", None) or {}
+    req_caps = set(getattr(manifest, "required_capabilities", ()) or ())
+    opt_caps = set(getattr(manifest, "optional_capabilities", ()) or ())
+    if not (contributes.get("channels") or "channel.v1" in (req_caps | opt_caps)):
+        return None
+    return {
+        "id": manifest.id,
+        "version": manifest.version,
+        "source_layer": "builtin",
+        "root_path": str(root_path),
+        "manifest": manifest.to_dict(),
+        "config": {},
+        "permissions_approved": dict(manifest.permissions),
+        "sha256": str(entry.get("sha256") or ""),
+        "trusted_sha256": "",
+        "status": "enabled",
     }
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(_WECOM_PLUGIN_ENTRY)],
-            input=jdumps(req_doc), capture_output=True, text=True,
-            timeout=timeout_sec, env=_build_wecom_subprocess_env(), check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="CHANNEL_TIMEOUT", error="builtin.wecom-notifier channel.deliver timed out")
-    except OSError as exc:
-        return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code="CHANNEL_EXEC_ERROR", error=str(exc))
-
-    try:
-        parsed = json.loads((proc.stdout or "").strip()) if (proc.stdout or "").strip() else {}
-    except json.JSONDecodeError:
-        parsed = {}
-    if not isinstance(parsed, dict):
-        parsed = {}
-
-    if parsed.get("ok"):
-        res = parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
-        prov_id = str(res.get("providerMessageId") or res.get("dedupeKey") or f"out-{delivery.delivery_id}").strip()
-        final_state = "accepted" if str(res.get("state") or "").strip().lower() == "accepted" else "completed"
-        return ChannelDeliveryReceipt(ok=True, state=final_state, provider_message_id=prov_id)
-
-    err_code = str(parsed.get("errorCode") or (f"EXIT_{proc.returncode}" if proc.returncode else "CHANNEL_ERROR"))
-    err_msg = str(parsed.get("error") or (proc.stderr or "").strip() or "WeCom channel delivery failed")
-    if err_code == "IPC_TIMEOUT":
-        return ChannelDeliveryReceipt(ok=False, state="unknown", error_code=err_code, error=err_msg)
-    if err_code in ("EMPTY_CONTENT", "INVALID_DESTINATION", "NON_LOOPBACK_URL", "INVALID_IPC_URL", "DISABLED"):
-        return ChannelDeliveryReceipt(ok=False, state="failed", error_code=err_code, error=err_msg)
-    return ChannelDeliveryReceipt(ok=False, state="retry_wait", error_code=err_code, error=err_msg)
 
 
 class _DefaultChannelDeliverer(PluginChannelDeliverer):
-    """Plugin-governed deliverer that falls back to builtin WeCom runner only when plugin DB record is absent."""
+    """Plugin-governed deliverer falling back to builtin channel manifest only when DB record is absent."""
 
     def deliver(
         self, conn: sqlite3.Connection, home: Path, channel: Channel,
         delivery: Delivery, envelope: Envelope, route: dict[str, Any],
     ) -> ChannelDeliveryReceipt:
         receipt = super().deliver(conn, home, channel, delivery, envelope, route)
-        if not receipt.ok and receipt.error_code == "PLUGIN_NOT_INSTALLED" and channel.plugin_id == "builtin.wecom-notifier":
-            return _deliver_via_wecom_plugin(channel, delivery, envelope, route)
+        if not receipt.ok and receipt.error_code == "PLUGIN_NOT_INSTALLED":
+            builtin_rec = _resolve_builtin_channel_plugin_record(home, channel.plugin_id)
+            if builtin_rec is not None:
+                return self._deliver_with_plugin_record(conn, home, builtin_rec, channel, delivery, envelope, route)
         return receipt
 
 
 def create_default_channel_deliverer() -> PluginChannelDeliverer:
-    """Create default deliverer respecting installed plugin enable/disable state with builtin WeCom fallback."""
+    """Create default deliverer respecting installed plugin enable/disable state with generic builtin fallback."""
     return _DefaultChannelDeliverer()
 
 
@@ -205,6 +164,9 @@ class MessageCenterSupervisor:
         *,
         socket_dir: str | Path | None = None,
         enable_transports: bool | None = None,
+        enable_http_bridge: bool | None = None,
+        http_bridge: HttpChannelBridgeConfig | None = None,
+        http_bridge_channel_id: str | None = None,
         enable_wecom_http: bool | None = None,
         wecom_channel_id: str | None = None,
         channel_deliverer: ChannelDeliverer | None = None,
@@ -215,8 +177,20 @@ class MessageCenterSupervisor:
         self.home = resolve_home(home)
         self.socket_dir = Path(socket_dir).resolve() if socket_dir is not None else self.home
         self.enable_transports = bool(enable_transports) if enable_transports is not None else _parse_bool_env("DEV_LEAD_COMM_TRANSPORTS", default=True)
-        self.enable_wecom_http = bool(enable_wecom_http) if enable_wecom_http is not None else _parse_bool_env("DEV_LEAD_WECOM_BRIDGE_HTTP", default=True)
-        self.wecom_channel_id = str(wecom_channel_id or os.environ.get("DEV_LEAD_WECOM_CHANNEL_ID") or "wecom-default").strip() or "wecom-default"
+        self.http_bridge = http_bridge if http_bridge is not None else resolve_default_http_bridge(self.home)
+        explicit_bridge_enable = enable_http_bridge if enable_http_bridge is not None else enable_wecom_http
+        if explicit_bridge_enable is not None:
+            self.enable_http_bridge = bool(explicit_bridge_enable and self.http_bridge is not None)
+        elif self.http_bridge is not None:
+            plugin_default = _parse_bool_env(self.http_bridge.enable_env, default=True)
+            self.enable_http_bridge = _parse_bool_env("DEV_LEAD_CHANNEL_BRIDGE_HTTP", default=plugin_default)
+        else:
+            self.enable_http_bridge = False
+        self.enable_wecom_http = self.enable_http_bridge
+        explicit_cid = http_bridge_channel_id if http_bridge_channel_id is not None else wecom_channel_id
+        env_cid = os.environ.get(self.http_bridge.channel_id_env, "").strip() if (self.http_bridge and self.http_bridge.channel_id_env) else ""
+        default_cid = self.http_bridge.default_channel_id if self.http_bridge is not None else ""
+        self.http_bridge_channel_id = str(explicit_cid or env_cid or default_cid).strip()
         self._reconcile_interval_s = max(1.0, float(reconcile_interval_s))
         eff_dispatch_on_write = bool(dispatch_on_write) if dispatch_on_write is not None else (not self.enable_transports)
 
@@ -240,7 +214,9 @@ class MessageCenterSupervisor:
                 self.home, self.center,
                 runtime_sock_path=self.socket_dir / RUNTIME_SOCK_FILENAME,
                 channel_sock_path=self.socket_dir / CHANNEL_SOCK_FILENAME,
-                enable_wecom_http=self.enable_wecom_http, wecom_channel_id=self.wecom_channel_id,
+                enable_http_bridge=self.enable_http_bridge,
+                http_bridge=self.http_bridge,
+                http_bridge_channel_id=self.http_bridge_channel_id,
             )
         self.runtime_manager.registry.add_listener(self._on_runtime_event)
 
@@ -593,9 +569,9 @@ def handle_comm_rpc(
         conn.close()
 
 
-def _probe_wecom_bridge_file(bridge_path: Path) -> dict[str, Any]:
-    if not bridge_path.is_file():
-        return {"published": False, "path": str(bridge_path), "pid": None, "url": None}
+def _probe_http_bridge_file(bridge_path: Path | None) -> dict[str, Any]:
+    if bridge_path is None or not bridge_path.is_file():
+        return {"published": False, "path": str(bridge_path) if bridge_path is not None else "", "pid": None, "url": None}
     try:
         doc = json.loads(bridge_path.read_text(encoding="utf-8"))
         if not isinstance(doc, dict):
@@ -616,10 +592,17 @@ def build_comm_doctor_status(
     transports: MessageCenterTransportServer | None = None,
 ) -> dict[str, Any]:
     """Build non-sensitive Message Center health status for `doctor` and `service health`."""
-    bridge_path = transports.wecom_bridge_path if transports is not None else (home / WECOM_BRIDGE_FILENAME)
+    bridge_cfg = (transports.http_bridge if transports is not None else None) or resolve_default_http_bridge(home)
+    if transports is not None and transports.http_bridge_path is not None:
+        bridge_path: Path | None = transports.http_bridge_path
+    elif bridge_cfg is not None:
+        bridge_path = bridge_cfg.resolve_bridge_path(home)
+    else:
+        bridge_path = None
     runtime_sock = transports.runtime_sock_path if transports is not None else (home / RUNTIME_SOCK_FILENAME)
     channel_sock = transports.channel_sock_path if transports is not None else (home / CHANNEL_SOCK_FILENAME)
-    bridge_info = _probe_wecom_bridge_file(bridge_path)
+    bridge_info = _probe_http_bridge_file(bridge_path)
+    bridge_filename = bridge_path.name if bridge_path is not None else ""
 
     counts = {
         "channels": 0, "bindings": 0, "pendingDeliveries": 0, "unknownDeliveries": 0,
@@ -653,11 +636,13 @@ def build_comm_doctor_status(
     else:
         online_count = counts["persistedOnlineRuntimes"]
 
+    bridge_published = bool(bridge_info["published"])
     return {
         "onlineRuntimes": online_count, "channels": counts["channels"], "bindings": counts["bindings"],
         "pendingDeliveries": counts["pendingDeliveries"], "unknownDeliveries": counts["unknownDeliveries"],
         "failedDeliveries": counts["failedDeliveries"], "activeInvocations": counts["activeInvocations"],
-        "wecomBridgePublished": bool(bridge_info["published"]), "wecomBridge": bridge_info,
+        "httpBridgePublished": bridge_published, "httpBridge": bridge_info, "httpBridgeFilename": bridge_filename,
+        "wecomBridgePublished": bridge_published, "wecomBridge": bridge_info,
         "runtimeSocket": str(runtime_sock), "runtimeSocketExists": runtime_sock.exists(),
         "channelSocket": str(channel_sock), "channelSocketExists": channel_sock.exists(),
     }
@@ -815,7 +800,7 @@ def handle_comm_cli_command(
     if uds_res is not None:
         return uds_res
 
-    local_sup = MessageCenterSupervisor(home, enable_transports=False, enable_wecom_http=False, dispatch_on_write=True)
+    local_sup = MessageCenterSupervisor(home, enable_transports=False, enable_http_bridge=False, dispatch_on_write=True)
     resp = handle_comm_rpc(local_sup, rpc_req)
     if not resp.get("ok"):
         raise KernelError(str(resp.get("errorCode") or "INTERNAL_ERROR"), str(resp.get("error") or "RPC failed"))

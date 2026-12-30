@@ -1085,14 +1085,23 @@ class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
             res_ok = self.mod.check_layer_dependencies(root, legacy_violations={})
             self.assertTrue(res_ok.ok, res_ok.errors)
 
-            # Dynamic imports (`importlib.import_module`, `import_module`, `__import__`, kwarg `name=`) MUST fail!
+            # Dynamic imports (`importlib.import_module`, `import_module`, `__import__`, kwarg `name=`)
+            # and path-based loaders (`spec_from_file_location`, `SourceFileLoader`, `runpy.run_path`, `run_module`)
+            # targeting `plugins|hooks|runtime` MUST fail!
             (core_dir / "bad_dyn.py").write_text(
-                "import importlib\n"
+                "import importlib, importlib.util, importlib.machinery, runpy\n"
+                "from pathlib import Path\n"
                 "from importlib import import_module\n"
+                '_HOOK_PATH = Path(__file__).resolve().parent.parent / "hooks" / "dev-lead-hook.py"\n'
                 'importlib.import_module("plugins.harnesses")\n'
                 'import_module(name="hooks.messages")\n'
                 '__import__("runtime.service")\n'
-                'importlib.import_module("..plugins.builtin")\n',
+                'importlib.import_module("..plugins.builtin")\n'
+                'importlib.util.spec_from_file_location("m1", _HOOK_PATH)\n'
+                'importlib.util.spec_from_file_location("m2", Path(__file__).parent / "plugins" / "x.py")\n'
+                'importlib.machinery.SourceFileLoader("m3", "hooks/foo.py")\n'
+                'runpy.run_path("runtime/daemon.py")\n'
+                'runpy.run_module("plugins.custom_ext")\n',
                 encoding="utf-8",
             )
             # Relative imports escaping `core/` MUST fail!
@@ -1108,10 +1117,8 @@ class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
             res_bad = self.mod.check_layer_dependencies(root, legacy_violations={})
             self.assertFalse(res_bad.ok)
             joined = "\n".join(res_bad.errors)
-            self.assertIn("core/bad_dyn.py:3", joined)
-            self.assertIn("core/bad_dyn.py:4", joined)
-            self.assertIn("core/bad_dyn.py:5", joined)
-            self.assertIn("core/bad_dyn.py:6", joined)
+            for line_no in (5, 6, 7, 8, 9, 10, 11, 12, 13):
+                self.assertIn(f"core/bad_dyn.py:{line_no}", joined)
             self.assertIn("core/bad_rel.py:1", joined)
             self.assertIn("core/bad_rel.py:2", joined)
             self.assertIn("core/sub/bad_sub_rel.py:1", joined)
@@ -1167,14 +1174,24 @@ class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
             self.assertIn("`sim-mgr`", v_joined)
 
     def test_live_repo_policy_has_zero_exemptions_and_cli_flags_pass(self) -> None:
-        self.assertNotIn("core/policy.py", self.mod.LEGACY_CORE_BUSINESS_TERMS)
-        self.assertNotIn("core/policy.py", self.mod.LEGACY_LAYER_VIOLATIONS)
+        self.assertEqual(
+            self.mod.LEGACY_LAYER_VIOLATIONS,
+            {},
+            "Phase 2A requires LEGACY_LAYER_VIOLATIONS to remain empty (zero reverse core->plugins/hooks imports)",
+        )
+        self.assertEqual(
+            self.mod.LEGACY_CORE_BUSINESS_TERMS,
+            {},
+            "Phase 2A requires LEGACY_CORE_BUSINESS_TERMS to remain empty (zero domain/product terms in core/)",
+        )
 
         res_deps = self.mod.check_layer_dependencies(REPO_ROOT)
         self.assertTrue(res_deps.ok, res_deps.errors)
+        self.assertIn("0 legacy ratchet entry/entries intact", res_deps.detail)
 
         res_terms = self.mod.check_core_business_terms(REPO_ROOT)
         self.assertTrue(res_terms.ok, res_terms.errors)
+        self.assertIn("0 legacy ratchet entry/entries intact", res_terms.detail)
 
         proc = subprocess.run(
             [sys.executable, str(CHECKER_PATH), "--layer-deps", "--core-terms"],
@@ -1186,6 +1203,7 @@ class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[PASS] layer-deps", proc.stdout)
         self.assertIn("[PASS] core-terms", proc.stdout)
+        self.assertEqual(proc.stdout.count("0 legacy ratchet entry/entries intact"), 2)
 
 
 if __name__ == "__main__":

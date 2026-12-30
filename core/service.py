@@ -14,7 +14,6 @@ Zero external dependencies — Python 3.12 standard library only.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import signal
@@ -32,6 +31,15 @@ from typing import Any, Iterator
 from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from .errors import classify_error_code
 from .gate import evaluate_pre_tool_use
+from .hook_dispatch import (
+    format_core_pre_tool_output,
+    get_registered_hook_handler,
+    handle_core_hook_fallback,
+    is_core_pre_tool_payload,
+    is_core_security_exception,
+    parse_hook_harness_arg,
+    register_hook_handler,
+)
 from .policy import evaluate_policy
 from .schema import open_db
 from .turn_guard import TurnBudgetTracker
@@ -51,11 +59,6 @@ SOCKET_FILENAME = "dev-lead.sock"
 PID_FILENAME = ".service.pid"
 LOCK_FILENAME = ".service.lock"
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
-
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-_HOOK_SCRIPT_PATH = _REPO_ROOT / "hooks" / "dev-lead-hook.py"
-_HOOK_MOD_LOCK = threading.Lock()
-_HOOK_MOD: Any = None
 
 
 def socket_path_for(home: str | Path, socket_override: str | Path | None = None) -> Path:
@@ -172,22 +175,6 @@ def _is_service_lock_held(lock_path: Path) -> bool:
             os.close(fd)
         except OSError:
             pass
-
-
-def _load_hook_module() -> Any:
-    global _HOOK_MOD
-    if _HOOK_MOD is not None:
-        return _HOOK_MOD
-    with _HOOK_MOD_LOCK:
-        if _HOOK_MOD is not None:
-            return _HOOK_MOD
-        spec = importlib.util.spec_from_file_location("_dev_lead_service_hook", _HOOK_SCRIPT_PATH)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"Failed to load hook module from {_HOOK_SCRIPT_PATH}")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _HOOK_MOD = mod
-        return mod
 
 
 class _SQLiteConnPool:
@@ -442,6 +429,7 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         enable_comm_transports: bool | None = None,
         enable_wecom_http: bool | None = None,
         channel_deliverer: Any = None,
+        hook_handler: Any = None,
     ) -> None:
         self.home = resolve_home(home)
         self.home.mkdir(parents=True, exist_ok=True)
@@ -468,9 +456,8 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                     raise RuntimeError(f"dev-lead-service is already running at {self.socket_path}")
                 self.socket_path.unlink(missing_ok=True)
 
-            # Pre-warm hot-path modules before accepting connections.
-            self.hook_mod = _load_hook_module()
-            from plugins import harnesses as _harnesses  # noqa: F401
+            # Use injected Layer 2 hook handler if registered (pure dependency inversion; never imports hooks/).
+            self.hook_handler = hook_handler if hook_handler is not None else get_registered_hook_handler()
             from . import cli as _cli, cli_handlers as _cli_handlers
             from .message_center.rpc import MessageCenterSupervisor
             self._cli_parser = _cli.build_parser()
@@ -568,6 +555,9 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         op = str(req.get("op") or "").strip().lower()
         if op == "health":
             tr = self.comm_supervisor.transports
+            bridge_published = bool(
+                tr is not None and tr.http_bridge_path is not None and tr.http_bridge_path.is_file()
+            )
             return {
                 "ok": True,
                 "pid": os.getpid(),
@@ -579,7 +569,8 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 "requestsServed": self._req_count,
                 "comm": {
                     "onlineRuntimes": len(self.comm_supervisor.runtime_manager.registry.list_online()),
-                    "wecomBridgePublished": bool(tr is not None and tr.wecom_bridge_path.is_file()),
+                    "httpBridgePublished": bridge_published,
+                    "wecomBridgePublished": bridge_published,
                     "runtimeSocket": str(tr.runtime_sock_path) if tr is not None else "",
                     "channelSocket": str(tr.channel_sock_path) if tr is not None else "",
                 },
@@ -612,11 +603,12 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         raw_args = req.get("args")
         args_list = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
         env_map = req.get("env") if isinstance(req.get("env"), dict) else {}
+        handler = self.hook_handler if self.hook_handler is not None else get_registered_hook_handler()
 
         payload: Any = None
         explicit: str | None = None
         try:
-            explicit = self.hook_mod.parse_cli_args(args_list)
+            explicit = handler.parse_cli_args(args_list) if handler is not None else parse_hook_harness_arg(args_list)
             if "stdin" in req and req["stdin"] is not None:
                 stdin_val = req["stdin"]
                 if isinstance(stdin_val, dict):
@@ -633,47 +625,53 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 return {"ok": True, "output": {}, "exitCode": 0}
 
             turn_guard_mode = str(req.get("turn_guard_mode") or env_map.get("DEV_LEAD_TURN_GUARD") or "").strip() or None
-            is_pre_tool = self.hook_mod._is_pre_tool_payload(payload)
+            is_pre_tool = handler._is_pre_tool_payload(payload) if handler is not None else is_core_pre_tool_payload(payload)
             if is_pre_tool:
                 with self.db_pool.acquire(req_home, create_if_missing=False) as conn:
-                    if not env_map.get("CODEX_THREAD_ID"):
-                        out = self.hook_mod.process_hook_payload(
-                            payload,
-                            home=req_home,
-                            harness=explicit,
-                            conn=conn,
-                            turn_tracker=self.turn_tracker,
-                            turn_guard_mode=turn_guard_mode,
+                    def _call_pre_tool() -> dict[str, Any]:
+                        if handler is not None:
+                            return handler.process_hook_payload(
+                                payload, home=req_home, harness=explicit, conn=conn,
+                                turn_tracker=self.turn_tracker, turn_guard_mode=turn_guard_mode,
+                            )
+                        return handle_core_hook_fallback(
+                            payload, home=req_home, harness=explicit, conn=conn,
+                            db_pool=self.db_pool, turn_tracker=self.turn_tracker,
+                            is_pre_tool=True, turn_guard_mode=turn_guard_mode,
                         )
-                    else:
-                        out = self._run_with_env(
-                            env_map,
-                            lambda: self.hook_mod.process_hook_payload(
-                                payload,
-                                home=req_home,
-                                harness=explicit,
-                                conn=conn,
-                                turn_tracker=self.turn_tracker,
-                                turn_guard_mode=turn_guard_mode,
-                            ),
-                        )
+                    out = _call_pre_tool() if not env_map.get("CODEX_THREAD_ID") else self._run_with_env(env_map, _call_pre_tool)
             else:
-                out = self._run_with_env(
-                    env_map,
-                    lambda: self.hook_mod.process_hook_payload(
-                        payload, home=req_home, harness=explicit, conn=None, turn_tracker=self.turn_tracker,
-                    ),
-                )
+                def _call_other() -> dict[str, Any]:
+                    if handler is not None:
+                        return handler.process_hook_payload(
+                            payload, home=req_home, harness=explicit, conn=None, turn_tracker=self.turn_tracker,
+                        )
+                    return handle_core_hook_fallback(
+                        payload, home=req_home, harness=explicit, conn=None,
+                        db_pool=self.db_pool, turn_tracker=self.turn_tracker,
+                        is_pre_tool=False, turn_guard_mode=turn_guard_mode,
+                    )
+                out = self._run_with_env(env_map, _call_other)
             return {"ok": True, "output": out if isinstance(out, dict) else {}, "exitCode": 0}
         except Exception as exc:
-            if self.hook_mod._is_pre_tool_payload(payload):
-                if self.hook_mod._is_security_block_exception(exc):
-                    deny_out = self.hook_mod._format_pre_tool_deny_fallback(str(exc), payload=payload, harness=explicit)
+            is_pt = handler._is_pre_tool_payload(payload) if handler is not None else is_core_pre_tool_payload(payload)
+            if is_pt:
+                is_sec = handler._is_security_block_exception(exc) if handler is not None else is_core_security_exception(exc)
+                if is_sec:
+                    deny_out = (
+                        handler._format_pre_tool_deny_fallback(str(exc), payload=payload, harness=explicit)
+                        if handler is not None
+                        else format_core_pre_tool_output(explicit or DEFAULT_HARNESS, "DENY", str(exc))
+                    )
                     return {"ok": True, "output": deny_out, "exitCode": 0}
                 strict = str(env_map.get("DEV_LEAD_GATE_STRICT") or os.environ.get("DEV_LEAD_GATE_STRICT") or "").strip()
                 if strict == "1":
                     reason = f"PreToolUse 安全检查异常（DEV_LEAD_GATE_STRICT=1 严格模式已拦截）：{exc}"
-                    deny_out = self.hook_mod._format_pre_tool_deny_fallback(reason, payload=payload, harness=explicit)
+                    deny_out = (
+                        handler._format_pre_tool_deny_fallback(reason, payload=payload, harness=explicit)
+                        if handler is not None
+                        else format_core_pre_tool_output(explicit or DEFAULT_HARNESS, "DENY", reason)
+                    )
                     return {"ok": True, "output": deny_out, "exitCode": 0}
             return {"ok": True, "output": {}, "exitCode": 0}
 
@@ -914,9 +912,11 @@ __all__ = [
     "LOCK_FILENAME",
     "PID_FILENAME",
     "SOCKET_FILENAME",
+    "get_registered_hook_handler",
     "lock_path_for",
     "pid_path_for",
     "query_service_status",
+    "register_hook_handler",
     "send_service_request",
     "serve_forever",
     "socket_path_for",

@@ -577,16 +577,14 @@ def _cmd_policy(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     from .plugins.doctor import doctor_plugins
     from .service import query_service_status
-    from .utils import KERNEL_VERSION, MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION, db_path_for, now_ms
-
-    harnesses: dict[str, dict[str, Any]] = {}
-    try:
-        from plugins.harnesses import list_plugins as list_harness_plugins
-
-        for plugin in list_harness_plugins(home=home):
-            harnesses[plugin.name] = plugin.capabilities()
-    except Exception:
-        pass
+    from .utils import (
+        KERNEL_VERSION,
+        MIN_READER_SCHEMA_VERSION,
+        SCHEMA_VERSION,
+        collect_harness_specs,
+        db_path_for,
+        now_ms,
+    )
 
     plugin_report = doctor_plugins(home)
     svc_status = query_service_status(home, socket_path=getattr(args, "socket", None))
@@ -604,6 +602,11 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     db_path = db_path_for(home)
     conn = open_db(home)
     try:
+        harnesses: dict[str, dict[str, Any]] = {}
+        for hid, meta in collect_harness_specs(home=home, conn=conn).items():
+            caps = meta.get("capabilities")
+            if isinstance(caps, dict):
+                harnesses[hid] = dict(caps)
         journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0] or "").lower()
         db_user_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
         min_row = conn.execute("SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'").fetchone()
@@ -624,13 +627,14 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     db_healthy = journal_mode == "wal" and db_user_ver >= SCHEMA_VERSION
     overall_healthy = bool(plugin_report.get("healthy")) and db_healthy and bool(harnesses)
     svc_label = f"运行中 ({svc_status.get('latencyMs')}ms)" if svc_status.get("running") else "未启动（Hook 将自动回退 Python）"
-    bridge_label = "已发布" if comm_status.get("wecomBridgePublished") else "未发布"
+    bridge_name = str(comm_status.get("httpBridgeFilename") or "channel-bridge")
+    bridge_label = "已发布" if comm_status.get("httpBridgePublished") else "未发布"
     summary = (
         f"系统体检{'健康' if overall_healthy else '存在异常'}："
         f"SQLite WAL v{db_user_ver}（{inst_cnt} 实例 / {active_tasks} 活跃任务 / {pending_dec} 待拍板 / {active_leases} 活跃租约 / {active_memories} 长期记忆），"
         f"UDS 服务{svc_label}，"
         f"通信中心（{comm_status['onlineRuntimes']} 在线 runtime / {comm_status['channels']} 通道 / {comm_status['bindings']} 绑定 / "
-        f"{comm_status['pendingDeliveries']} 待投递 / {comm_status['unknownDeliveries']} unknown / wecom-bridge.json {bridge_label}），"
+        f"{comm_status['pendingDeliveries']} 待投递 / {comm_status['unknownDeliveries']} unknown / {bridge_name} {bridge_label}），"
         f"已识别 {len(harnesses)} 端能力台账，{plugin_report.get('summary', '')}"
     )
     return {

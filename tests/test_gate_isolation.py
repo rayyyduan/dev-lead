@@ -55,11 +55,15 @@ class TestGate3HomeIsolation(unittest.TestCase):
 
     def test_ssot_non_instance_home_entry_and_reserved_instance_names(self) -> None:
         self.assertEqual(HOME_SHARED_FILES, frozenset({"preferences.md", "local.md"}))
-        self.assertTrue({"dev-lead.sock", "dev-lead-runtime.sock", "dev-lead-channel.sock", "wecom-bridge.json", "wecom.json"} <= HOME_RUNTIME_FILES)
+        self.assertTrue({"dev-lead.sock", "dev-lead-runtime.sock", "dev-lead-channel.sock"} <= HOME_RUNTIME_FILES)
+        self.assertNotIn("wecom-inbound", HOME_SHARED_DIRS)
+        self.assertNotIn("wecom-bridge.json", HOME_RUNTIME_FILES)
+        self.assertNotIn("wecom.json", HOME_RUNTIME_FILES)
         self.assertEqual(HOME_NON_INSTANCE_ENTRIES, HOME_SHARED_DIRS | HOME_SHARED_FILES | HOME_RUNTIME_FILES)
         for name in (
             "wecom-inbound",
             "WECOM-INBOUND",
+            "custom-bridge.json",
             "plugins",
             "plugin-data",
             "library",
@@ -91,9 +95,10 @@ class TestGate3HomeIsolation(unittest.TestCase):
         ):
             self.assertTrue(is_non_instance_home_entry(name), f"expected non-instance: {name!r}")
 
-        for lead_name in ("lead-a", "lead-b", "meta-boss", "dev-lead-core", "大总管"):
+        for lead_name in ("lead-a", "lead-b", "meta-boss", "dev-lead-core", "大总管", "foo-inbound", "support-inbound"):
             self.assertFalse(is_non_instance_home_entry(lead_name), f"unexpected non-instance: {lead_name!r}")
             self.assertTrue(is_valid_instance_name(lead_name), f"expected valid instance name: {lead_name!r}")
+        self.assertFalse(is_non_instance_home_entry("-inbound"))
 
         for reserved in ("hub", "HUB", "library", "Library", "plugins", "wecom-inbound", "preferences.md", "dev-lead.sock"):
             self.assertFalse(is_valid_instance_name(reserved), f"reserved name must be rejected: {reserved!r}")
@@ -324,6 +329,7 @@ class TestGate3HomeIsolation(unittest.TestCase):
         # Each legacy dir has a different instance marker on disk and is NOT in DB `instances`.
         cases = [
             ("legacy-state", "state.md", False),
+            ("foo-inbound", "state.md", False),
             ("legacy-reports", "reports", True),
             ("legacy-evidences", "evidences", True),
             ("legacy-owner", ".owner", False),

@@ -506,6 +506,12 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
         self.assertIn("claude", doc["harnesses"])
         self.assertIn("codex", doc["harnesses"])
         self.assertIn("cursor", doc["harnesses"])
+        for hid in ("antigravity", "claude", "codex", "cursor"):
+            self.assertEqual(
+                doc["harnesses"][hid],
+                get_plugin(hid).capabilities(),
+                f"standalone doctor capabilities drifted from plugin.capabilities() for {hid}",
+            )
         self.assertIn("service", doc)
         self.assertIn("plugins", doc)
 

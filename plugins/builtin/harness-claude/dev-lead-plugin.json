@@ -41,6 +41,15 @@
           "defaultCmd": "claude",
           "wakeupArgs": ["--resume", "{sessionId}", "-p", "{nudge}"]
         },
+        "capabilities": {
+          "supports_katex": false,
+          "supports_user_markdown": false,
+          "supports_token_count": true,
+          "supports_compact_event": true,
+          "supports_native_session_api": false,
+          "supports_pre_tool_use_matcher": true,
+          "delivery_mode": "inbox_queued"
+        },
         "installMeta": {
           "installOrder": 20,
           "defaultSelectedInAuto": false,

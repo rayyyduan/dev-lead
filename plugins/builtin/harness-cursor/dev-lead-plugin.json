@@ -36,6 +36,15 @@
           "mode": "inbox_queued",
           "defaultDelivery": "inbox_queued"
         },
+        "capabilities": {
+          "supports_katex": false,
+          "supports_user_markdown": false,
+          "supports_token_count": false,
+          "supports_compact_event": true,
+          "supports_native_session_api": false,
+          "supports_pre_tool_use_matcher": false,
+          "delivery_mode": "inbox_queued"
+        },
         "installMeta": {
           "installOrder": 30,
           "defaultSelectedInAuto": false,

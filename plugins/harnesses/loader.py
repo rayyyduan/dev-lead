@@ -18,7 +18,7 @@ from .base import HarnessPlugin
 MANIFEST_FILENAME = "dev-lead-plugin.json"
 BUILTIN_PLUGINS_DIR = Path(__file__).resolve().parent.parent / "builtin"
 BUILTIN_NAMESPACE_PREFIX = "builtin."
-_IGNORED_DIRS = frozenset({".staging", ".backup", "__pycache__", ".git"})
+_IGNORED_DIRS = frozenset({"__pycache__", ".git"})
 
 _SIBLING_CONTRIB_CACHE: dict[Path, dict[str, Any]] = {}
 

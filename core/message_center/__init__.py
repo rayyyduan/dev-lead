@@ -62,10 +62,11 @@ from .routing import (
 )
 from .transports import (
     CHANNEL_SOCK_FILENAME,
+    HttpChannelBridgeConfig,
     MessageCenterTransportServer,
     RUNTIME_SOCK_FILENAME,
-    WECOM_BRIDGE_FILENAME,
-    WECOM_INBOUND_PATH,
+    discover_http_channel_bridges,
+    resolve_default_http_bridge,
 )
 
 __all__ = [
@@ -97,6 +98,7 @@ __all__ = [
     "ERR_UNAUTHORIZED",
     "Endpoint",
     "Envelope",
+    "HttpChannelBridgeConfig",
     "InboundEvent",
     "IngestReceipt",
     "Invocation",
@@ -115,11 +117,10 @@ __all__ = [
     "SendReceipt",
     "SendRequest",
     "Thread",
-    "WECOM_BRIDGE_FILENAME",
-    "WECOM_INBOUND_PATH",
     "build_inbound_idempotency_key",
     "check_echo_loop",
     "default_comm_policy",
+    "discover_http_channel_bridges",
     "enforce_causal_budget",
     "enforce_inter_lead_policy",
     "enforce_invocation_budget",
@@ -127,5 +128,6 @@ __all__ = [
     "extract_mention_prefix",
     "format_agent_prompt",
     "load_comm_policy",
+    "resolve_default_http_bridge",
     "save_comm_policy",
 ]

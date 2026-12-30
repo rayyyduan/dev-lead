@@ -43,7 +43,7 @@ _FREE_SHELL_RE = re.compile(
     re.IGNORECASE,
 )
 _WIDE_SEARCH_RE = re.compile(r"\b(?:rg|ripgrep|ag|fd)\s+|\bgrep\s+(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive)\b|\bfind\s+\S+\s+-[A-Za-z]+", re.IGNORECASE)
-_SURVEY_CMD_RE = re.compile(r"\b(?:git|glab|gh|lark-cli|curl)\s+[a-z-]", re.IGNORECASE)
+_SURVEY_CMD_RE = re.compile(r"\b(?:git|glab|gh|curl|http|wget|[a-z][a-z0-9._-]*-cli)\s+[a-z-]", re.IGNORECASE)
 _SURVEY_TOOL_RE = re.compile(r"\btools\.(?:bash|read|grep|glob|web_fetch|web_search)\s*\(")
 _SURVEY_TIME_RE = re.compile(r"--(?:since|after|until|before)\b|\b(?:since|until|after|before)=|\b(?:updated|merged|created)_(?:after|before)\b|\b20\d{2}-\d{2}-\d{2}\b")
 _SURVEY_HISTORY_RE = re.compile(r"--state[= ]merged\b|--merged\b|state=merged|\bgit\s+tag\b|\btag\s+list\b|\brelease\s+list\b|refs/tags|--tags\b")
@@ -53,19 +53,31 @@ _DELIVERABLE_DIRECT_RE = re.compile(r"^(?:tts|text-to-speech)\b", re.IGNORECASE)
 _READABLE_DOC_FORMAT_RE = re.compile(r"ppt|slide|deck|docx|\bword\b|pdf|xlsx|excel|sheet", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 
+_NON_RUNNER_VERBS = (
+    r"cat|head|tail|less|more|ls|ll|cd|pwd|echo|printf|mkdir|rmdir|rm|mv|cp|touch|chmod|chown|stat|file|wc"
+    r"|grep|rg|ag|find|fd|sed|awk|diff|git|open|code|vim|vi|nano|which|type|man|help|env|export|set|unset|true|false|test"
+)
+_CLI_RUNNER_PREFIX = rf"(?:^|[;&|()]|&&|\|\|)\s*(?:\.?[/\\])?(?:[a-zA-Z0-9._-]+[/\\])*(?!(?:{_NON_RUNNER_VERBS})\b)[a-z][a-z0-9._-]{{1,24}}"
+
 _SHELL_HEAVY_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("heavy_test", re.compile(
-        r"\b(?:unittest\s+discover|pytest|py\.test|(?:npm|pnpm)\s+(?:run\s+)?test\b|yarn\s+test\b"
-        r"|(?:flutter|dart|cargo|go)\s+test\b|mvn\s+(?:\S+\s+)*test\b|gradle(?:w)?\s+(?:\S+\s+)*test\b"
-        r"|jest\b|vitest\b|mocha\b|node\s+--test\b)", re.IGNORECASE,
+        rf"\b(?:unittest\s+discover|pytest|py\.test|jest|vitest|mocha)\b|\bnode\s+--test\b"
+        rf"|{_CLI_RUNNER_PREFIX}\s+(?:run\s+)?test\b",
+        re.IGNORECASE,
     ), "首轮重活提醒：主对话尚未派发子代理即运行全量/重型测试，建议用 `invoke_subagent` 外包执行并回传简报（本轮仅提醒一次）。"),
     ("heavy_build", re.compile(
-        r"\b(?:(?:npm|pnpm)\s+(?:run\s+)?build\b|yarn\s+build\b|flutter\s+build\b|cargo\s+(?:build|check|clippy)\b"
-        r"|go\s+build\b|docker\s+(?:build|compose\s+build)\b|mvn\s+(?:package|install|compile)\b"
-        r"|gradle(?:w)?\s+(?:build|assemble|bundle)\b|xcodebuild\b|cmake\s+--build\b|webpack\b|vite\s+build\b|tsc\b"
-        r"|make(?:\s+(?:all|build|dist|release))?(?:\s|$))", re.IGNORECASE,
+        rf"\b(?:cmake\s+--build|webpack|tsc|make(?:\s+(?:all|build|dist|release))?(?:\s|$))"
+        rf"|{_CLI_RUNNER_PREFIX}\s+(?:(?:run|compose)\s+)?(?:build|assemble[a-z0-9_-]*|bundle|compile|package|check|clippy)\b",
+        re.IGNORECASE,
     ), "首轮重活提醒：主对话尚未派发子代理即执行构建/打包命令，建议用 `invoke_subagent` 外包执行，保持主会话清爽（本轮仅提醒一次）。"),
 )
+_EXTRA_SHELL_HEAVY_RULES: list[tuple[str, re.Pattern[str], str]] = []
+
+
+def register_first_lookup_rule(kind: str, pattern: str | re.Pattern[str], reason: str) -> None:
+    """Allow plugins or configuration to register extra pre-dispatch heavy command rules."""
+    compiled = pattern if isinstance(pattern, re.Pattern) else re.compile(str(pattern), re.IGNORECASE)
+    _EXTRA_SHELL_HEAVY_RULES.append((str(kind).strip() or "heavy_custom", compiled, str(reason)))
 
 
 def _norm_tool_name(tool_name: str) -> str:
@@ -114,7 +126,7 @@ def classify_first_lookup(tool_name: str, tool_input: Any = None) -> dict[str, s
     cmd = _extract_command(tool_input) if low in _SHELL_TOOLS else ""
     if not cmd:
         return None
-    for kind, pattern, reason in _SHELL_HEAVY_RULES:
+    for kind, pattern, reason in (*_SHELL_HEAVY_RULES, *_EXTRA_SHELL_HEAVY_RULES):
         if pattern.search(cmd):
             return {"kind": kind, "reason": reason}
     if (len(_SURVEY_CMD_RE.findall(cmd)) >= 2 or len(_SURVEY_TOOL_RE.findall(cmd)) >= 2) and (

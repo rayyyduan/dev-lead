@@ -551,8 +551,17 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         req_id = resp["correlationId"]
         self.assertEqual(len(_read_jsonl(capture_file)), 0)
 
-        # Verify offline queueing did NOT burn retry attempts
-        st = admin_mcp.call_tool("devlead_message_status", {"message_id": req_id})
+        # Verify offline queueing settles back to queued without burning retry attempts
+        st = _wait_until(
+            lambda: (
+                s
+                if (s := admin_mcp.call_tool("devlead_message_status", {"message_id": req_id}))["deliveries"][0]["state"]
+                == "queued"
+                else None
+            ),
+            timeout_s=3.0,
+            label="offline delivery requeued",
+        )
         self.assertEqual(st["deliveries"][0]["state"], "queued")
         self.assertEqual(st["deliveries"][0]["attemptCount"], 0)
 

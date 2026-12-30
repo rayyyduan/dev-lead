@@ -30,7 +30,6 @@ HOME_SHARED_DIRS: frozenset[str] = frozenset({
     "plugin-data",
     "library",
     "hub",
-    "wecom-inbound",
     "diagnostics",
     "backups",
     "archive",
@@ -44,8 +43,6 @@ HOME_RUNTIME_FILES: frozenset[str] = frozenset({
     "dev-lead.sock",
     "dev-lead-runtime.sock",
     "dev-lead-channel.sock",
-    "wecom-bridge.json",
-    "wecom.json",
 })
 HOME_NON_INSTANCE_ENTRIES: frozenset[str] = HOME_SHARED_DIRS | HOME_SHARED_FILES | HOME_RUNTIME_FILES
 INSTANCE_DIR_MARKERS: tuple[str, ...] = ("state.md", "reports", "evidences", ".owner", ".owner.json")
@@ -85,7 +82,7 @@ _TICKET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}-\d+$")
 
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"'`)\]，。；;]+", re.IGNORECASE)
 _CANON_EXTRACT_RE = re.compile(
-    r"(?<![A-Za-z0-9._/-])((?:github|gitlab|cnb):[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+[#!]\d+)(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9._/-])([a-z][a-z0-9.-]{1,31}:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+[#!]\d+)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _REPO_EXTRACT_RE = re.compile(
@@ -106,56 +103,206 @@ _BUILTIN_HARNESS_ALIASES: dict[str, str] = {
     "cursor": "cursor",
     "cursor-ide": "cursor",
 }
-_HARNESS_ALIAS_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...], tuple[str, ...]], dict[str, str]] = {}
-_SPEC_READER_MOD: Any = None
+_HARNESS_ALIAS_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...], int], dict[str, str]] = {}
+_HARNESS_SPEC_PROVIDER: Any = None
+_HARNESS_ALIAS_VERSION: int = 0
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_PLUGIN_MANIFEST_FILENAME = "dev-lead-plugin.json"
+_BUILTIN_NAMESPACE_PREFIX = "builtin."
 
 
-def _load_spec_reader() -> Any:
-    global _SPEC_READER_MOD
-    if _SPEC_READER_MOD is not None:
-        return _SPEC_READER_MOD
-    import importlib.util as _iu
+def register_harness_spec_provider(provider: Any) -> None:
+    """Register a Layer 2 harness metadata provider (dependency inversion; avoids core -> plugins imports)."""
+    global _HARNESS_SPEC_PROVIDER, _HARNESS_ALIAS_VERSION
+    _HARNESS_SPEC_PROVIDER = provider
+    _HARNESS_ALIAS_VERSION += 1
+    _HARNESS_ALIAS_CACHE.clear()
 
-    reader_path = Path(__file__).resolve().parent.parent / "plugins" / "harnesses" / "spec_reader.py"
-    if not reader_path.is_file():
+
+def invalidate_harness_cache() -> None:
+    """Invalidate cached harness alias mappings when runtime harness registrations change."""
+    global _HARNESS_ALIAS_VERSION
+    _HARNESS_ALIAS_VERSION += 1
+    _HARNESS_ALIAS_CACHE.clear()
+
+
+def normalize_harness_meta(item: dict[str, Any], plugin_id: str = "") -> dict[str, Any] | None:
+    """Normalize a single `contributes.harnesses[*]` manifest entry into declarative metadata."""
+    hid = str(item.get("harnessId") or item.get("id") or "").strip().lower()
+    if not hid:
         return None
-    spec = _iu.spec_from_file_location("_dev_lead_harness_spec_reader", reader_path)
-    if spec is None or spec.loader is None:
-        return None
-    mod = _iu.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _SPEC_READER_MOD = mod
-    return mod
+    aliases = [
+        str(a).strip().lower()
+        for a in (item.get("aliases") if isinstance(item.get("aliases"), list) else [])
+        if isinstance(a, str) and a.strip()
+    ]
+    detect_prio = int(item.get("detectPriority", 50)) if isinstance(item.get("detectPriority"), int) else 50
+    install_meta = item.get("installMeta") if isinstance(item.get("installMeta"), dict) else {}
+    raw_order = item.get("installOrder", install_meta.get("installOrder", detect_prio))
+    install_order = int(raw_order) if isinstance(raw_order, int) else detect_prio
+
+    raw_badge = item.get("badge") if isinstance(item.get("badge"), dict) else {}
+    if raw_badge:
+        label = str(raw_badge.get("label") or "")
+        badge = {
+            "id": str(raw_badge.get("id") or hid).strip().lower(),
+            "label": label,
+            "tone": str(raw_badge.get("tone") or "custom").strip() or "custom",
+            "show": bool(raw_badge.get("show", bool(label))),
+        }
+    elif hid == DEFAULT_HARNESS:
+        badge = {"id": hid, "label": "", "tone": "neutral", "show": False}
+    else:
+        lbl = " ".join(p.capitalize() for p in hid.replace("_", "-").split("-") if p) or hid
+        badge = {"id": hid, "label": lbl, "tone": "custom", "show": True}
+
+    raw_ts = item.get("transportSpec") if isinstance(item.get("transportSpec"), dict) else {}
+    ts = dict(raw_ts) if raw_ts else {"mode": "inbox_queued", "defaultDelivery": "inbox_queued"}
+    ts.setdefault("mode", "inbox_queued")
+    ts.setdefault("defaultDelivery", ts["mode"])
+
+    raw_caps = item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {}
+    hook_spec = item.get("hookConfigSpec") if isinstance(item.get("hookConfigSpec"), dict) else {}
+    hook_events = hook_spec.get("events") if isinstance(hook_spec.get("events"), dict) else {}
+    pre_tool_entries = hook_events.get("PreToolUse") or hook_events.get("preToolUse") or []
+    has_matcher = isinstance(pre_tool_entries, list) and any(
+        isinstance(e, dict) and bool(e.get("matcher")) for e in pre_tool_entries
+    )
+    has_compact = any(str(k).lower() == "sessionstart" for k in hook_events)
+    delivery_mode = str(ts.get("defaultDelivery") or ts.get("mode") or "inbox_queued").strip() or "inbox_queued"
+    capabilities = {
+        "supports_katex": bool(raw_caps.get("supports_katex", False)),
+        "supports_user_markdown": bool(raw_caps.get("supports_user_markdown", False)),
+        "supports_token_count": bool(raw_caps.get("supports_token_count", False)),
+        "supports_compact_event": bool(raw_caps.get("supports_compact_event", has_compact)),
+        "supports_native_session_api": bool(raw_caps.get("supports_native_session_api", delivery_mode == "agentapi")),
+        "supports_pre_tool_use_matcher": bool(raw_caps.get("supports_pre_tool_use_matcher", has_matcher)),
+        "delivery_mode": str(raw_caps.get("delivery_mode") or delivery_mode),
+    }
+
+    return {
+        "harnessId": hid,
+        "aliases": aliases,
+        "detectPriority": detect_prio,
+        "installOrder": install_order,
+        "badge": badge,
+        "transportSpec": ts,
+        "capabilities": capabilities,
+        "pluginId": plugin_id,
+    }
+
+
+def collect_harness_specs_disk_and_db(
+    *,
+    home: str | Path | None = None,
+    conn: Any = None,
+    builtin_dir: str | Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Pure read-only scan of builtin/user JSON manifests and optional SQLite `plugins` index."""
+    b_dir = Path(builtin_dir).expanduser().resolve() if builtin_dir else (_REPO_ROOT / "plugins" / "builtin")
+    scan_dirs: list[tuple[str, Path]] = [("builtin", b_dir)]
+    resolved_home: Path | None = None
+    if home is not None and str(home).strip():
+        resolved_home = Path(str(home).strip()).expanduser().resolve()
+    else:
+        env_home = os.environ.get("DEV_LEAD_HOME", "").strip()
+        if env_home:
+            resolved_home = Path(env_home).expanduser().resolve()
+    if resolved_home is not None:
+        scan_dirs.append(("user", resolved_home / "plugins"))
+
+    specs: dict[str, dict[str, Any]] = {}
+    builtin_ids: set[str] = set()
+    builtin_harnesses: set[str] = set()
+
+    for layer, base in scan_dirs:
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir(), key=lambda p: p.name):
+            mf = child / _PLUGIN_MANIFEST_FILENAME
+            if not child.is_dir() or child.name.startswith(".") or not mf.is_file():
+                continue
+            try:
+                raw = json.loads(mf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            pid = str(raw.get("id") or "").strip()
+            if layer != "builtin" and (pid.startswith(_BUILTIN_NAMESPACE_PREFIX) or pid in builtin_ids):
+                continue
+            contribs = raw.get("contributes")
+            items = contribs.get("harnesses") if isinstance(contribs, dict) else None
+            if isinstance(items, dict):
+                items = [items]
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                meta = normalize_harness_meta(item, plugin_id=pid)
+                if not meta:
+                    continue
+                hid = meta["harnessId"]
+                if (layer != "builtin" and hid in builtin_harnesses) or hid in specs:
+                    continue
+                if layer == "builtin":
+                    if pid:
+                        builtin_ids.add(pid)
+                    builtin_harnesses.add(hid)
+                specs[hid] = meta
+
+    if conn is not None:
+        try:
+            rows = conn.execute("SELECT id, status, manifest_json FROM plugins").fetchall()
+        except Exception:
+            rows = []
+        disabled_pids: set[str] = set()
+        for row in rows:
+            pid = str(row["id"] or "").strip()
+            status = str(row["status"] or "").strip()
+            if status in ("disabled", "incompatible", "untrusted"):
+                disabled_pids.add(pid)
+                continue
+            if status not in ("enabled", "enabled_degraded"):
+                continue
+            try:
+                parsed = json.loads(row["manifest_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            contribs = parsed.get("contributes") if isinstance(parsed, dict) else None
+            items = contribs.get("harnesses") if isinstance(contribs, dict) else None
+            if isinstance(items, dict):
+                items = [items]
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict):
+                    meta = normalize_harness_meta(item, plugin_id=pid)
+                    if meta and meta["harnessId"] not in specs:
+                        specs[meta["harnessId"]] = meta
+        for hid in list(specs.keys()):
+            if specs[hid].get("pluginId") in disabled_pids:
+                del specs[hid]
+
+    ordered = sorted(specs.values(), key=lambda m: (m["installOrder"], m["detectPriority"], m["harnessId"]))
+    return {m["harnessId"]: m for m in ordered}
 
 
 def collect_harness_specs(*, home: str | Path | None = None, conn: Any = None) -> dict[str, dict[str, Any]]:
-    """Query unified harness metadata (in-memory registry + manifests + optional SQLite read)."""
-    import sys as _sys
-
-    reg_mod = _sys.modules.get("plugins.harnesses.registry")
-    if reg_mod is None:
-        plugins_mod = _sys.modules.get("plugins")
-        plugins_file = str(getattr(plugins_mod, "__file__", "") or "")
-        # Avoid colliding when `python3 core/cli.py` puts `core/` on sys.path (shadowing namespace `plugins`).
-        if not plugins_file.endswith(os.path.join("core", "plugins", "__init__.py")):
-            try:
-                from plugins.harnesses import registry as reg_mod  # type: ignore[assignment]
-            except Exception:
-                reg_mod = None
-    if reg_mod is not None and hasattr(reg_mod, "list_harness_specs"):
+    """Query unified harness metadata (registered Layer 2 provider, or pure JSON manifests + SQLite)."""
+    provider = _HARNESS_SPEC_PROVIDER
+    if callable(provider):
         try:
-            specs = reg_mod.list_harness_specs(home=home, conn=conn)
+            specs = provider(home=home, conn=conn)
             if specs:
                 return specs
         except Exception:
             pass
-    reader = _load_spec_reader()
-    if reader is not None:
-        try:
-            return reader.collect_harness_specs_disk_and_db(home=home, conn=conn)
-        except Exception:
-            pass
-    return {}
+    try:
+        return collect_harness_specs_disk_and_db(home=home, conn=conn)
+    except Exception:
+        return {}
 
 
 def get_valid_harnesses(*, home: str | Path | None = None) -> tuple[str, ...]:
@@ -238,17 +385,53 @@ def is_valid_instance_name(name: str | None) -> bool:
     )
 
 
+_BUILTIN_CHANNEL_INBOUND_DIRS_CACHE: frozenset[str] | None = None
+_SAFE_INBOUND_DIR_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+
+
+def _builtin_channel_inbound_dirs() -> frozenset[str]:
+    """Read optional `contributes.channels[*].inboundDir` declarations from builtin manifests."""
+    global _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
+    if _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE is not None:
+        return _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
+    found: set[str] = set()
+    b_dir = _REPO_ROOT / "plugins" / "builtin"
+    if b_dir.is_dir():
+        for child in sorted(b_dir.iterdir(), key=lambda p: p.name):
+            mf = child / _PLUGIN_MANIFEST_FILENAME
+            if not child.is_dir() or child.name.startswith(".") or not mf.is_file():
+                continue
+            try:
+                raw = json.loads(mf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            contribs = raw.get("contributes") if isinstance(raw, dict) else None
+            channels = contribs.get("channels") if isinstance(contribs, dict) else None
+            if not isinstance(channels, list):
+                continue
+            for ch in channels:
+                if not isinstance(ch, dict):
+                    continue
+                dname = str(ch.get("inboundDir") or "").strip().lower()
+                if dname and ".." not in dname and _SAFE_INBOUND_DIR_RE.match(dname):
+                    found.add(dname)
+    _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE = frozenset(found)
+    return _BUILTIN_CHANNEL_INBOUND_DIRS_CACHE
+
+
 def is_non_instance_home_entry(name: str | None) -> bool:
     """Return True when a top-level entry under `DEV_LEAD_HOME` is a shared/runtime non-instance path."""
     token_low = str(name or "").strip().lower()
     if not token_low or token_low.startswith(".") or token_low in HOME_NON_INSTANCE_ENTRIES:
+        return True
+    if token_low in _builtin_channel_inbound_dirs():
         return True
     db_low = DB_FILENAME.lower()
     if token_low in (db_low, f"{db_low}-wal", f"{db_low}-shm", f"{db_low}-journal"):
         return True
     if token_low.startswith(f"{db_low}.bak"):
         return True
-    if token_low.startswith("dev-lead-") and token_low.endswith(".sock"):
+    if token_low.endswith(".sock") or token_low.endswith(".json"):
         return True
     if token_low.startswith("preferences.conflict-") and token_low.endswith(".md"):
         return True
@@ -289,18 +472,6 @@ def _user_plugins_dir_sig(home: str | Path | None = None) -> tuple[str, tuple[tu
     return (str(resolved), tuple(items))
 
 
-def _registry_loaded_key() -> tuple[str, ...]:
-    import sys as _sys
-
-    reg_mod = _sys.modules.get("plugins.harnesses.registry")
-    if reg_mod is None:
-        return ()
-    aliases = getattr(reg_mod, "_ALIASES", None)
-    if isinstance(aliases, dict):
-        return tuple(sorted(f"{k}={v}" for k, v in aliases.items()))
-    return ()
-
-
 def normalize_harness(
     raw: str | None,
     fallback: str = DEFAULT_HARNESS,
@@ -314,7 +485,7 @@ def normalize_harness(
             if builtin is not None:
                 return builtin
             home_key, dir_sig = _user_plugins_dir_sig(home)
-            cache_key = (home_key, dir_sig, _registry_loaded_key())
+            cache_key = (home_key, dir_sig, _HARNESS_ALIAS_VERSION)
             cached = _HARNESS_ALIAS_CACHE.get(cache_key)
             if cached is None:
                 if len(_HARNESS_ALIAS_CACHE) >= 32:
@@ -462,7 +633,7 @@ def _normalize_repo_scope(repo: str | None, provider: str | None = None) -> str:
     prov_hint = str(provider or "").strip().lower()
     if not raw:
         return ""
-    if re.match(r"^(?:github\.com|gitlab\.com|cnb\.cool)/", raw, re.IGNORECASE):
+    if re.match(r"^(?:github\.com|gitlab\.com)/", raw, re.IGNORECASE):
         raw = "https://" + raw
     if re.match(r"^https?://", raw, re.IGNORECASE):
         parsed = urlparse(raw)
@@ -473,8 +644,6 @@ def _normalize_repo_scope(repo: str | None, provider: str | None = None) -> str:
         if host in ("github.com", "www.github.com") and path.count("/") >= 1:
             parts = path.split("/")[:2]
             return f"github:{parts[0].lower()}/{parts[1].lower()}"
-        if host == "cnb.cool" or host.endswith(".cnb.cool"):
-            return f"cnb:{path.lower()}" if path else ""
         if host == "gitlab.com" or "gitlab" in host:
             return f"gitlab:{path.lower()}" if path else ""
         return f"{host}:{path.lower()}" if (host and path) else ""
@@ -498,16 +667,21 @@ def normalize_ext_ref(
     repo: str | None = None,
     provider: str | None = None,
 ) -> str:
-    """Normalize GitHub/GitLab/CNB issue/PR URLs, `owner/repo#123`, `#123`, or ticket IDs.
+    """Normalize forge issue/PR URLs, `owner/repo#123`, `#123`, or ticket IDs.
 
     Unifies full GitHub URLs and `owner/repo#123` shorthand into the same canonical
-    `github:owner/repo#123` ref, and scopes bare `#123` when `repo` is provided.
+    `github:owner/repo#123` ref, normalizes generic `/-/issues|pulls|merge_requests`
+    URLs by forge host, and scopes bare `#123` when `repo` is provided.
     """
     text = str(raw or "").strip().strip("`\"'<>")
     if not text:
         return ""
     prov_hint = str(provider or "").strip().lower()
-    if re.match(r"^(?:github\.com|gitlab\.com|cnb\.cool)/", text, re.IGNORECASE):
+    if re.match(r"^(?:github\.com|gitlab\.com)/", text, re.IGNORECASE) or re.match(
+        r"^[a-z0-9.-]+\.[a-z]{2,}/.+/(?:issues|pull|pulls|merge_requests)/\d+",
+        text,
+        re.IGNORECASE,
+    ):
         text = "https://" + text
 
     if re.match(r"^https?://", text, re.IGNORECASE):
@@ -518,12 +692,7 @@ def normalize_ext_ref(
             m = re.match(r"^([^/]+/[^/]+)/(?:issues|pull|pulls)/(\d+)(?:/.*)?$", path, re.IGNORECASE)
             if m:
                 return f"github:{m.group(1).lower()}#{m.group(2)}"
-        if host == "cnb.cool" or host.endswith(".cnb.cool"):
-            m = re.match(r"^(.+?)/-/(issues|pulls|pull|merge_requests)/(\d+)(?:/.*)?$", path, re.IGNORECASE)
-            if m:
-                sep = "#" if m.group(2).lower() == "issues" else "!"
-                return f"cnb:{m.group(1).lower()}{sep}{m.group(3)}"
-        m_gl = re.match(r"^(.+?)/-/(issues|merge_requests|pulls)/(\d+)(?:/.*)?$", path, re.IGNORECASE)
+        m_gl = re.match(r"^(.+?)/-/(issues|merge_requests|pulls|pull)/(\d+)(?:/.*)?$", path, re.IGNORECASE)
         if m_gl:
             prov = "gitlab" if (host == "gitlab.com" or "gitlab" in host) else (host or "gitlab")
             sep = "#" if m_gl.group(2).lower() == "issues" else "!"

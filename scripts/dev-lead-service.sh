@@ -180,11 +180,11 @@ cmd_start() {
   (umask 077 && : > "${LOG_FILE}")
   if [ -n "${SOCKET_PATH}" ]; then
     nohup env DEV_LEAD_HOME="${DEV_LEAD_HOME_DIR}" DEV_LEAD_SOCKET="${SOCKET_PATH}" PYTHONPATH="${REPO_DIR}" \
-      "${PYTHON_BIN}" -m core.service --home "${DEV_LEAD_HOME_DIR}" --socket "${SOCKET_PATH}" \
+      "${PYTHON_BIN}" -m hooks.service_runner --home "${DEV_LEAD_HOME_DIR}" --socket "${SOCKET_PATH}" \
       >>"${LOG_FILE}" 2>&1 </dev/null &
   else
     nohup env DEV_LEAD_HOME="${DEV_LEAD_HOME_DIR}" PYTHONPATH="${REPO_DIR}" \
-      "${PYTHON_BIN}" -m core.service --home "${DEV_LEAD_HOME_DIR}" \
+      "${PYTHON_BIN}" -m hooks.service_runner --home "${DEV_LEAD_HOME_DIR}" \
       >>"${LOG_FILE}" 2>&1 </dev/null &
   fi
   local svc_pid=$!
@@ -293,7 +293,7 @@ cmd_install_launchd() {
   <array>
     <string>${py_abs}</string>
     <string>-m</string>
-    <string>core.service</string>
+    <string>hooks.service_runner</string>
     <string>--home</string>
     <string>${DEV_LEAD_HOME_DIR}</string>
   </array>
@@ -348,7 +348,7 @@ WorkingDirectory=${REPO_DIR}
 Environment=DEV_LEAD_HOME=${DEV_LEAD_HOME_DIR}
 Environment=PYTHONPATH=${REPO_DIR}
 Environment=PYTHONUTF8=1
-ExecStart=${py_abs} -m core.service --home ${DEV_LEAD_HOME_DIR}
+ExecStart=${py_abs} -m hooks.service_runner --home ${DEV_LEAD_HOME_DIR}
 Restart=on-failure
 RestartSec=2
 

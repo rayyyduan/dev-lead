@@ -94,7 +94,7 @@ DEFAULT_DELIVERY_TTL_MS = 30_000
 MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB hard cap
 MAX_INBOUND_ID_LENGTH = 256
 VALID_CONVERSATION_TYPES = frozenset({"direct", "single", "group", "channel", "thread"})
-VALID_WECOM_CHAT_TYPES = frozenset({"single", "group", "direct"})
+VALID_HTTP_BRIDGE_CHAT_TYPES = frozenset({"single", "group", "direct"})
 
 _CROSS_HOST_RE = re.compile(r"^devlead://([^/]+)/([^/]+)/(.+)$")
 
@@ -650,8 +650,8 @@ __all__ = [
     "THREAD_STATES",
     "Thread",
     "VALID_CONVERSATION_TYPES",
+    "VALID_HTTP_BRIDGE_CHAT_TYPES",
     "VALID_MESSAGE_KINDS",
-    "VALID_WECOM_CHAT_TYPES",
     "compute_payload_hash",
     "generate_reply_token",
     "hash_reply_token",

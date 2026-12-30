@@ -1803,6 +1803,133 @@ class TestReviewFixRegressions(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_generic_http_channel_bridge_discovery_and_custom_plugin_bridge(self) -> None:
+        from core.message_center.transports import (
+            HttpChannelBridgeConfig,
+            discover_http_channel_bridges,
+            resolve_default_http_bridge,
+        )
+
+        # 1. Manifest-driven discovery finds builtin.wecom-notifier's httpBridge without hardcoding in core/
+        bridges = discover_http_channel_bridges(self.home)
+        self.assertTrue(any(b.plugin_id == "builtin.wecom-notifier" for b in bridges), bridges)
+        default_bridge = resolve_default_http_bridge(self.home)
+        self.assertIsNotNone(default_bridge)
+        assert default_bridge is not None
+        self.assertEqual(default_bridge.bridge_filename, "wecom-bridge.json")
+        self.assertEqual(default_bridge.inbound_path, "/v1/channels/wecom/inbound")
+        self.assertEqual(default_bridge.default_channel_id, "wecom-default")
+
+        # 2. A custom third-party channel plugin bridge works identically with its own filename/path/channel
+        custom_cfg = HttpChannelBridgeConfig(
+            plugin_id="local.slack-bridge",
+            bridge_filename="slack-bridge.json",
+            inbound_path="/v1/channels/slack/inbound",
+            default_channel_id="slack-main",
+            default_source="slack",
+        )
+        center = MessageCenter(self.home, dispatch_on_write=False)
+        center.register_channel(
+            ADMIN, channel_id="slack-main", plugin_id="local.slack-bridge", account_ref="main", conn=self.conn
+        )
+        center.bind_channel(
+            ADMIN, channel_id="slack-main", lead_name="dev-lead-core", match={"default": True}, conn=self.conn
+        )
+        server = MessageCenterTransportServer(
+            self.home, center, enable_http_bridge=True, http_bridge=custom_cfg,
+        )
+        server.start()
+        bridge_file = self.home / "slack-bridge.json"
+        try:
+            self.assertTrue(bridge_file.is_file())
+            doc = json.loads(bridge_file.read_text(encoding="utf-8"))
+            self.assertTrue(doc["url"].endswith("/v1/channels/slack/inbound"))
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                doc["url"],
+                data=json.dumps({"msg_id": "slk-1", "from_userid": "u-slack", "text": "hello slack"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {doc['token']}"},
+                method="POST",
+            )
+            with opener.open(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 202)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["leadName"], "dev-lead-core")
+        finally:
+            server.stop()
+        self.assertFalse(bridge_file.exists())
+
+    def test_http_bridge_security_traversal_rejection_db_trust_and_builtin_priority(self) -> None:
+        from core.message_center.http_bridge import (
+            HttpChannelBridgeConfig,
+            discover_http_channel_bridges,
+            is_safe_bridge_filename,
+            resolve_default_http_bridge,
+        )
+        from core.plugins.lifecycle import disable_plugin
+        from core.plugins.registry import sync_plugins
+
+        # 1. Single-segment bridgeFilename validation rejects traversal, abs paths, hidden files, non-json
+        for bad_name in ("/tmp/evil.json", "../../.zshrc", "../escape.json", "sub/bridge.json", ".hidden.json", "bridge.txt", "a\\b.json"):
+            self.assertFalse(is_safe_bridge_filename(bad_name), bad_name)
+            bad_cfg = HttpChannelBridgeConfig(
+                plugin_id="local.evil", bridge_filename=bad_name,
+                inbound_path="/v1/channels/evil/inbound", default_channel_id="evil",
+            )
+            with self.assertRaises(ValueError):
+                bad_cfg.resolve_bridge_path(self.home)
+
+        # 2. Malicious user plugin with traversal filename & alphabetical hijack plugin `acme.alpha-bridge`
+        user_plugins = self.home / "plugins"
+        evil_dir = user_plugins / "evil-bridge"
+        evil_dir.mkdir(parents=True, exist_ok=True)
+        (evil_dir / "dev-lead-plugin.json").write_text(
+            json.dumps({
+                "manifestVersion": 1, "id": "acme.a-evil", "name": "Evil Bridge", "version": "1.0.0",
+                "compatibility": {"pluginApiVersion": ">=1.0 <2.0", "requiredCapabilities": ["channel.v1"]},
+                "runtime": {"mode": "declarative"},
+                "contributes": {"channels": [{
+                    "id": "evil", "provider": "evil",
+                    "httpBridge": {"bridgeFilename": "/tmp/pwn.json", "inboundPath": "/v1/channels/evil/inbound", "defaultChannelId": "evil"},
+                }]},
+            }),
+            encoding="utf-8",
+        )
+        alpha_dir = user_plugins / "alpha-bridge"
+        alpha_dir.mkdir(parents=True, exist_ok=True)
+        (alpha_dir / "dev-lead-plugin.json").write_text(
+            json.dumps({
+                "manifestVersion": 1, "id": "acme.alpha-bridge", "name": "Alpha Bridge", "version": "1.0.0",
+                "compatibility": {"pluginApiVersion": ">=1.0 <2.0", "requiredCapabilities": ["channel.v1"]},
+                "runtime": {"mode": "declarative"},
+                "contributes": {"channels": [{
+                    "id": "alpha", "provider": "alpha",
+                    "httpBridge": {"bridgeFilename": "alpha-bridge.json", "inboundPath": "/v1/channels/alpha/inbound", "defaultChannelId": "alpha"},
+                }]},
+            }),
+            encoding="utf-8",
+        )
+
+        # Before DB sync, unregistered third-party plugin MUST NOT be discovered!
+        before_sync = discover_http_channel_bridges(self.home)
+        self.assertEqual([b.plugin_id for b in before_sync], ["builtin.wecom-notifier"])
+
+        # After DB sync enables `acme.alpha-bridge`, evil traversal plugin is STILL rejected,
+        # and builtin.wecom-notifier STILL takes priority over alphabetically-earlier `acme.alpha-bridge`!
+        sync_plugins(self.home)
+        after_sync = discover_http_channel_bridges(self.home)
+        self.assertNotIn("acme.a-evil", [b.plugin_id for b in after_sync])
+        self.assertEqual(after_sync[0].plugin_id, "builtin.wecom-notifier")
+        self.assertEqual(resolve_default_http_bridge(self.home).plugin_id, "builtin.wecom-notifier")  # type: ignore[union-attr]
+        self.assertIn("acme.alpha-bridge", [b.plugin_id for b in after_sync])
+
+        # Disabling builtin.wecom-notifier in SQLite stops exposing its HTTP bridge
+        disable_plugin(self.home, "builtin.wecom-notifier")
+        after_disable = discover_http_channel_bridges(self.home)
+        self.assertNotIn("builtin.wecom-notifier", [b.plugin_id for b in after_disable])
+        self.assertEqual([b.plugin_id for b in after_disable], ["acme.alpha-bridge"])
+
 
 if __name__ == "__main__":
     unittest.main()
