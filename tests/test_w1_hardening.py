@@ -246,11 +246,13 @@ class TestW1Hardening(unittest.TestCase):
             d_b = core.create_decision(conn_b, home_b, "work", "是否接受数据库迁移方案", decision_id="P12", since_ms=2000)
             conn_b.execute("UPDATE decisions SET created_at_ms = 2000, updated_at_ms = 2000 WHERE id = ?", (d_b["id"],))
 
-            snap_b = core.export_snapshot(conn_b, home_b)
-            snap_a = core.export_snapshot(conn_a, home_a)
+            from plugins.extensions.sync import apply_remote_snapshot, export_snapshot
+
+            snap_b = export_snapshot(conn_b, home_b)
+            snap_a = export_snapshot(conn_a, home_a)
 
             # Direction 1: A pulls B -> both survive, A keeps P12, B renumbered to P13
-            res_a = core.apply_remote_snapshot(conn_a, home_a, snap_b)
+            res_a = apply_remote_snapshot(conn_a, home_a, snap_b)
             self.assertTrue(res_a["applied"])
             decs_a = core.list_decisions(conn_a, "work", status=None)
             self.assertEqual(len(decs_a), 2)
@@ -266,7 +268,7 @@ class TestW1Hardening(unittest.TestCase):
             self.assertEqual(conf["reassignedId"], d_b["id"])
 
             # Direction 2: B pulls A -> B's local P12 is safely renumbered to P13 without UNIQUE collision!
-            res_b = core.apply_remote_snapshot(conn_b, home_b, snap_a)
+            res_b = apply_remote_snapshot(conn_b, home_b, snap_a)
             self.assertTrue(res_b["applied"])
             decs_b = core.list_decisions(conn_b, "work", status=None)
             self.assertEqual(len(decs_b), 2)
@@ -461,16 +463,16 @@ class TestW1Hardening(unittest.TestCase):
         self.assertEqual(err5["errorCode"], "PLUGIN_UNAVAILABLE")
 
     def test_7_lazy_imports_cached_normalize_harness_and_readonly_empty_drain(self) -> None:
-        # 1) Importing `core` in fresh process does NOT eagerly load `core.plugins`, `core.sync`, or `core.watchdog`
+        # 1) Importing `core` in fresh process does NOT eagerly load `core.plugins`, `plugins.extensions.sync`, or `core.watchdog`
         proc = subprocess.run(
             [
                 sys.executable, "-B", "-c",
-                "import json, sys, core; print(json.dumps({m: (m in sys.modules) for m in ('core.plugins', 'core.sync', 'core.watchdog')}))",
+                "import json, sys, core; print(json.dumps({m: (m in sys.modules) for m in ('core.plugins', 'plugins.extensions.sync', 'core.watchdog')}))",
             ],
             cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
         )
         loaded = json.loads(proc.stdout)
-        self.assertEqual(loaded, {"core.plugins": False, "core.sync": False, "core.watchdog": False})
+        self.assertEqual(loaded, {"core.plugins": False, "plugins.extensions.sync": False, "core.watchdog": False})
 
         # 2) `normalize_harness` resolves builtin aliases via static map without scanning disk
         with mock.patch.object(cu, "collect_harness_specs", side_effect=AssertionError("should not scan disk")):

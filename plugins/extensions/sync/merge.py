@@ -9,8 +9,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .store_comms import prune_sync_tombstones
-from .sync_envelope import (
+from core.store_comms import prune_sync_tombstones
+from .envelope import (
     ENVELOPE_VERSION, MIN_READER_ENVELOPE_VERSION, SyncEnvelopeError,
     SyncIntegrityError, SyncVersionError, as_int, build_envelope,
     canonical_json_bytes, compute_payload_sha256, compute_text_sha256,
@@ -18,7 +18,7 @@ from .sync_envelope import (
     portable_task_view, sanitize_inbox_meta, sanitize_summary_path,
     validate_envelope,
 )
-from .utils import DEFAULT_HARNESS, is_valid_instance_name, normalize_ext_ref, now_ms
+from core.utils import DEFAULT_HARNESS, is_valid_instance_name, normalize_ext_ref, now_ms
 
 _TASK_STATUS_RANK: dict[str, int] = {"active": 0, "cancelled": 1, "done": 2}
 _DECISION_STATUS_RANK: dict[str, int] = {"pending": 0, "cancelled": 1, "resolved": 2}

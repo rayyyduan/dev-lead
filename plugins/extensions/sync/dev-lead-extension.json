@@ -1,0 +1,7 @@
+{
+  "manifestVersion": 1,
+  "id": "ext.sync",
+  "provides": ["sync"],
+  "entryModule": "plugins.extensions.sync",
+  "entry": "entry.py:register_sync_extension"
+}

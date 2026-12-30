@@ -1,0 +1,7 @@
+{
+  "manifestVersion": 1,
+  "id": "ext.recall",
+  "provides": ["recall", "turn_guard"],
+  "entryModule": "plugins.extensions.recall",
+  "entry": "entry.py:register_recall_extension"
+}

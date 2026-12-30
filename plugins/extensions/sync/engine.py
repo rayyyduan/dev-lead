@@ -16,21 +16,21 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .memory_guard import detect_sensitive_secret, redact_sensitive_text
-from .projection import render_state_md
-from .schema import bump_rev, open_db, tx
-from .store import append_event, list_decisions, list_instances, list_tasks
-from .store_comms import (
+from core.memory_guard import detect_sensitive_secret, redact_sensitive_text
+from core.projection import render_state_md
+from core.schema import bump_rev, open_db, tx
+from core.store import append_event, list_decisions, list_instances, list_tasks
+from core.store_comms import (
     SYNC_TOMBSTONES_META_KEY, _row_to_inbox, get_meta,
     list_sync_tombstones, save_sync_tombstones, set_meta,
 )
-from .sync_envelope import (
+from .envelope import (
     ENVELOPE_VERSION, MIN_READER_ENVELOPE_VERSION, SyncEnvelopeError, SyncIntegrityError,
     SyncVersionError, build_envelope, compute_text_sha256, portable_decision_view,
     portable_inbox_view, portable_instance_view, portable_task_view, validate_envelope,
 )
-from .sync_merge import merge_snapshots
-from .utils import (
+from .merge import merge_snapshots
+from core.utils import (
     DB_FILENAME, DEFAULT_HARNESS, atomic_write_text, chmod_private, jdumps,
     jloads, ms_to_local_minute, normalize_ext_ref, now_ms, resolve_home,
 )
@@ -505,8 +505,8 @@ def _collect_sync_env_hints(rec: dict[str, Any], spec: dict[str, Any]) -> list[s
 def _ensure_sync_plugins_ready(
     home_path: Path, *, builtin_dir: str | Path | None = None, workspace: str | Path | None = None,
 ) -> None:
-    from .plugins.registry import sync_plugins
-    from .plugins.store import list_plugin_records
+    from core.plugins.registry import sync_plugins
+    from core.plugins.store import list_plugin_records
 
     if builtin_dir is not None or workspace is not None:
         sync_plugins(home_path, workspace=workspace, builtin_dir=builtin_dir)
@@ -521,7 +521,7 @@ def _ensure_sync_plugins_ready(
 
 
 def _find_sync_backend(conn: sqlite3.Connection, selector: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    from .plugins.store import is_plugin_circuit_open, list_plugin_records
+    from core.plugins.store import is_plugin_circuit_open, list_plugin_records
 
     clean = str(selector or "").strip()
     if not clean:
@@ -559,7 +559,7 @@ def list_sync_backends(
     home: str | Path, *, builtin_dir: str | Path | None = None, workspace: str | Path | None = None,
 ) -> dict[str, Any]:
     """List registered sync backend plugins without making network calls."""
-    from .plugins.store import list_plugin_records
+    from core.plugins.store import list_plugin_records
 
     home_path = resolve_home(home)
     _ensure_sync_plugins_ready(home_path, builtin_dir=builtin_dir, workspace=workspace)
@@ -590,7 +590,7 @@ def list_sync_backends(
 
 def get_sync_status(home: str | Path) -> dict[str, Any]:
     """Pure local sync status read (zero network, zero subprocess overhead)."""
-    from .plugins.store import list_plugin_records
+    from core.plugins.store import list_plugin_records
 
     home_path = resolve_home(home)
     conn = open_db(home_path)
@@ -625,8 +625,8 @@ def configure_sync_backend(
     disable: bool = False, builtin_dir: str | Path | None = None, workspace: str | Path | None = None,
 ) -> dict[str, Any]:
     """Configure or disable active cloud sync backend while blocking plaintext credentials."""
-    from .plugins.manifest import validate_config
-    from .plugins.store import upsert_plugin_record
+    from core.plugins.manifest import validate_config
+    from core.plugins.store import upsert_plugin_record
 
     home_path = resolve_home(home)
     if not disable:
@@ -689,9 +689,9 @@ def _redact_sync_error(raw: str) -> str:
 def _call_sync_op(
     conn: sqlite3.Connection, home_path: Path, rec: dict[str, Any], *, operation: str, payload: dict[str, Any],
 ) -> dict[str, Any]:
-    from .plugins.effects import WorkspaceTrustError
-    from .plugins.runner import MAX_SYNC_STDOUT_BYTES, run_subprocess_stdio
-    from .plugins.store import record_plugin_failure, record_plugin_success
+    from core.plugins.effects import WorkspaceTrustError
+    from core.plugins.runner import MAX_SYNC_STDOUT_BYTES, run_subprocess_stdio
+    from core.plugins.store import record_plugin_failure, record_plugin_success
 
     pid, ref_ms = str(rec["id"]), now_ms()
     try:

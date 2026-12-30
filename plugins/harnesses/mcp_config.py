@@ -46,7 +46,7 @@ def build_mcp_server_entry(repo_dir: Path, dev_lead_home: Path) -> dict[str, Any
     if os.name == "nt":
         return {
             "command": sys.executable,
-            "args": ["-u", str(resolved_repo / "core" / "mcp_server.py")],
+            "args": ["-u", str(resolved_repo / "hooks" / "mcp_runner.py")],
             "env": env_map,
         }
     return {

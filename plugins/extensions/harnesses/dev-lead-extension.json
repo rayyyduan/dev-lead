@@ -1,0 +1,7 @@
+{
+  "manifestVersion": 1,
+  "id": "ext.harnesses",
+  "provides": ["runtime_drivers", "session"],
+  "entryModule": "plugins.harnesses",
+  "entry": "entry.py:register_harness_extensions"
+}

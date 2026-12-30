@@ -10,13 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .context_builder import DEFAULT_TOKEN_BUDGET
+from .extensions import DEFAULT_IDLE_MINUTES, require_session_provider
 from .schema import open_db
-from .sessions_pa import (
-    DEFAULT_IDLE_MINUTES,
-    archive_done_sessions,
-    handoff_session,
-    list_sessions_panorama,
-)
 
 
 def register_session_subparser(
@@ -42,11 +37,12 @@ def register_session_subparser(
 
 
 def handle_session_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    provider = require_session_provider()
     conn = open_db(home)
     try:
         act = args.action
         if act == "list":
-            return list_sessions_panorama(
+            return provider.list_sessions_panorama(
                 conn,
                 home,
                 lead_name=args.lead or "",
@@ -56,7 +52,7 @@ def handle_session_command(home: Path, args: argparse.Namespace) -> dict[str, An
             )
         if act == "handoff":
             eff_dry = bool(args.dry_run) if args.dry_run is not None else False
-            return handoff_session(
+            return provider.handoff_session(
                 conn,
                 home,
                 lead_name=args.lead or "",
@@ -73,7 +69,7 @@ def handle_session_command(home: Path, args: argparse.Namespace) -> dict[str, An
             eff_dry = bool(args.dry_run)
         else:
             eff_dry = True
-        return archive_done_sessions(
+        return provider.archive_done_sessions(
             conn,
             home,
             lead_name=args.lead or "",

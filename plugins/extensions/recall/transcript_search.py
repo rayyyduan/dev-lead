@@ -16,10 +16,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .memory import tokenize_for_fts
-from .memory_guard import redact_sensitive_text
-from .schema import tx
-from .utils import ms_to_local_minute, now_ms, parse_timestamp_ms
+from core.memory import tokenize_for_fts
+from core.memory_guard import redact_sensitive_text
+from core.schema import tx
+from core.utils import ms_to_local_minute, now_ms, parse_timestamp_ms
 
 __all__ = [
     "DEFAULT_MAX_BYTES", "DEFAULT_TIME_BUDGET_MS", "POINTER_TOKEN_BUDGET", "RARE_MAX_SESSIONS",

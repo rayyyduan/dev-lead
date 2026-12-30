@@ -7,5 +7,6 @@ PYTHON_BIN="${DEV_LEAD_PYTHON:-python3}"
 
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
+export PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 
-exec "${PYTHON_BIN}" -u "${REPO_DIR}/core/mcp_server.py" "$@"
+exec "${PYTHON_BIN}" -u "${REPO_DIR}/hooks/mcp_runner.py" "$@"

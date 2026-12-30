@@ -13,17 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
+from .extensions import (
+    DEFAULT_POINTER_TOKEN_BUDGET as POINTER_TOKEN_BUDGET,
+    DEFAULT_TRANSCRIPT_MAX_BYTES as TRANSCRIPT_DEFAULT_MAX_BYTES,
+    DEFAULT_TRANSCRIPT_TIME_BUDGET_MS as DEFAULT_TIME_BUDGET_MS,
+    require_recall_provider,
+)
 from .memory_guard import redact_sensitive_obj
 from .schema import open_db
-from .transcript_search import (
-    DEFAULT_MAX_BYTES as TRANSCRIPT_DEFAULT_MAX_BYTES,
-    DEFAULT_TIME_BUDGET_MS,
-    POINTER_TOKEN_BUDGET,
-    precheck_recall,
-    read_transcript_context,
-    search_transcripts,
-    sync_transcript_file,
-)
 from .utils import DEFAULT_HARNESS
 
 
@@ -64,6 +61,7 @@ def register_recall_subparsers(
 
 
 def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    recall = require_recall_provider()
     conn = open_db(home)
     try:
         act = args.action
@@ -74,7 +72,7 @@ def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 raise KernelError(ERROR_INVALID_ARGS, "--session-id is required for transcript sync")
             if not fpath:
                 raise KernelError(ERROR_INVALID_ARGS, "--file is required for transcript sync")
-            res = sync_transcript_file(
+            res = recall.sync_transcript_file(
                 conn,
                 harness=str(args.harness or DEFAULT_HARNESS).strip(),
                 session_id=sid,
@@ -90,7 +88,7 @@ def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         if act == "search":
             try:
                 return redact_sensitive_obj(
-                    search_transcripts(
+                    recall.search_transcripts(
                         conn,
                         query=str(args.query or ""),
                         lead_name=str(args.lead or "").strip(),
@@ -116,7 +114,7 @@ def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 raise KernelError(ERROR_INVALID_ARGS, "--session-id is required for transcript read")
             if args.seq is None or int(args.seq) < 1:
                 raise KernelError(ERROR_INVALID_ARGS, "--seq (>= 1) is required for transcript read")
-            res = read_transcript_context(
+            res = recall.read_transcript_context(
                 conn,
                 session_id=sid,
                 seq=int(args.seq),
@@ -131,7 +129,7 @@ def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
         # precheck
         return redact_sensitive_obj(
-            precheck_recall(
+            recall.precheck_recall(
                 conn,
                 str(args.query or ""),
                 current_session_id=str(args.current_session_id or args.session_id or "").strip(),

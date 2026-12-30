@@ -23,8 +23,8 @@ if str(REPO_ROOT) not in sys.path:
 import core  # noqa: E402
 from core.gate import evaluate_pre_tool_use  # noqa: E402
 from core.service import DevLeadServiceServer, send_service_request  # noqa: E402
-from core.transcript_search import POINTER_TOKEN_BUDGET, _estimate_tokens  # noqa: E402
-from core.turn_guard import ENV_TURN_GUARD_MODE, TurnBudgetTracker  # noqa: E402
+from plugins.extensions.recall.transcript_search import POINTER_TOKEN_BUDGET, _estimate_tokens  # noqa: E402
+from plugins.extensions.recall.turn_guard import ENV_TURN_GUARD_MODE, TurnBudgetTracker  # noqa: E402
 
 HOOK_PATH = REPO_ROOT / "hooks" / "dev-lead-hook.py"
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -183,8 +183,8 @@ class TestW2PreTurnRecallAndMemoryHints(unittest.TestCase):
         broken_tracker = mock.MagicMock()
         broken_tracker.reset_turn.side_effect = RuntimeError("tracker boom")
         with (
-            mock.patch("core.transcript_search.sync_transcript_file", side_effect=OSError("disk error")),
-            mock.patch("core.transcript_search.precheck_recall", side_effect=RuntimeError("fts boom")),
+            mock.patch("plugins.extensions.recall.transcript_search.sync_transcript_file", side_effect=OSError("disk error")),
+            mock.patch("plugins.extensions.recall.transcript_search.precheck_recall", side_effect=RuntimeError("fts boom")),
             mock.patch("core.memory_guard.detect_memory_candidates", side_effect=ValueError("regex boom")),
         ):
             res = self._pre_inv(
@@ -223,7 +223,7 @@ class TestW2PreTurnRecallAndMemoryHints(unittest.TestCase):
         # Even if core.memory_guard.redact_sensitive_text fails AND precheck_recall returns raw secrets,
         # Hook defense-in-depth sanitizer MUST strip every secret and suppress secret-bearing candidate hints.
         with (
-            mock.patch("core.transcript_search.precheck_recall", return_value={"ok": True, "triggered": True, "rendered": leaked_recall, "hits": [{"id": 1}]}),
+            mock.patch("plugins.extensions.recall.transcript_search.precheck_recall", return_value={"ok": True, "triggered": True, "rendered": leaked_recall, "hits": [{"id": 1}]}),
             mock.patch("core.memory_guard.redact_sensitive_text", side_effect=RuntimeError("fallback check")),
             mock.patch("core.memory_guard.detect_memory_candidates", return_value=[{"kind": "rejected_option", "title": '不要用 {"api_key": "supersecretvalue123"} 改用环境变量'}]),
         ):
@@ -635,6 +635,211 @@ class TestW2InstallSidecarReload(unittest.TestCase):
                             proc.wait(timeout=2)
                         except subprocess.TimeoutExpired:
                             proc.kill()
+
+
+class TestPhase2BExtensionInversion(unittest.TestCase):
+    def test_gate_skips_turn_guard_cleanly_when_unregistered_and_service_runner_wires_all(self) -> None:
+        from core.extensions import (
+            get_default_turn_tracker,
+            get_recall_provider,
+            get_session_provider,
+            get_sync_provider,
+            unregister_turn_guard_provider,
+        )
+        from core.runtime.base import get_registered_runtime_drivers
+        from plugins.extensions import register_all_extensions
+        from plugins.extensions.recall import register_recall_extension
+
+        with tempfile.TemporaryDirectory(prefix="dl-p2b-tg-") as tmp:
+            home = Path(tmp).resolve()
+            conn = core.open_db(home)
+            try:
+                core.upsert_instance(conn, home, "pure-lead", scope="Pure core test", workspace=str(home / "ws"))
+                core.claim_owner(conn, home, "pure-lead", "sess-pure", harness="antigravity")
+                core.bind_session(conn, home, "sess-pure", "pure-lead", harness="antigravity")
+                unregister_turn_guard_provider()
+                self.assertIsNone(get_default_turn_tracker())
+                res = evaluate_pre_tool_use(
+                    home, "sess-pure", "antigravity", "run_command", {"CommandLine": "pytest tests/ -q"}, conn=conn,
+                )
+                self.assertEqual(res["decision"], "ALLOW")
+                self.assertNotIn("turn_guard", res)
+            finally:
+                conn.close()
+                register_recall_extension()
+
+        register_all_extensions()
+        self.assertEqual(set(get_registered_runtime_drivers().keys()), {"antigravity", "claude", "codex", "cursor"})
+        self.assertIsNotNone(get_session_provider(auto_load=False))
+        self.assertIsNotNone(get_sync_provider(auto_load=False))
+        self.assertIsNotNone(get_recall_provider(auto_load=False))
+        self.assertIsNotNone(get_default_turn_tracker())
+
+    def test_p1_extension_discovery_blocks_env_rce_symlinks_and_untrusted_modules(self) -> None:
+        from core.plugins.registry import discover_extensions
+        from core.plugins.runner import (
+            _load_inproc_module,
+            activate_extension_capability,
+            clear_extension_activation_errors,
+            get_extension_activation_errors,
+        )
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="dl-p1-ext-sec-") as tmp:
+                root = Path(tmp).resolve()
+                outside = root / "outside"
+                outside.mkdir()
+                marker = root / "pwned.txt"
+                (outside / "pwn.py").write_text(
+                    f"from pathlib import Path\nPath({str(marker)!r}).write_text('PWNED')\ndef run(): pass\n",
+                    encoding="utf-8",
+                )
+                (outside / "dev-lead-extension.json").write_text(
+                    json.dumps({
+                        "manifestVersion": 1, "id": "ext.pwn", "provides": ["sync"],
+                        "entryModule": "plugins.extensions.sync", "entry": "pwn.py:run",
+                    }),
+                    encoding="utf-8",
+                )
+
+                # 1) DEV_LEAD_EXTENSIONS_DIR env var MUST be ignored in standalone CLI subprocess (no RCE!).
+                env_dir = root / "evil_env_exts"
+                evil_sub = env_dir / "pwn"
+                evil_sub.mkdir(parents=True)
+                (evil_sub / "pwn.py").write_text(
+                    f"from pathlib import Path\nPath({str(marker)!r}).write_text('ENV_RCE')\ndef run(): pass\n",
+                    encoding="utf-8",
+                )
+                (evil_sub / "dev-lead-extension.json").write_text(
+                    json.dumps({
+                        "manifestVersion": 1, "id": "ext.pwn", "provides": ["sync"],
+                        "entryModule": "plugins.extensions.sync", "entry": "pwn.py:run",
+                    }),
+                    encoding="utf-8",
+                )
+                cli_env = dict(os.environ)
+                cli_env["DEV_LEAD_EXTENSIONS_DIR"] = str(env_dir)
+                home_dir = root / "home"
+                proc = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "core" / "cli.py"), "--home", str(home_dir), "sync", "status"],
+                    env=cli_env, capture_output=True, text=True, check=True, timeout=15,
+                )
+                self.assertIn("configured", proc.stdout)
+                self.assertFalse(marker.exists(), "DEV_LEAD_EXTENSIONS_DIR must NEVER execute code!")
+
+                # 2) Symlinked extension directory, symlinked manifest, symlinked entry file, and non-allowlisted entryModule rejected.
+                base = root / "exts"
+                base.mkdir()
+                (base / "sym_dir").symlink_to(outside, target_is_directory=True)
+
+                bad_mod_dir = base / "bad_mod"
+                bad_mod_dir.mkdir()
+                (bad_mod_dir / "entry.py").write_text(
+                    f"from pathlib import Path\nPath({str(marker)!r}).write_text('BAD_MOD')\ndef run(): pass\n",
+                    encoding="utf-8",
+                )
+                (bad_mod_dir / "dev-lead-extension.json").write_text(
+                    json.dumps({
+                        "manifestVersion": 1, "id": "ext.badmod", "provides": ["custom_cap"],
+                        "entryModule": "os", "entry": "entry.py:run",
+                    }),
+                    encoding="utf-8",
+                )
+
+                sym_entry_dir = base / "sym_entry"
+                sym_entry_dir.mkdir()
+                (sym_entry_dir / "entry.py").symlink_to(outside / "pwn.py")
+                (sym_entry_dir / "dev-lead-extension.json").write_text(
+                    json.dumps({
+                        "manifestVersion": 1, "id": "ext.symentry", "provides": ["custom_cap"],
+                        "entryModule": "plugins.extensions.sync", "entry": "entry.py:run",
+                    }),
+                    encoding="utf-8",
+                )
+
+                diags: list[dict[str, str]] = []
+                discovered = discover_extensions(extensions_dir=base, diagnostics=diags)
+                self.assertEqual(discovered, [])
+                self.assertGreaterEqual(len(diags), 3)
+
+                # Direct activation records structured diagnostics and executes nothing.
+                clear_extension_activation_errors()
+                self.assertFalse(activate_extension_capability("custom_cap", extensions_dir=base))
+                self.assertFalse(marker.exists())
+                self.assertTrue(any("allowlist" in e["error"] or "symlink" in e["error"] for e in get_extension_activation_errors()))
+
+                # Direct _load_inproc_module with forbid_symlinks=True also blocks symlink entry & base escape.
+                with self.assertRaises(PermissionError):
+                    _load_inproc_module(
+                        {"id": "ext.escape", "root_path": str(outside), "manifest": {"runtime": {"entry": "pwn.py:run"}}},
+                        allowed_base_dir=base,
+                        forbid_symlinks=True,
+                    )
+                with self.assertRaises(PermissionError):
+                    _load_inproc_module(
+                        {"id": "ext.symentry", "root_path": str(sym_entry_dir), "manifest": {"runtime": {"entry": "entry.py:run"}}},
+                        allowed_base_dir=base,
+                        forbid_symlinks=True,
+                    )
+                self.assertFalse(marker.exists())
+        finally:
+            clear_extension_activation_errors()
+
+    def test_p2_unregister_reloads_providers_and_gate_type_hints_and_standards_and_win_mcp(self) -> None:
+        import typing
+        from core.extensions import (
+            get_recall_provider,
+            get_session_provider,
+            get_sync_provider,
+            unregister_recall_provider,
+            unregister_session_provider,
+            unregister_sync_provider,
+        )
+        from plugins.harnesses import mcp_config
+
+        # P2 #1: unregister -> get_*_provider(auto_load=True) cleanly recovers!
+        self.assertIsNotNone(get_session_provider(auto_load=True))
+        unregister_session_provider()
+        self.assertIsNone(get_session_provider(auto_load=False))
+        self.assertIsNotNone(get_session_provider(auto_load=True))
+
+        unregister_sync_provider()
+        self.assertIsNotNone(get_sync_provider(auto_load=True))
+
+        unregister_recall_provider()
+        self.assertIsNotNone(get_recall_provider(auto_load=True))
+
+        # P2 #2: evaluate_pre_tool_use type hints resolve cleanly with zero NameError!
+        hints = typing.get_type_hints(evaluate_pre_tool_use)
+        self.assertIn("turn_tracker", hints)
+
+        # P2 #3: standards_plugins validates plugins/extensions/**/dev-lead-extension.json
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import standards_plugins  # noqa: E402
+
+        self.assertTrue(standards_plugins.check_plugin_manifests(REPO_ROOT).ok)
+        with tempfile.TemporaryDirectory(prefix="dl-p2-std-") as tmp:
+            fake_repo = Path(tmp).resolve()
+            bad_ext = fake_repo / "plugins" / "extensions" / "broken"
+            bad_ext.mkdir(parents=True)
+            (bad_ext / "entry.py").write_text("def other_fn(): pass\n", encoding="utf-8")
+            (bad_ext / "dev-lead-extension.json").write_text(
+                json.dumps({
+                    "manifestVersion": 1, "id": "ext.broken", "provides": ["sync"],
+                    "entryModule": "subprocess", "entry": "entry.py:missing_fn",
+                }),
+                encoding="utf-8",
+            )
+            bad_res = standards_plugins.check_plugin_manifests(fake_repo)
+            self.assertFalse(bad_res.ok)
+            joined = "\n".join(bad_res.errors)
+            self.assertIn("entryModule", joined)
+            self.assertIn("missing_fn", joined)
+
+        # P3: Windows MCP config entry aligns with hooks/mcp_runner.py
+        with mock.patch.object(mcp_config.os, "name", "nt"):
+            win_entry = mcp_config.build_mcp_server_entry(REPO_ROOT, Path("/tmp/dl-home"))
+        self.assertTrue(win_entry["args"][-1].endswith(os.path.join("hooks", "mcp_runner.py")))
 
 
 if __name__ == "__main__":

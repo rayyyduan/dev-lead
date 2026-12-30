@@ -15,7 +15,7 @@ from typing import Any, Callable, Protocol, runtime_checkable
 
 from core.errors import KernelError
 from core.runtime.base import ExecutionTarget, InvocationRequest, SubmissionReceipt
-from core.runtime.drivers import RuntimeManager
+from core.runtime.manager import RuntimeManager
 from core.schema import tx
 from core.store import get_instance
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home

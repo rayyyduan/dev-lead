@@ -30,6 +30,7 @@ from typing import Any, Iterator
 
 from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from .errors import classify_error_code
+from .extensions import create_turn_tracker
 from .gate import evaluate_pre_tool_use
 from .hook_dispatch import (
     format_core_pre_tool_output,
@@ -42,7 +43,6 @@ from .hook_dispatch import (
 )
 from .policy import evaluate_policy
 from .schema import open_db
-from .turn_guard import TurnBudgetTracker
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
@@ -430,6 +430,7 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         enable_wecom_http: bool | None = None,
         channel_deliverer: Any = None,
         hook_handler: Any = None,
+        turn_tracker: Any = None,
     ) -> None:
         self.home = resolve_home(home)
         self.home.mkdir(parents=True, exist_ok=True)
@@ -448,7 +449,7 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             self._count_lock = threading.Lock()
             self._env_lock = threading.Lock()
             self.db_pool = _SQLiteConnPool()
-            self.turn_tracker = TurnBudgetTracker()
+            self.turn_tracker = turn_tracker if turn_tracker is not None else create_turn_tracker()
             self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dev-lead-rpc")
 
             if self.socket_path.exists():
@@ -733,6 +734,8 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
         session_id = str(req.get("session_id") or "").strip()
         if not session_id:
             return {"ok": False, "errorCode": "INVALID_ARGS", "error": "session_id is required"}
+        if self.turn_tracker is None:
+            return {"ok": True, "result": {"enabled": False, "lead_name": lead_name, "session_id": session_id}}
         turn_key = str(req.get("turn_key") or "")
         is_review_turn = bool(req.get("is_review_turn", False))
         snap = self.turn_tracker.reset_turn(lead_name, session_id, turn_key, is_review_turn=is_review_turn)
@@ -741,6 +744,8 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
     def _op_turn_guard_status(self, req: dict[str, Any]) -> dict[str, Any]:
         lead_name = str(req.get("lead_name") or req.get("lead") or "").strip()
         session_id = str(req.get("session_id") or "").strip()
+        if self.turn_tracker is None:
+            return {"ok": True, "result": {"enabled": False, "trackedSessions": 0, "mode": "off"}}
         if not session_id:
             return {
                 "ok": True,

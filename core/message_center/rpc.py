@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from core.errors import ERROR_INVALID_ARGS, KernelError
-from core.runtime.drivers import RuntimeManager
+from core.runtime.manager import RuntimeManager
 from core.schema import open_db, tx
 from core.store import get_instance
 from core.store_comms import get_session_binding

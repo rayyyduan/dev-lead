@@ -247,7 +247,7 @@ def _notify_turn_guard_reset(
         if turn_tracker is not None:
             turn_tracker.reset_turn(lead, session_id, turn_key)
             return
-        from core.turn_guard import _DEFAULT_TRACKER
+        from plugins.extensions.recall.turn_guard import _DEFAULT_TRACKER
         _DEFAULT_TRACKER.reset_turn(lead, session_id, turn_key)
         sock_path = home / "dev-lead.sock"
         if sock_path.exists():
@@ -307,7 +307,7 @@ def _run_pre_turn_recall_and_guards(
 
     if ev.transcript_path:
         try:
-            from core.transcript_search import sync_transcript_file
+            from plugins.extensions.recall.transcript_search import sync_transcript_file
             sync_transcript_file(
                 conn,
                 harness=ev.harness,
@@ -325,7 +325,7 @@ def _run_pre_turn_recall_and_guards(
         return
 
     try:
-        from core.transcript_search import POINTER_TOKEN_BUDGET, precheck_recall
+        from plugins.extensions.recall.transcript_search import POINTER_TOKEN_BUDGET, precheck_recall
         recall = precheck_recall(
             conn,
             query_text,
@@ -690,8 +690,10 @@ def _is_security_block_exception(exc: BaseException) -> bool:
 
 
 def prewarm() -> None:
-    """Pre-import Layer 2 harness plugins and register their spec provider with `core.utils`."""
-    import plugins.harnesses as _harnesses  # noqa: F401
+    """Pre-import Layer 2 harness plugins and register harness/recall/sync providers with `core/`."""
+    from plugins.extensions import register_all_extensions
+
+    register_all_extensions()
 
 
 def _format_pre_tool_deny_fallback(reason: str, payload: Any = None, harness: str | None = None) -> dict[str, Any]:

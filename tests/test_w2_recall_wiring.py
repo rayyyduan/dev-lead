@@ -42,7 +42,7 @@ from core.memory_guard import (  # noqa: E402
 )
 from core.schema import open_db  # noqa: E402
 from core.store import create_task, list_outbox_events, upsert_instance  # noqa: E402
-from core.transcript_search import sync_transcript_file  # noqa: E402
+from plugins.extensions.recall import sync_transcript_file  # noqa: E402
 
 CLI_PY = REPO_ROOT / "core" / "cli.py"
 
@@ -434,18 +434,23 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
         self.assertTrue(pre["triggered"])
         self.assertIn("[dev-lead 历史线索]", pre["rendered"])
 
-        # 2. Lazy exports on `core`
+        # 2. Lazy exports on `core` (memory) and extension exports on `plugins.extensions.recall`
+        from plugins.extensions import recall as recall_ext
+
         for attr in (
             "forget_memory",
             "audit_memories",
             "validate_memory_write",
             "record_tombstone",
+        ):
+            self.assertTrue(callable(getattr(core, attr)), f"core.{attr} must be lazily exported")
+        for attr in (
             "sync_transcript_file",
             "search_transcripts",
             "read_transcript_context",
             "precheck_recall",
         ):
-            self.assertTrue(callable(getattr(core, attr)), f"core.{attr} must be lazily exported")
+            self.assertTrue(callable(getattr(recall_ext, attr)), f"plugins.extensions.recall.{attr} must be exported")
 
     def test_p1_1_mcp_null_and_non_bool_cannot_bypass_safe_defaults(self) -> None:
         from core.mcp_recall_tools import handle_recall_tool

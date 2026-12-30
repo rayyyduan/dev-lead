@@ -165,6 +165,17 @@ def doctor_plugins(
     finally:
         conn.close()
 
+    from .runner import get_extension_activation_errors
+
+    for ext_err in get_extension_activation_errors():
+        issues.append({
+            "severity": "warn",
+            "code": "extension_activation_failed",
+            "pluginId": ext_err.get("extensionId") or "",
+            "message": f"内置扩展激活失败（{ext_err.get('capability') or ''}）：{ext_err.get('error') or ''}",
+            "hint": "检查 plugins/extensions/*/dev-lead-extension.json 与入口模块完整性。",
+        })
+
     errors_cnt = sum(1 for i in issues if i["severity"] == "error")
     warns_cnt = sum(1 for i in issues if i["severity"] == "warn")
     healthy = errors_cnt == 0

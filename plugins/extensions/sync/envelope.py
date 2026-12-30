@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .utils import (
+from core.utils import (
     KERNEL_VERSION,
     SCHEMA_VERSION,
     is_valid_instance_name,

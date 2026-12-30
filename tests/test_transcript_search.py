@@ -12,7 +12,7 @@ from unittest import mock
 
 from core.schema import V7_FTS_DDL_STATEMENTS, open_db
 from core.schema_extensions import apply_v7_ddl
-from core.transcript_search import (
+from plugins.extensions.recall.transcript_search import (
     POINTER_TOKEN_BUDGET,
     RECALL_HEADER,
     _estimate_tokens,
@@ -152,7 +152,7 @@ class TestTranscriptSearch(unittest.TestCase):
             t_budget,
             [{"role": "user", "content": f"timed-{i}", "timestamp": 1766700000000 + i} for i in range(3)],
         )
-        with mock.patch("core.transcript_search.time.monotonic", side_effect=[100.0, 100.2, 100.3]):
+        with mock.patch("plugins.extensions.recall.transcript_search.time.monotonic", side_effect=[100.0, 100.2, 100.3]):
             t1 = sync_transcript_file(self.conn, harness="claude", session_id="s-time", file_path=t_budget, time_budget_ms=10)
         self.assertEqual(t1["budget_hit"], "time")
         self.assertEqual(t1["synced"], 1)

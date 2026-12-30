@@ -6,7 +6,7 @@ Enforces four non-bypassable invariants before tool execution:
      (when readonly-marked or DB-managed) and `<home>/dev-lead.db`.
   3. Cross-lead isolation: blocks reading/writing `<home>/<B>/` when bound to `<A>`
      (allowing shared/runtime home entries like `preferences.md`, `local.md`, `projects/`,
-     `machines/`, `*-inbound/`; meta-lead may read-only `reports/*.summary.md`).
+     `machines/`; meta-lead may read-only `reports/*.summary.md`).
   4. Active `ext_ref` anti-collision: blocks dispatching/writing an external ref currently
      actively owned by another lead, returning the exact `handoff` CLI hint.
 """
@@ -20,10 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from .errors import GateSecurityError
+from .extensions import get_default_turn_tracker
 from .projection import is_readonly_projection_file
 from .schema import open_db
 from .store import get_instance, get_owner, get_session_binding, list_tasks
-from .turn_guard import TurnBudgetTracker, _DEFAULT_TRACKER
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
@@ -246,7 +246,7 @@ def evaluate_pre_tool_use(
     *,
     conn: sqlite3.Connection | None = None,
     cwd: str = "",
-    turn_tracker: TurnBudgetTracker | None = None,
+    turn_tracker: Any = None,
     turn_key: str | None = None,
     is_review_turn: bool | None = None,
     turn_guard_mode: str | None = None,
@@ -453,11 +453,12 @@ def evaluate_pre_tool_use(
                 matched_rules=policy_res.get("matchedRules") or [],
             )
 
-        # Pure in-memory turn budget & first-lookup guard (zero DB writes, <0.1ms, Fail-Open).
+        # Optional in-memory turn budget & first-lookup guard (zero DB writes, <0.1ms, Fail-Open).
+        # Naturally skipped with zero coupling when no turn_guard extension is registered.
         turn_guard_res: dict[str, Any] | None = None
-        if bound_lead and sid:
+        tracker = turn_tracker if turn_tracker is not None else get_default_turn_tracker()
+        if bound_lead and sid and tracker is not None:
             try:
-                tracker = turn_tracker if turn_tracker is not None else _DEFAULT_TRACKER
                 turn_guard_res = tracker.check_pre_tool(
                     bound_lead,
                     sid,

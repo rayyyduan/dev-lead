@@ -14,8 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core import turn_guard  # noqa: E402
-from core.turn_guard import (  # noqa: E402
+from plugins.extensions.recall import turn_guard  # noqa: E402
+from plugins.extensions.recall.turn_guard import (  # noqa: E402
     ENV_TURN_GUARD_MODE,
     TurnBudgetTracker,
     check_silent_close,

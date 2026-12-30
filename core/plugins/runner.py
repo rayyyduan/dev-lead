@@ -13,6 +13,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -45,6 +46,9 @@ RESERVED_CLI_COMMANDS = CORE_RESERVED_COMMANDS
 
 _REGEX_CACHE: dict[str, re.Pattern[str]] = {}
 _MODULE_CACHE: dict[tuple[str, str], Any] = {}
+_ACTIVATION_LOCK = threading.RLock()
+_EXTENSION_ACTIVATION_ERRORS: list[dict[str, str]] = []
+_ALLOWED_EXTENSION_MODULE_RE = re.compile(r"^plugins\.(?:extensions|harnesses)(?:\.[a-z][a-z0-9_]*)*$")
 
 
 class _SafeFormatDict(dict):
@@ -166,13 +170,36 @@ def invoke_with_projected_kwargs(fn: Callable[..., Any], available: dict[str, An
     return fn(*pos_args, **kw_args)
 
 
-def _load_inproc_callable(record: dict[str, Any], default_names: tuple[str, ...]) -> Callable[..., Any]:
+def _load_inproc_module(
+    record: dict[str, Any],
+    *,
+    allowed_base_dir: Path | None = None,
+    forbid_symlinks: bool = False,
+) -> tuple[Any, str]:
     entry_spec = str(((record.get("manifest") or {}).get("runtime") or {}).get("entry") or "").strip()
     rel_file, func_name = entry_spec.split(":", 1) if ":" in entry_spec else (entry_spec, "")
-    root = Path(record["root_path"]).resolve()
+    raw_root = Path(record["root_path"])
+    if forbid_symlinks and raw_root.is_symlink():
+        raise PermissionError(f"拒绝符号链接插件根目录：{raw_root}")
+    root = raw_root.resolve()
+    if allowed_base_dir is not None:
+        base_resolved = allowed_base_dir.resolve()
+        if not root.is_relative_to(base_resolved):
+            raise PermissionError(f"插件根目录越界：{root}")
+    if forbid_symlinks:
+        rel_parts = Path(rel_file.strip().replace("\\", "/")).parts
+        if not rel_parts or any(part in ("", ".", "..") for part in rel_parts):
+            raise PermissionError(f"非法插件入口相对路径：{entry_spec}")
+        cur = root
+        for part in rel_parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise PermissionError(f"拒绝符号链接插件入口：{cur}")
     entry_path = (root / rel_file).resolve()
     if not entry_path.is_file() or not entry_path.is_relative_to(root):
         raise FileNotFoundError(f"插件入口文件不存在或越界：{entry_spec}")
+    if allowed_base_dir is not None and not entry_path.is_relative_to(allowed_base_dir.resolve()):
+        raise PermissionError(f"插件入口文件越出受控目录：{entry_path}")
 
     cache_key = (str(record["id"]), str(record.get("sha256") or entry_path.stat().st_mtime_ns))
     mod = _MODULE_CACHE.get(cache_key)
@@ -183,14 +210,103 @@ def _load_inproc_callable(record: dict[str, Any], default_names: tuple[str, ...]
             raise ImportError(f"无法加载插件模块：{entry_path}")
         mod = importlib.util.module_from_spec(spec)
         sys.modules[mod_name] = mod
-        spec.loader.exec_module(mod)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
         _MODULE_CACHE[cache_key] = mod
+    return mod, func_name
 
+
+def _load_inproc_callable(
+    record: dict[str, Any],
+    default_names: tuple[str, ...],
+    *,
+    allowed_base_dir: Path | None = None,
+    forbid_symlinks: bool = False,
+) -> Callable[..., Any]:
+    entry_spec = str(((record.get("manifest") or {}).get("runtime") or {}).get("entry") or "").strip()
+    mod, func_name = _load_inproc_module(
+        record,
+        allowed_base_dir=allowed_base_dir,
+        forbid_symlinks=forbid_symlinks,
+    )
     for cand in ([func_name] if func_name else list(default_names)):
         fn = getattr(mod, cand, None)
         if callable(fn):
             return fn
     raise AttributeError(f"插件入口 {entry_spec} 缺少可调用函数（期望：{func_name or '/'.join(default_names)}）")
+
+
+def _record_extension_error(capability: str, ext_id: str, error: str) -> None:
+    entry = {"capability": capability, "extensionId": ext_id, "error": error}
+    _EXTENSION_ACTIVATION_ERRORS.append(entry)
+    if len(_EXTENSION_ACTIVATION_ERRORS) > 64:
+        del _EXTENSION_ACTIVATION_ERRORS[:-64]
+    print(f"[dev-lead:extensions] activation failed ({capability}/{ext_id}): {error}", file=sys.stderr)
+
+
+def get_extension_activation_errors() -> list[dict[str, str]]:
+    """Return recent structured extension activation diagnostics."""
+    with _ACTIVATION_LOCK:
+        return [dict(item) for item in _EXTENSION_ACTIVATION_ERRORS]
+
+
+def clear_extension_activation_errors() -> None:
+    """Clear recorded extension activation diagnostics (primarily for isolated tests)."""
+    with _ACTIVATION_LOCK:
+        _EXTENSION_ACTIVATION_ERRORS.clear()
+
+
+def activate_extension_capability(
+    capability: str,
+    *,
+    extensions_dir: str | Path | None = None,
+) -> bool:
+    """Activate repository-controlled declarative extensions providing `capability`.
+
+    Does not keep a stale capability-activated cache so unregister -> auto_load always
+    re-invokes the idempotent cached module registration cleanly.
+    """
+    cap = str(capability or "").strip()
+    if not cap:
+        return False
+    with _ACTIVATION_LOCK:
+        from .registry import DEFAULT_EXTENSIONS_DIR, discover_extensions
+
+        target_base = Path(extensions_dir) if extensions_dir is not None else DEFAULT_EXTENSIONS_DIR
+        if target_base.is_symlink() or not target_base.is_dir():
+            return False
+        resolved_base = target_base.resolve()
+        diags: list[dict[str, str]] = []
+        discovered = discover_extensions(extensions_dir=resolved_base, diagnostics=diags)
+        for diag in diags:
+            _record_extension_error(cap, diag.get("path") or "unknown", diag.get("error") or "invalid manifest")
+
+        activated = False
+        for ext in discovered:
+            if cap not in ext.get("provides", ()):
+                continue
+            ext_id = str(ext.get("id") or "unknown")
+            entry_mod = str(ext.get("entry_module") or "").strip()
+            if not _ALLOWED_EXTENSION_MODULE_RE.match(entry_mod):
+                _record_extension_error(cap, ext_id, f"entryModule outside allowlist: {entry_mod!r}")
+                continue
+            try:
+                fn = _load_inproc_callable(
+                    ext,
+                    ("register_extension", "register"),
+                    allowed_base_dir=resolved_base,
+                    forbid_symlinks=True,
+                )
+                fn()
+                activated = True
+            except Exception as exc:
+                _record_extension_error(cap, ext_id, f"{type(exc).__name__}: {exc}")
+                continue
+
+        return activated
 
 
 def run_inproc_python(
@@ -395,7 +511,10 @@ __all__ = [
     "CORE_RESERVED_COMMANDS", "MAX_REGEX_INPUT_CHARS", "MAX_STDOUT_BYTES",
     "MAX_SYNC_STDOUT_BYTES", "PluginReadView", "RESERVED_CLI_COMMANDS",
     "SAFE_BASE_ENV_KEYS", "WorkspaceTrustError",
-    "build_sanitized_env", "evaluate_declarative_rules", "evaluate_plugin_gates",
+    "activate_extension_capability",
+    "build_sanitized_env", "clear_extension_activation_errors",
+    "evaluate_declarative_rules", "evaluate_plugin_gates",
+    "get_extension_activation_errors",
     "invoke_with_projected_kwargs", "matches_pre_tool_filter",
     "run_cli_extension_command", "run_inproc_python", "run_subprocess_stdio",
     "verify_workspace_trust",

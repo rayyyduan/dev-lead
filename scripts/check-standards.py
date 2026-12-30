@@ -122,6 +122,7 @@ FILE_SIZE_SCAN_GLOBS: tuple[str, ...] = (
     "core/plugins/**/*.py",
     "hooks/**/*.py",
     "plugins/harnesses/**/*.py",
+    "plugins/extensions/**/*.py",
     "plugins/builtin/**/*.py",
     "plugins/examples/**/*.py",
     "scripts/**/*.py",

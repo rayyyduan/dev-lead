@@ -350,11 +350,12 @@ def run_plugin_action(
 
         sync_backends = ((rec.get("manifest") or {}).get("contributes") or {}).get("syncBackends") or []
         if clean_action == "sync_now" and sync_backends:
-            from core.sync import sync_now as run_sync_now
+            from core.extensions import require_sync_provider
 
+            sync_provider = require_sync_provider()
             conn.close()
             conn = None  # type: ignore[assignment]
-            sync_res = run_sync_now(home_path, backend_id=str(rec["id"]))
+            sync_res = sync_provider.sync_now(home_path, backend_id=str(rec["id"]))
             return {
                 "ok": True, "pluginId": plugin_id, "action": clean_action,
                 "result": sync_res, "effects": {"applied": {}, "denied": [], "ignored": []},

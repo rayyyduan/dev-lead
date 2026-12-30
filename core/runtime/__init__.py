@@ -1,4 +1,4 @@
-"""Equal multi-harness RuntimeDriver abstraction and RuntimeManager."""
+"""Host-agnostic RuntimeDriver contracts, driver registration API, and RuntimeManager."""
 
 from .base import (
     CancellationReceipt,
@@ -14,22 +14,15 @@ from .base import (
     SessionRef,
     SessionState,
     SubmissionReceipt,
+    clear_registered_runtime_drivers,
+    get_registered_runtime_drivers,
+    register_runtime_driver,
+    unregister_runtime_driver,
 )
-from .drivers import (
-    AntigravityRemoteDriver,
-    ClaudeCLIDriver,
-    CodexCLIDriver,
-    CursorHookDriver,
-    RuntimeManager,
-    SubprocessRunner,
-)
+from .manager import RuntimeManager
 
 __all__ = [
-    "AntigravityRemoteDriver",
     "CancellationReceipt",
-    "ClaudeCLIDriver",
-    "CodexCLIDriver",
-    "CursorHookDriver",
     "DEFAULT_HEARTBEAT_INTERVAL_MS",
     "DEFAULT_RUNTIME_LEASE_TTL_MS",
     "ExecutionTarget",
@@ -43,5 +36,8 @@ __all__ = [
     "SessionRef",
     "SessionState",
     "SubmissionReceipt",
-    "SubprocessRunner",
+    "clear_registered_runtime_drivers",
+    "get_registered_runtime_drivers",
+    "register_runtime_driver",
+    "unregister_runtime_driver",
 ]

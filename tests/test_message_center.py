@@ -50,16 +50,18 @@ from core.message_center.store import (
     transition_delivery,
 )
 from core.runtime import (
-    AntigravityRemoteDriver,
-    ClaudeCLIDriver,
-    CodexCLIDriver,
-    CursorHookDriver,
     ExecutionTarget,
     InvocationStatus,
     RuntimeDriver,
     RuntimeManager,
     SessionRef,
     SubmissionReceipt,
+)
+from plugins.harnesses.runtime_drivers import (
+    AntigravityRemoteDriver,
+    ClaudeCLIDriver,
+    CodexCLIDriver,
+    CursorHookDriver,
 )
 from core.schema import (
     CORE_DDL_STATEMENTS,
@@ -1929,6 +1931,38 @@ class TestReviewFixRegressions(unittest.TestCase):
         after_disable = discover_http_channel_bridges(self.home)
         self.assertNotIn("builtin.wecom-notifier", [b.plugin_id for b in after_disable])
         self.assertEqual([b.plugin_id for b in after_disable], ["acme.alpha-bridge"])
+
+    def test_runtime_driver_registration_is_pure_dependency_inversion(self) -> None:
+        from core.runtime.base import (
+            clear_registered_runtime_drivers,
+            get_registered_runtime_drivers,
+            register_runtime_driver,
+            unregister_runtime_driver,
+        )
+        from plugins.harnesses.runtime_drivers import register_builtin_runtime_drivers
+
+        saved = get_registered_runtime_drivers()
+        try:
+            clear_registered_runtime_drivers()
+            self.assertEqual(get_registered_runtime_drivers(), {})
+            empty_mgr = RuntimeManager(auto_discover=False)
+            self.assertEqual(empty_mgr.list_drivers(), {})
+
+            register_runtime_driver("cursor", CursorHookDriver)
+            self.assertEqual(set(get_registered_runtime_drivers().keys()), {"cursor"})
+            partial_mgr = RuntimeManager(auto_discover=False)
+            self.assertEqual(set(partial_mgr.list_drivers().keys()), {"cursor"})
+
+            self.assertTrue(unregister_runtime_driver("cursor"))
+            self.assertEqual(get_registered_runtime_drivers(), {})
+
+            register_builtin_runtime_drivers()
+            full_mgr = RuntimeManager(auto_discover=False)
+            self.assertEqual(set(full_mgr.list_drivers().keys()), {"antigravity", "claude", "codex", "cursor"})
+        finally:
+            clear_registered_runtime_drivers()
+            for hid, drv_cls in saved.items():
+                register_runtime_driver(hid, drv_cls)
 
 
 if __name__ == "__main__":

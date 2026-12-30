@@ -137,7 +137,7 @@ def handle_core_hook_fallback(
             if not lead:
                 row = rconn.execute("SELECT name FROM instances WHERE owner_session = ? LIMIT 1", (sid,)).fetchone()
                 lead = str(row["name"]) if row is not None else ""
-            if lead:
+            if lead and turn_tracker is not None:
                 tk = str(payload.get("turn_id") or payload.get("lastUserInput") or payload.get("prompt") or "")[:64]
                 turn_tracker.reset_turn(lead, sid, tk)
     return {}

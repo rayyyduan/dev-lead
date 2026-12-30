@@ -40,7 +40,7 @@ from core.plugins import (  # noqa: E402
     trigger_async_pump,
 )
 from core.plugins.pump import _acquire_pump_lock, _release_pump_lock  # noqa: E402
-from core.sync_envelope import (  # noqa: E402
+from plugins.extensions.sync.envelope import (  # noqa: E402
     portable_instance_view,
     portable_task_view,
     sanitize_inbox_meta,

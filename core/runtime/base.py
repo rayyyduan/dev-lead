@@ -518,6 +518,38 @@ class RuntimeRegistry:
             return eligible[0]
 
 
+_DRIVER_REGISTRY_LOCK = threading.RLock()
+_REGISTERED_RUNTIME_DRIVERS: dict[str, Any] = {}
+
+
+def register_runtime_driver(harness_id: str, driver_cls: Any) -> None:
+    """Register a host RuntimeDriver class/factory for `harness_id` (Layer 2 -> Layer 1)."""
+    key = normalize_harness(harness_id)
+    if not key:
+        raise ValueError("harness_id must be non-empty")
+    with _DRIVER_REGISTRY_LOCK:
+        _REGISTERED_RUNTIME_DRIVERS[key] = driver_cls
+
+
+def unregister_runtime_driver(harness_id: str) -> bool:
+    """Remove a previously registered RuntimeDriver class/factory."""
+    key = normalize_harness(harness_id)
+    with _DRIVER_REGISTRY_LOCK:
+        return _REGISTERED_RUNTIME_DRIVERS.pop(key, None) is not None
+
+
+def get_registered_runtime_drivers() -> dict[str, Any]:
+    """Return a shallow copy of registered `{harness_id: driver_cls_or_factory}` mappings."""
+    with _DRIVER_REGISTRY_LOCK:
+        return dict(_REGISTERED_RUNTIME_DRIVERS)
+
+
+def clear_registered_runtime_drivers() -> None:
+    """Clear all registered RuntimeDriver classes (primarily for isolated tests)."""
+    with _DRIVER_REGISTRY_LOCK:
+        _REGISTERED_RUNTIME_DRIVERS.clear()
+
+
 __all__ = [
     "CancellationReceipt",
     "DEFAULT_HEARTBEAT_INTERVAL_MS",
@@ -532,4 +564,8 @@ __all__ = [
     "SessionRef",
     "SessionState",
     "SubmissionReceipt",
+    "clear_registered_runtime_drivers",
+    "get_registered_runtime_drivers",
+    "register_runtime_driver",
+    "unregister_runtime_driver",
 ]

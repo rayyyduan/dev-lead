@@ -64,15 +64,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "record_tombstone": (".memory_guard", "record_tombstone"),
     "redact_sensitive_text": (".memory_guard", "redact_sensitive_text"),
     "validate_memory_write": (".memory_guard", "validate_memory_write"),
-    # transcript_search
-    "extract_date_window": (".transcript_search", "extract_date_window"),
-    "extract_query_terms": (".transcript_search", "extract_query_terms"),
-    "parse_local_date_ms": (".transcript_search", "parse_local_date_ms"),
-    "precheck_recall": (".transcript_search", "precheck_recall"),
-    "read_transcript_context": (".transcript_search", "read_transcript_context"),
-    "render_recall_pointers": (".transcript_search", "render_recall_pointers"),
-    "search_transcripts": (".transcript_search", "search_transcripts"),
-    "sync_transcript_file": (".transcript_search", "sync_transcript_file"),
     # policy
     "POLICY_ACTIONS": (".policy", "POLICY_ACTIONS"),
     "evaluate_policy": (".policy", "evaluate_policy"),
@@ -86,12 +77,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "serve_forever": (".service", "serve_forever"),
     "socket_path_for": (".service", "socket_path_for"),
     "stop_service": (".service", "stop_service"),
-    # sessions_pa
-    "archive_done_sessions": (".sessions_pa", "archive_done_sessions"),
-    "call_conversation_service": (".sessions_pa", "call_conversation_service"),
-    "handoff_session": (".sessions_pa", "handoff_session"),
-    "list_host_conversations": (".sessions_pa", "list_host_conversations"),
-    "list_sessions_panorama": (".sessions_pa", "list_sessions_panorama"),
     # projection
     "is_readonly_projection_file": (".projection", "is_readonly_projection_file"),
     "render_state_markdown": (".projection", "render_state_markdown"),
@@ -191,17 +176,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "process_hub_event_for_notifications": (".notifications", "process_hub_event_for_notifications"),
     "record_notification": (".notifications", "record_notification"),
     "withdraw_notifications": (".notifications", "withdraw_notifications"),
-    # sync
-    "ENVELOPE_VERSION": (".sync", "ENVELOPE_VERSION"),
-    "SyncEnvelopeError": (".sync", "SyncEnvelopeError"),
-    "SyncIntegrityError": (".sync", "SyncIntegrityError"),
-    "SyncVersionError": (".sync", "SyncVersionError"),
-    "apply_remote_snapshot": (".sync", "apply_remote_snapshot"),
-    "backup_db_pre_sync": (".sync", "backup_db_pre_sync"),
-    "export_snapshot": (".sync", "export_snapshot"),
-    "export_snapshot_to_file": (".sync", "export_snapshot_to_file"),
-    "import_snapshot_from_file": (".sync", "import_snapshot_from_file"),
-    "validate_envelope": (".sync", "validate_envelope"),
     # watchdog
     "emit_stalled_task_events": (".watchdog", "emit_stalled_task_events"),
     "evaluate_instance_health": (".watchdog", "evaluate_instance_health"),

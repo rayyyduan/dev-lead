@@ -10,17 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .sync import (
-    configure_sync_backend,
-    export_snapshot_to_file,
-    get_sync_status,
-    import_snapshot_from_file,
-    list_sync_backends,
-    probe_sync,
-    pull_sync,
-    push_sync,
-    sync_now,
-)
+from .extensions import require_sync_provider
 
 
 def _parse_set_value(raw: str) -> Any:
@@ -110,33 +100,34 @@ def register_sync_subparser(
 
 def handle_sync_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     """Dispatch `core/cli.py sync <action>` commands."""
+    sync = require_sync_provider()
     action = str(getattr(args, "sync_action", "") or "")
     if action == "backends":
-        return list_sync_backends(home, builtin_dir=args.builtin_dir, workspace=args.workspace)
+        return sync.list_sync_backends(home, builtin_dir=args.builtin_dir, workspace=args.workspace)
     if action == "status":
-        return get_sync_status(home)
+        return sync.get_sync_status(home)
     if action == "configure":
         if args.disable:
-            return configure_sync_backend(home, disable=True)
+            return sync.configure_sync_backend(home, disable=True)
         if not str(args.backend or "").strip():
             raise ValueError("缺少必填参数：--backend <插件ID或后端ID>（若要停用同步，请传 --disable）")
         cfg = _parse_configure_dict(args.config_json, args.set_items)
-        return configure_sync_backend(
+        return sync.configure_sync_backend(
             home, backend=args.backend, config=cfg,
             builtin_dir=args.builtin_dir, workspace=args.workspace,
         )
     if action == "probe":
-        return probe_sync(home, backend=args.backend)
+        return sync.probe_sync(home, backend=args.backend)
     if action == "pull":
-        return pull_sync(home, backend=args.backend, dry_run=bool(args.dry_run))
+        return sync.pull_sync(home, backend=args.backend, dry_run=bool(args.dry_run))
     if action == "push":
-        return push_sync(home, backend=args.backend, dry_run=bool(args.dry_run), message=str(args.message or ""))
+        return sync.push_sync(home, backend=args.backend, dry_run=bool(args.dry_run), message=str(args.message or ""))
     if action == "now":
-        return sync_now(home, backend=args.backend, dry_run=bool(args.dry_run), message=str(args.message or ""))
+        return sync.sync_now(home, backend=args.backend, dry_run=bool(args.dry_run), message=str(args.message or ""))
     if action == "export":
-        return export_snapshot_to_file(home, args.out_path)
+        return sync.export_snapshot_to_file(home, args.out_path)
     if action == "import":
-        return import_snapshot_from_file(home, args.in_path, dry_run=bool(args.dry_run))
+        return sync.import_snapshot_from_file(home, args.in_path, dry_run=bool(args.dry_run))
     raise ValueError(f"Unknown sync action: {action}")
 
 

@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
 import core  # noqa: E402
 from core.mcp_server import DevLeadMCPServer, SUPPORTED_PROTOCOL_VERSIONS, TOOLS  # noqa: E402
 from core.service import DevLeadServiceServer  # noqa: E402
-from core.sessions_pa import (  # noqa: E402
+from plugins.harnesses.antigravity_sessions import (  # noqa: E402
     CONVERSATION_SERVICE_PREFIX,
     archive_done_sessions,
     handoff_session,

@@ -37,9 +37,8 @@ if str(REPO_ROOT) not in sys.path:
 import core  # noqa: E402
 from core.plugins.effects import PluginReadView  # noqa: E402
 from core.schema import CORE_DDL_STATEMENTS, PLUGIN_DDL_STATEMENTS  # noqa: E402
-from core.sync_envelope import build_envelope  # noqa: E402
-from core.sync_merge import merge_snapshots  # noqa: E402
 from hooks import messages as hm  # noqa: E402
+from plugins.extensions.sync import apply_remote_snapshot, build_envelope, export_snapshot, merge_snapshots  # noqa: E402
 
 
 def _load_module(name: str, path: Path):
@@ -427,7 +426,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
         conn_a = core.open_db(self.home_a)
         try:
             core.upsert_instance(conn_a, self.home_a, "alpha", scope="后端", rules_md="专注 API 兼容审查", updated_at_ms=2000)
-            env_a = core.export_snapshot(conn_a, self.home_a, now_ms_val=3000)
+            env_a = export_snapshot(conn_a, self.home_a, now_ms_val=3000)
         finally:
             conn_a.close()
 
@@ -439,7 +438,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
         # Machine B pulls snapshot and receives `rules_md` + projected `state.md`.
         conn_b = core.open_db(self.home_b)
         try:
-            res_b = core.apply_remote_snapshot(conn_b, self.home_b, env_a, now_ms_val=4000)
+            res_b = apply_remote_snapshot(conn_b, self.home_b, env_a, now_ms_val=4000)
             self.assertTrue(res_b["ok"])
             inst_b = core.get_instance(conn_b, "alpha")
             assert inst_b is not None
@@ -463,7 +462,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
                 source_host_id="host-legacy",
                 exported_at_ms=9000,
             )
-            local_snap = core.export_snapshot(conn_b, self.home_b, now_ms_val=9500)
+            local_snap = export_snapshot(conn_b, self.home_b, now_ms_val=9500)
             plan = merge_snapshots(
                 {
                     "instances": [inst_b], "tasks": [], "decisions": [],
@@ -478,7 +477,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
             self.assertEqual(plan["instances"]["alpha"]["rules_md"], "专注 API 兼容审查")
 
             # Also verify via apply_remote_snapshot end-to-end: legacy remote updates scope without erasing rules_md.
-            core.apply_remote_snapshot(conn_b, self.home_b, legacy_remote, now_ms_val=9600)
+            apply_remote_snapshot(conn_b, self.home_b, legacy_remote, now_ms_val=9600)
             inst_after_legacy = core.get_instance(conn_b, "alpha")
             assert inst_after_legacy is not None
             self.assertEqual(inst_after_legacy["scope"], "后端与网关")
@@ -502,7 +501,7 @@ class TestSchemaV3CliSyncAndStandards(unittest.TestCase):
                 source_host_id="host-v3",
                 exported_at_ms=12000,
             )
-            core.apply_remote_snapshot(conn_b, self.home_b, clear_remote, now_ms_val=12100)
+            apply_remote_snapshot(conn_b, self.home_b, clear_remote, now_ms_val=12100)
             inst_cleared = core.get_instance(conn_b, "alpha")
             assert inst_cleared is not None
             self.assertEqual(inst_cleared["rules_md"], "")

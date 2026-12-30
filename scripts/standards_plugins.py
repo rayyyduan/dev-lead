@@ -5,6 +5,7 @@ Zero external dependencies — Python 3.12 standard library only.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -17,10 +18,15 @@ PLUGIN_MANIFEST_SCAN_GLOBS: tuple[str, ...] = (
     "plugins/examples/**/dev-lead-plugin.json",
     ".dev-lead/plugins/**/dev-lead-plugin.json",
 )
+EXTENSION_MANIFEST_SCAN_GLOB = "plugins/extensions/**/dev-lead-extension.json"
 
 _EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules"})
 _SYNC_BACKEND_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_EXT_ID_RE = re.compile(r"^ext\.[a-z][a-z0-9._-]{0,63}$")
+_EXT_CAP_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_EXT_FUNC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXT_MODULE_RE = re.compile(r"^plugins\.(?:extensions|harnesses)(?:\.[a-z][a-z0-9_]*)*$")
 
 
 def _load_manifest_parser():
@@ -86,8 +92,119 @@ def _iter_plugin_manifests(repo_root: Path) -> list[tuple[str, Path]]:
     return targets
 
 
+def _iter_extension_manifests(repo_root: Path) -> list[tuple[str, Path]]:
+    targets: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for path in sorted(repo_root.glob(EXTENSION_MANIFEST_SCAN_GLOB)):
+        try:
+            rel = path.relative_to(repo_root)
+        except ValueError:
+            continue
+        if any(part in _EXCLUDED_PARTS for part in rel.parts):
+            continue
+        rel_posix = rel.as_posix()
+        if rel_posix not in seen:
+            seen.add(rel_posix)
+            targets.append((rel_posix, path))
+    targets.sort(key=lambda item: item[0])
+    return targets
+
+
+def _validate_extension_manifests(repo_root: Path, errors: list[str]) -> int:
+    ext_root = (repo_root / "plugins" / "extensions").resolve()
+    targets = _iter_extension_manifests(repo_root)
+    seen_ids: dict[str, str] = {}
+
+    for rel_posix, abs_path in targets:
+        if abs_path.is_symlink() or abs_path.parent.is_symlink():
+            errors.append(f"{rel_posix}: symlinked extension manifest or directory is forbidden")
+            continue
+        ext_dir = abs_path.parent.resolve()
+        if not ext_dir.is_relative_to(ext_root):
+            errors.append(f"{rel_posix}: extension directory escapes plugins/extensions/")
+            continue
+        try:
+            raw = json.loads(abs_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{rel_posix}: failed to parse JSON: {exc}")
+            continue
+        if not isinstance(raw, dict):
+            errors.append(f"{rel_posix}: extension manifest must be a JSON object")
+            continue
+
+        mv = raw.get("manifestVersion")
+        if isinstance(mv, bool) or mv != 1:
+            errors.append(f"{rel_posix}: manifestVersion must be 1 (got {mv!r})")
+
+        ext_id = str(raw.get("id") or "").strip()
+        if not _EXT_ID_RE.match(ext_id):
+            errors.append(f"{rel_posix}: invalid extension id {ext_id!r} (expected 'ext.<slug>')")
+        elif ext_id in seen_ids:
+            errors.append(f"{rel_posix}: duplicate extension id {ext_id!r} (already in {seen_ids[ext_id]})")
+        else:
+            seen_ids[ext_id] = rel_posix
+
+        provides = raw.get("provides")
+        if not isinstance(provides, list) or not provides or not all(
+            isinstance(p, str) and _EXT_CAP_RE.match(p.strip()) for p in provides
+        ):
+            errors.append(f"{rel_posix}: provides must be a non-empty array of valid capability names")
+
+        entry_mod = str(raw.get("entryModule") or "").strip()
+        if not _EXT_MODULE_RE.match(entry_mod):
+            errors.append(
+                f"{rel_posix}: entryModule {entry_mod!r} must be under plugins.extensions.* or plugins.harnesses.*"
+            )
+
+        entry = str(raw.get("entry") or "").strip()
+        if ":" not in entry:
+            errors.append(f"{rel_posix}: entry {entry!r} must use '<rel_file.py>:<func_name>' format")
+            continue
+        rel_file, func_name = entry.split(":", 1)
+        rel_clean = rel_file.strip().replace("\\", "/")
+        func_clean = func_name.strip()
+        rel_parts = Path(rel_clean).parts
+        if not rel_clean.endswith(".py") or rel_clean.startswith("/") or any(p in ("", ".", "..") for p in rel_parts):
+            errors.append(f"{rel_posix}: invalid entry file path {entry!r}")
+            continue
+        if not _EXT_FUNC_RE.match(func_clean):
+            errors.append(f"{rel_posix}: invalid entry callable name {func_clean!r}")
+            continue
+
+        cur = abs_path.parent
+        symlink_hit = False
+        for part in rel_parts:
+            cur = cur / part
+            if cur.is_symlink():
+                errors.append(f"{rel_posix}: symlinked entry path {cur.name!r} is forbidden")
+                symlink_hit = True
+                break
+        if symlink_hit:
+            continue
+
+        entry_path = cur.resolve()
+        if not entry_path.is_relative_to(ext_dir) or not entry_path.is_relative_to(ext_root) or not entry_path.is_file():
+            errors.append(f"{rel_posix}: entry {entry!r} does not exist inside {abs_path.parent.name}/")
+            continue
+
+        try:
+            tree = ast.parse(entry_path.read_text(encoding="utf-8"), filename=str(entry_path))
+        except (OSError, SyntaxError) as exc:
+            errors.append(f"{rel_posix}: failed to parse entry file {rel_clean!r}: {exc}")
+            continue
+        defined = {
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        if func_clean not in defined:
+            errors.append(f"{rel_posix}: entry callable {func_clean!r} not defined in {rel_clean}")
+
+    return len(targets)
+
+
 def check_plugin_manifests(repo_root: Path) -> CheckResult:
-    """Validate every `dev-lead-plugin.json` manifest in the repository."""
+    """Validate every `dev-lead-plugin.json` and `dev-lead-extension.json` manifest in the repository."""
     result = CheckResult(name="plugin-manifests")
     ManifestError, parse_manifest = _load_manifest_parser()
     targets = _iter_plugin_manifests(repo_root)
@@ -129,8 +246,10 @@ def check_plugin_manifests(repo_root: Path) -> CheckResult:
 
         _validate_sync_backends(rel_posix, manifest.contributes, result.errors)
 
+    ext_count = _validate_extension_manifests(repo_root, result.errors)
+
     if result.ok:
-        result.detail = f"{len(targets)} plugin manifest(s) validated"
+        result.detail = f"{len(targets)} plugin manifest(s) and {ext_count} extension manifest(s) validated"
     return result
 
 
@@ -172,4 +291,9 @@ def check_plugin_min_kernel_versions(repo_root: Path, kernel_version: str) -> tu
     return checked, errors
 
 
-__all__ = ["PLUGIN_MANIFEST_SCAN_GLOBS", "check_plugin_manifests", "check_plugin_min_kernel_versions"]
+__all__ = [
+    "EXTENSION_MANIFEST_SCAN_GLOB",
+    "PLUGIN_MANIFEST_SCAN_GLOBS",
+    "check_plugin_manifests",
+    "check_plugin_min_kernel_versions",
+]

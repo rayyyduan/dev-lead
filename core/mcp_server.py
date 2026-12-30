@@ -32,6 +32,7 @@ if __package__ in (None, ""):
 from .cli_handlers import _cmd_doctor
 from .context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
+from .extensions import DEFAULT_IDLE_MINUTES, require_session_provider
 from .mcp_message_tools import MESSAGE_TOOL_NAMES, handle_message_tool
 from .mcp_recall_tools import RECALL_TOOL_NAMES, handle_recall_tool
 from .mcp_tools import (
@@ -47,12 +48,6 @@ from .mcp_tools import (
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, add_memory, search_memories, supersede_memory
 from .schema import open_db
 from .service import send_service_request, socket_path_for
-from .sessions_pa import (
-    DEFAULT_IDLE_MINUTES,
-    archive_done_sessions,
-    handoff_session,
-    list_sessions_panorama,
-)
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
 from .store import (
     complete_task,
@@ -560,6 +555,7 @@ class DevLeadMCPServer:
         return res
 
     def _tool_sessions(self, args: dict[str, Any]) -> dict[str, Any]:
+        provider = require_session_provider()
         action = str(args["action"]).strip()
         lead = str(args.get("lead") or "").strip()
         dry_run = bool(args.get("dry_run", True))
@@ -570,19 +566,19 @@ class DevLeadMCPServer:
         conn = open_db(self.home)
         try:
             if action == "list":
-                return list_sessions_panorama(
+                return provider.list_sessions_panorama(
                     conn, self.home, lead_name=lead, idle_minutes=idle_minutes,
                     stall_minutes=stall_minutes, include_archived=include_archived,
                 )
             if action == "handoff":
-                return handoff_session(
+                return provider.handoff_session(
                     conn, self.home, lead_name=lead, dry_run=dry_run,
                     old_session_id=str(args.get("old_session_id") or "").strip(),
                     model=str(args.get("model") or "").strip(),
                     project_id=str(args.get("project_id") or "").strip(),
                     token_budget=int(args.get("budget") or DEFAULT_TOKEN_BUDGET),
                 )
-            return archive_done_sessions(conn, self.home, lead_name=lead, idle_minutes=idle_minutes, dry_run=dry_run)
+            return provider.archive_done_sessions(conn, self.home, lead_name=lead, idle_minutes=idle_minutes, dry_run=dry_run)
         finally:
             conn.close()
 

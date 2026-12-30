@@ -17,9 +17,9 @@ import os
 from typing import Any, Mapping
 
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
+from .extensions import require_recall_provider
 from .memory_guard import redact_sensitive_text
 from .schema import open_db
-from .transcript_search import read_transcript_context, search_transcripts
 
 RECALL_TOOL_NAMES: tuple[str, ...] = (
     "devlead_transcript_search",
@@ -146,10 +146,11 @@ def _handle_transcript_search(server: Any, args: dict[str, Any]) -> dict[str, An
     if exclude_current and not session_id:
         exclude_sid = _resolve_current_session_id(server, args)
 
+    recall = require_recall_provider()
     conn = open_db(server.home)
     try:
         try:
-            res = search_transcripts(
+            res = recall.search_transcripts(
                 conn,
                 query=str(args.get("query") or ""),
                 lead_name=str(args.get("lead") or "").strip(),
@@ -178,9 +179,10 @@ def _handle_transcript_read(server: Any, args: dict[str, Any]) -> dict[str, Any]
     max_chars = int(args.get("max_chars") if args.get("max_chars") is not None else 2400)
     harness = str(args.get("harness") or "").strip() or None
 
+    recall = require_recall_provider()
     conn = open_db(server.home)
     try:
-        res = read_transcript_context(
+        res = recall.read_transcript_context(
             conn,
             session_id=session_id,
             seq=seq,

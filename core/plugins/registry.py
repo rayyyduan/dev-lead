@@ -5,6 +5,8 @@ Zero external dependencies — Python 3.12 standard library only.
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
@@ -22,8 +24,14 @@ from .store import (
 )
 
 DEFAULT_BUILTIN_PLUGINS_DIR = Path(__file__).resolve().parent.parent.parent / "plugins" / "builtin"
+DEFAULT_EXTENSIONS_DIR = DEFAULT_BUILTIN_PLUGINS_DIR.parent / "extensions"
+EXTENSION_MANIFEST_FILENAME = "dev-lead-extension.json"
 BUILTIN_NAMESPACE_PREFIX = "builtin."
 _IGNORED_DIR_NAMES = frozenset({"__pycache__", ".git"})
+_EXTENSION_ID_RE = re.compile(r"^ext\.[a-z][a-z0-9._-]{0,63}$")
+_EXTENSION_CAP_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_EXTENSION_FUNC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXTENSION_MODULE_ALLOWLIST_RE = re.compile(r"^plugins\.(?:extensions|harnesses)(?:\.[a-z][a-z0-9_]*)*$")
 
 
 def _scan_layer_dir(layer: str, base_dir: Path) -> tuple[list[tuple[PluginManifest, Path, str]], list[dict[str, str]]]:
@@ -316,6 +324,125 @@ def enable_plugin(
         conn.close()
 
 
+def _is_safe_extension_entry(base_dir: Path, child_dir: Path, entry_spec: str) -> tuple[bool, str]:
+    """Validate `entry` (`rel_file.py:func`) without following symlinks or escaping `base_dir`/`child_dir`."""
+    if ":" not in entry_spec:
+        return False, "entry must use '<rel_file.py>:<func_name>' format"
+    rel_file, func_name = entry_spec.split(":", 1)
+    rel_clean = rel_file.strip().replace("\\", "/")
+    func_clean = func_name.strip()
+    if not rel_clean or not rel_clean.endswith(".py") or rel_clean.startswith("/"):
+        return False, f"invalid entry file path: {entry_spec!r}"
+    if not _EXTENSION_FUNC_RE.match(func_clean):
+        return False, f"invalid entry callable name: {func_clean!r}"
+    rel_parts = Path(rel_clean).parts
+    if not rel_parts or any(part in ("", ".", "..") for part in rel_parts):
+        return False, f"unsafe relative entry path: {entry_spec!r}"
+    cur = child_dir
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return False, f"symlink rejected in extension entry path: {cur}"
+    if not cur.is_file():
+        return False, f"extension entry file missing: {cur}"
+    resolved = cur.resolve()
+    child_resolved = child_dir.resolve()
+    if not resolved.is_relative_to(child_resolved) or not resolved.is_relative_to(base_dir):
+        return False, f"extension entry path escapes allowed root: {resolved}"
+    return True, ""
+
+
+def discover_extensions(
+    *,
+    extensions_dir: str | Path | None = None,
+    diagnostics: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Discover builtin declarative extension descriptors (`dev-lead-extension.json`).
+
+    Strictly refuses symlinked directories/manifests/entries, path traversal outside the
+    repository-controlled extensions root, and `entryModule` values outside the allowlist.
+    Never reads external paths from environment variables.
+    """
+    raw_base = Path(extensions_dir) if extensions_dir is not None else DEFAULT_EXTENSIONS_DIR
+    if raw_base.is_symlink() or not raw_base.is_dir():
+        return []
+    base_dir = raw_base.resolve()
+    found: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _record_diag(path: Path, reason: str) -> None:
+        if diagnostics is not None:
+            diagnostics.append({"path": str(path), "error": reason})
+
+    for child in sorted(base_dir.iterdir(), key=lambda p: p.name):
+        if child.name in _IGNORED_DIR_NAMES or child.name.startswith("."):
+            continue
+        if child.is_symlink():
+            _record_diag(child, "symlinked extension directory rejected")
+            continue
+        if not child.is_dir():
+            continue
+        child_root = child.resolve()
+        if not child_root.is_relative_to(base_dir):
+            _record_diag(child, "extension directory escapes base_dir")
+            continue
+        manifest_path = child / EXTENSION_MANIFEST_FILENAME
+        if manifest_path.is_symlink():
+            _record_diag(manifest_path, "symlinked extension manifest rejected")
+            continue
+        if not manifest_path.is_file():
+            continue
+        if not manifest_path.resolve().is_relative_to(child_root):
+            _record_diag(manifest_path, "extension manifest escapes extension directory")
+            continue
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            _record_diag(manifest_path, f"invalid JSON: {exc}")
+            continue
+        if not isinstance(raw, dict):
+            _record_diag(manifest_path, "extension manifest must be a JSON object")
+            continue
+        mv = raw.get("manifestVersion")
+        if isinstance(mv, bool) or mv != 1:
+            _record_diag(manifest_path, f"unsupported manifestVersion: {mv!r}")
+            continue
+        ext_id = str(raw.get("id") or "").strip()
+        if not _EXTENSION_ID_RE.match(ext_id):
+            _record_diag(manifest_path, f"invalid extension id: {ext_id!r}")
+            continue
+        if ext_id in seen_ids:
+            _record_diag(manifest_path, f"duplicate extension id: {ext_id!r}")
+            continue
+        raw_provides = raw.get("provides")
+        if not isinstance(raw_provides, list) or not raw_provides:
+            _record_diag(manifest_path, "provides must be a non-empty list")
+            continue
+        provides = [str(p).strip() for p in raw_provides if isinstance(p, str) and _EXTENSION_CAP_RE.match(str(p).strip())]
+        if len(provides) != len(raw_provides):
+            _record_diag(manifest_path, f"invalid provides entries: {raw_provides!r}")
+            continue
+        entry_module = str(raw.get("entryModule") or "").strip()
+        if not _EXTENSION_MODULE_ALLOWLIST_RE.match(entry_module):
+            _record_diag(manifest_path, f"entryModule outside allowlist: {entry_module!r}")
+            continue
+        entry = str(raw.get("entry") or "").strip()
+        entry_ok, entry_err = _is_safe_extension_entry(base_dir, child, entry)
+        if not entry_ok:
+            _record_diag(manifest_path, entry_err)
+            continue
+        seen_ids.add(ext_id)
+        found.append({
+            "id": ext_id,
+            "provides": tuple(provides),
+            "entry_module": entry_module,
+            "root_path": str(child_root),
+            "base_dir": str(base_dir),
+            "manifest": {"runtime": {"mode": "inproc_python", "entry": entry}},
+        })
+    return found
+
+
 def list_plugins(home: str | Path, *, status: str | None = None, source_layer: str | None = None) -> list[dict[str, Any]]:
     conn = open_db(home)
     try:
@@ -326,6 +453,7 @@ def list_plugins(home: str | Path, *, status: str | None = None, source_layer: s
 
 __all__ = [
     "BUILTIN_NAMESPACE_PREFIX", "DEFAULT_BUILTIN_PLUGINS_DIR",
-    "discover_plugins", "enable_plugin", "list_plugins",
+    "DEFAULT_EXTENSIONS_DIR", "EXTENSION_MANIFEST_FILENAME",
+    "discover_extensions", "discover_plugins", "enable_plugin", "list_plugins",
     "sync_plugins", "trust_workspace_plugin",
 ]

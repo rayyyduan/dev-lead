@@ -50,14 +50,17 @@ from core.plugins import (  # noqa: E402
     run_subprocess_stdio,
 )
 from core.store_comms import list_sync_tombstones, prune_sync_tombstones  # noqa: E402
-from core.sync import (  # noqa: E402
+from plugins.extensions.sync import (  # noqa: E402
     ENVELOPE_VERSION,
     PRE_SYNC_BACKUP_FILENAME,
+    SyncEnvelopeError,
     SyncIntegrityError,
     SyncVersionError,
     apply_remote_snapshot,
     assert_no_secret_config_keys,
     configure_sync_backend,
+    engine as sync_engine,
+    envelope as sync_envelope,
     export_snapshot,
     get_sync_last_state,
     get_sync_status,
@@ -67,8 +70,9 @@ from core.sync import (  # noqa: E402
     push_sync,
     set_sync_last_state,
     sync_now,
+    validate_envelope,
 )
-from core.sync_envelope import compute_payload_sha256  # noqa: E402
+from plugins.extensions.sync.envelope import compute_payload_sha256  # noqa: E402
 
 
 CUSTOM_MIRROR_RUNNER = '''#!/usr/bin/env python3
@@ -902,8 +906,8 @@ class TestCloudSyncKernel(unittest.TestCase):
             # Malformed payload list field rejected cleanly
             bad_payload = {**env["payload"], "tasks": "not-a-list"}
             bad_env = {**env, "payload": bad_payload, "contentSha256": compute_payload_sha256(bad_payload)}
-            with self.assertRaises(core.SyncEnvelopeError):
-                core.validate_envelope(bad_env)
+            with self.assertRaises(SyncEnvelopeError):
+                validate_envelope(bad_env)
         finally:
             conn.close()
 
@@ -966,7 +970,7 @@ class TestCloudSyncKernel(unittest.TestCase):
 
             # Verify apply_remote_snapshot reads local_state INSIDE BEGIN IMMEDIATE (after backup)
             seen_in_tx: list[bool] = []
-            orig_compute = core.sync._compute_merge_plan
+            orig_compute = sync_engine._compute_merge_plan
 
             def _spy_compute(conn: sqlite3.Connection, home_path: Path, payload: dict[str, Any], ref_ms: int):
                 seen_in_tx.append(conn.in_transaction)
@@ -983,11 +987,11 @@ class TestCloudSyncKernel(unittest.TestCase):
             snap_b = export_snapshot(conn_b, self.home_b)
             # Forge remote preferences.sha256 to match local_sha! Recomputed hash must still detect divergence.
             forged_payload = json.loads(json.dumps(snap_b["payload"]))
-            forged_payload["preferences"]["sha256"] = core.sync_envelope.compute_text_sha256("local-v1\n")
+            forged_payload["preferences"]["sha256"] = sync_envelope.compute_text_sha256("local-v1\n")
             forged_env = {**snap_b, "payload": forged_payload, "contentSha256": compute_payload_sha256(forged_payload)}
 
             fixed_ts = 1_700_009_000_123
-            with mock.patch("core.sync._compute_merge_plan", side_effect=_spy_compute):
+            with mock.patch("plugins.extensions.sync.engine._compute_merge_plan", side_effect=_spy_compute):
                 res1 = apply_remote_snapshot(conn_a, self.home_a, forged_env, now_ms_val=fixed_ts)
             self.assertEqual(seen_in_tx, [True])
             self.assertEqual(len(res1["conflicts"]), 1)
@@ -998,7 +1002,7 @@ class TestCloudSyncKernel(unittest.TestCase):
             # Baseline preferencesSha256 refreshed immediately inside tx!
             self.assertEqual(
                 get_sync_last_state(conn_a)["preferencesSha256"],
-                core.sync_envelope.compute_text_sha256("remote-v1\n"),
+                sync_envelope.compute_text_sha256("remote-v1\n"),
             )
 
             # Second conflict in the EXACT same millisecond must NOT overwrite bak1!
