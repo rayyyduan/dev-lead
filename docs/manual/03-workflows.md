@@ -153,7 +153,7 @@ python3 core/cli.py memory list --lead work
 |---|---|
 | `devlead_overview` / `devlead://overview` | 查看全局或指定大管家的实例、活跃任务、待拍板、Watchdog 告警与 `doctor` 体检 |
 | `devlead://lead/{lead}/context` | 调用 `context.build()` 返回硬控 ≤ 2,500 Token 的精准恢复上下文 |
-| `devlead_task_capture` / `devlead_task_update` / `devlead_task_complete` | 建单、走状态机更新（禁直接改 `done`）、过 `verification.py` 证据门禁结单并返 `receipt`（自动释放任务租约并提示遗留 `device`/`worktree` 租约） |
+| `devlead_task_capture` / `devlead_task_update` / `devlead_task_dispatch` / `devlead_task_complete` | 建单、走状态机更新（禁直接改 `done`）、跨管家派单（防撞单 + 经通信中心主动唤醒目标）、过 `verification.py` 证据门禁结单并返 `receipt`（自动释放任务租约并提示遗留 `device`/`worktree` 租约） |
 | `devlead_decision_open` / `devlead_decision_resolve` | 强类型发起待拍板（省 `decision_id` 自动递增 `P#`）与结案 |
 | `devlead_run_evidence` | 确定性执行命令，全量日志 SHA-256 落盘 `0600`，仅返 ≤ 10 行摘要 + `evidence_id` |
 | `devlead_memory_add` / `devlead_memory_search` | 沉淀带 `source_ref` 溯源记忆（支持 `supersede_id` 与可选 `candidate: true`）与 ≤ 500 Token FTS5 召回 |
@@ -457,23 +457,23 @@ python3 core/cli.py instance upsert \
 
 总管实例在恢复锚点中会自动获得 `[总管全局名录（L1 渐进式注册表）]`，直接看到每个领域大管家的职责、仓库、当前活跃 Harness，以及 `待拍板 / 在途 / 告警` 计数。`PreToolUse` 硬闸门同步限制总管只能只读其他大管家的 `reports/*.summary.md`，禁止通读对方完整 `state.md` 或修改对方目录。
 
-### 跨大管家原子派单 CLI
+### 跨大管家原子派单（MCP / CLI 统一唤醒）
 
-总管拆单后，通过内核 CLI 向目标领域大管家投递任务：
+总管拆单后，优先调 MCP `devlead_task_dispatch` 或内核 CLI 向目标领域大管家派单：
 
 ```bash
 python3 core/cli.py dispatch \
   --from director \
   --to auth-lead \
   --title "修复 OAuth 回调超时并补齐单测" \
-  --task-id T12 \
+  --code T12 \
   --depends-on T11 \
   --ext-ref "#1088"
 ```
 
-- 该命令在 SQLite 事务内校验目标实例存在与 `ext_ref` 唯一性，原子写入目标大管家的 `inbox` 表（`source: "meta_dispatch"`）并追加 `meta_dispatched` 审计记录，同时推进 `.rev`。
-- 支持多次传入 `--depends-on` 或逗号分隔声明前置任务依赖。
-- 目标领域大管家在下一轮触发 Hook 时自动原子排空 `inbox` 并注入 `[dev-lead 总管派单]`，按自身边界写入任务并推进执行。
+- 该命令与 `handoff`、MCP `devlead_task_dispatch` 共用单一内核（`runtime/message_center/task_dispatch.py`）：在宿主会话存在时强制校验调用方身份（防伪造 `--from`），在单事务内完成 `ext_ref` 防撞单、写入 `tasks`、`events` 审计与 `state.md` 投影，并统一通过消息中心投递（不再双写旧 `inbox`，杜绝重复派单）。
+- 优先经本地 UDS `dev-lead.sock` 触发常驻 `dev-lead-service` 立即主动唤醒在线的 Antigravity / Claude Code / Codex 目标会话（返回 `messageId` / `requestId` / `deliveryState` / `wokeTarget`）；若常驻服务离线或目标为 Cursor（`PASSIVE_RECEIVE_ONLY`），则原子落入 `mc_deliveries(state='queued')`，目标会话在下次触发 Hook 时经 `hooks/mc_passive_drain.py` 条件 CAS 原子拾取并签发一次性 `replyToken`（可直调 `devlead_message_reply` / `comm reply` 正式回复）。
+- 支持多次传入 `--depends-on` 或逗号分隔声明前置任务依赖，纯离线单测可传 `--no-wake` 跳过主动唤醒。
 
 ## 防丢任务对账、Watchdog 5 态与 `after:` 依赖
 

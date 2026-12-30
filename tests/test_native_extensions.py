@@ -240,7 +240,7 @@ class MCPServerSubprocessTest(unittest.TestCase):
             _send_ndjson(proc, {"jsonrpc": "2.0", "id": 2, "method": "ping"})
             self.assertEqual(_recv_ndjson(proc)["result"], {})
 
-            # 2. tools/list -> exact 19 tools with strict inputSchema
+            # 2. tools/list -> exact 18 tools with strict inputSchema
             _send_ndjson(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
             tools_resp = _recv_ndjson(proc)["result"]["tools"]
             names = [t["name"] for t in tools_resp]
@@ -262,6 +262,7 @@ class MCPServerSubprocessTest(unittest.TestCase):
                 "devlead_channel_list",
                 "devlead_transcript_search",
                 "devlead_transcript_read",
+                "devlead_task_dispatch",
             ]
             self.assertEqual(names, expected_names)
             for t in tools_resp:

@@ -691,12 +691,16 @@ class TestCliEndToEnd(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run_cli(self, *args: str, stdin_text: str | None = None) -> dict:
+        env = dict(os.environ)
+        for k in ("DEV_LEAD_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "CURSOR_SESSION_ID", "DEV_LEAD_ACTOR_TYPE", "DEV_LEAD_LEAD", "DEV_LEAD_TRUSTED_LEAD"):
+            env.pop(k, None)
         proc = subprocess.run(
             [sys.executable, str(CLI_PATH), "--home", str(self.home), *args],
             input=stdin_text,
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env=env,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, f"CLI failed: args={args}\nstdout={proc.stdout}\nstderr={proc.stderr}")
@@ -767,10 +771,16 @@ class TestCliEndToEnd(unittest.TestCase):
         self.assertTrue(in2["deduped"])
         self.assertEqual(in2["owner_lead"], "web")
 
-        self.assertTrue(self._run_cli("handoff", "--ext-ref", "github:org/repo#88", "--from", "web", "--to", "api", "--note", "后端处理")["ok"])
-        drained = self._run_cli("inbox-drain", "--lead", "api")
-        self.assertEqual(drained["count"], 1)
+        ho_res = self._run_cli("handoff", "--ext-ref", "github:org/repo#88", "--from", "web", "--to", "api", "--note", "后端处理")
+        self.assertTrue(ho_res["ok"])
+        self.assertTrue(ho_res.get("messageId"))
+        self.assertTrue(ho_res.get("deliveryId"))
+        # `handoff` delivers via Message Center (`mc_deliveries`) without double-writing legacy `inbox`.
         self.assertEqual(self._run_cli("inbox-drain", "--lead", "api")["count"], 0)
+        # `decision-submit` + `intake` still enqueue to legacy `inbox` on `web`.
+        drained = self._run_cli("inbox-drain", "--lead", "web")
+        self.assertEqual(drained["count"], 2)
+        self.assertEqual(self._run_cli("inbox-drain", "--lead", "web")["count"], 0)
 
         gate_deny = self._run_cli(
             "gate", "--session-id", "conv-cli-01", "--harness", "antigravity", "--tool-name", "invoke_subagent",

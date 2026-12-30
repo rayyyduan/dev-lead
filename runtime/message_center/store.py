@@ -605,14 +605,14 @@ def find_active_invocation_for_delivery(conn: sqlite3.Connection, delivery_id: s
 def find_active_invocation_for_session(
     conn: sqlite3.Connection, *, session_id: str, harness: str | None = None, lead_name: str | None = None,
 ) -> Invocation | None:
-    sid = str(session_id or "").strip()
-    if not sid:
+    if not (sid := str(session_id or "").strip()):
         return None
     clauses = ["session_id = ?", "state IN ('allocated', 'submitted', 'running', 'unknown')"]
     params: list[Any] = [sid]
     if harness:
-        clauses.append("harness = ?")
-        params.append(normalize_harness(harness))
+        nh = normalize_harness(harness)
+        clauses.append("(harness = ? OR (runtime_id = ? AND harness LIKE ?))")
+        params.extend((nh, f"hook.passive:{nh}", f"{nh}#passive:%"))
     if lead_name:
         clauses.append("lead_name = ?")
         params.append(str(lead_name).strip())

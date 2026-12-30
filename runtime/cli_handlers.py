@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.gate import evaluate_pre_tool_use
-from .router import dispatch_to_lead, handoff, intake
+from .router import intake
 from core.schema import open_db
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
 from core.store import (
@@ -707,13 +707,9 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
             home, args.ext_ref, args.title, target_lead=args.target_lead, body=args.body,
             source=args.source, meta=_jparse(args.meta_json, None), cwd=args.cwd, code=args.code,
         )
-    if cmd == "handoff":
-        return handoff(home, args.ext_ref, args.from_lead, args.to_lead, note=args.note)
-    if cmd == "dispatch":
-        return dispatch_to_lead(
-            home, args.from_lead, args.to_lead, args.title, body=args.body,
-            ext_ref=args.ext_ref, task_id=args.task_id, depends_on=_split_csv(args.depends_on),
-        )
+    if cmd in ("dispatch", "handoff"):
+        from .message_center.task_dispatch import handle_task_dispatch_cli
+        return handle_task_dispatch_cli(home, args)
     if cmd == "inbox-drain":
         conn = open_db(home)
         try:

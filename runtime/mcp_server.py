@@ -3,7 +3,7 @@
 
 Supports both newline-delimited JSON (NDJSON) and `Content-Length` framing,
 protocol version negotiation (`2024-11-05` / `2025-03-26` / `2025-06-18`),
-17 strongly-typed tools, and 2 native resources (`devlead://overview` and
+18 strongly-typed tools, and 2 native resources (`devlead://overview` and
 `devlead://lead/{lead}/context`).
 
 Prefers the local resident UDS `dev-lead-service` when available and falls back
@@ -36,29 +36,22 @@ from core.extensions import DEFAULT_IDLE_MINUTES, require_session_provider
 from .mcp_message_tools import MESSAGE_TOOL_NAMES, handle_message_tool
 from .mcp_recall_tools import RECALL_TOOL_NAMES, handle_recall_tool
 from .mcp_tools import (
-    LEAD_CONTEXT_URI_TEMPLATE,
-    OVERVIEW_URI,
-    RESOURCE_TEMPLATES,
-    STATIC_RESOURCES,
-    TOOLS,
-    TOOLS_BY_NAME,
-    normalize_decision_options,
-    validate_args_against_schema,
+    LEAD_CONTEXT_URI_TEMPLATE, OVERVIEW_URI, RESOURCE_TEMPLATES, STATIC_RESOURCES,
+    TOOLS as _BASE_TOOLS, normalize_decision_options, validate_args_against_schema,
+)
+from .message_center.task_dispatch import (
+    TASK_DISPATCH_TOOL_DEF, TASK_DISPATCH_TOOL_NAME, handle_task_dispatch_mcp_tool,
 )
 from core.memory import DEFAULT_MEMORY_TOKEN_BUDGET, add_memory, search_memories, supersede_memory
 from core.schema import open_db
 from .service import send_service_request, socket_path_for
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
-from core.store import (
-    complete_task,
-    create_decision,
-    create_task,
-    get_instance,
-    resolve_decision,
-    update_task,
-)
+from core.store import complete_task, create_decision, create_task, get_instance, resolve_decision, update_task
 from core.utils import KERNEL_VERSION, parse_timestamp_ms, resolve_home
 from core.verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
+
+TOOLS: list[dict[str, Any]] = [*_BASE_TOOLS, TASK_DISPATCH_TOOL_DEF]
+TOOLS_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
     "2025-06-18",
@@ -587,6 +580,8 @@ class DevLeadMCPServer:
         if tool_def is None:
             raise KernelError(ERROR_NOT_FOUND, f"Unknown tool: {name}")
         validated = validate_args_against_schema(arguments, tool_def["inputSchema"])
+        if name == TASK_DISPATCH_TOOL_NAME:
+            return handle_task_dispatch_mcp_tool(self, validated)
         if name in MESSAGE_TOOL_NAMES:
             return handle_message_tool(self, name, validated)
         if name in RECALL_TOOL_NAMES:

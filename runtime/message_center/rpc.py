@@ -54,6 +54,7 @@ MESSAGE_KIND_ALIASES: dict[str, str] = {
 COMM_RPC_OPS: frozenset[str] = frozenset({
     "comm_send", "comm_reply", "comm_status", "comm_channel_register", "comm_channel_bind",
     "comm_channel_unbind", "comm_channel_list", "comm_runtimes", "comm_reconcile", "comm_health",
+    "comm_task_dispatch", "comm_task_handoff",
 })
 
 
@@ -80,32 +81,20 @@ def _resolve_builtin_channel_plugin_record(home: Path, plugin_id: str) -> dict[s
     target_pid = str(plugin_id or "").strip()
     if not target_pid:
         return None
-    scan = discover_plugins(home)
-    entry = (scan.get("plugins") or {}).get(target_pid)
+    entry = (discover_plugins(home).get("plugins") or {}).get(target_pid)
     if not isinstance(entry, dict) or entry.get("layer") != "builtin":
         return None
-    manifest = entry.get("manifest")
-    root_path = entry.get("root_path")
-    if manifest is None or root_path is None:
-        return None
-    if getattr(manifest, "runtime_mode", "") != "subprocess_stdio":
+    manifest, root_path = entry.get("manifest"), entry.get("root_path")
+    if manifest is None or root_path is None or getattr(manifest, "runtime_mode", "") != "subprocess_stdio":
         return None
     contributes = getattr(manifest, "contributes", None) or {}
-    req_caps = set(getattr(manifest, "required_capabilities", ()) or ())
-    opt_caps = set(getattr(manifest, "optional_capabilities", ()) or ())
-    if not (contributes.get("channels") or "channel.v1" in (req_caps | opt_caps)):
+    all_caps = set(getattr(manifest, "required_capabilities", ()) or ()) | set(getattr(manifest, "optional_capabilities", ()) or ())
+    if not (contributes.get("channels") or "channel.v1" in all_caps):
         return None
     return {
-        "id": manifest.id,
-        "version": manifest.version,
-        "source_layer": "builtin",
-        "root_path": str(root_path),
-        "manifest": manifest.to_dict(),
-        "config": {},
-        "permissions_approved": dict(manifest.permissions),
-        "sha256": str(entry.get("sha256") or ""),
-        "trusted_sha256": "",
-        "status": "enabled",
+        "id": manifest.id, "version": manifest.version, "source_layer": "builtin", "root_path": str(root_path),
+        "manifest": manifest.to_dict(), "config": {}, "permissions_approved": dict(manifest.permissions),
+        "sha256": str(entry.get("sha256") or ""), "trusted_sha256": "", "status": "enabled",
     }
 
 
@@ -468,6 +457,10 @@ def handle_comm_rpc(
             if conn is not None:
                 conn.close()
 
+    if op in ("comm_task_dispatch", "comm_task_handoff"):
+        from .task_dispatch import handle_task_dispatch_rpc
+        return handle_task_dispatch_rpc(supervisor, req)
+
     if op == "comm_runtimes":
         state_filter = str(req.get("state") or "").strip() or None
         online = [r.to_dict() for r in supervisor.runtime_manager.registry.list_online()]
@@ -653,25 +646,9 @@ def _json_arg(raw: str | None, default: Any) -> Any:
 
 
 def _try_uds_comm_rpc(home: Path, payload: dict[str, Any], *, socket_path: str | Path | None = None) -> dict[str, Any] | None:
-    from runtime.service import send_service_request, socket_path_for
+    from .task_dispatch_rpc import try_uds_task_rpc
 
-    sock_p = socket_path_for(home, socket_path)
-    if not sock_p.exists():
-        return None
-    req = dict(payload)
-    req.setdefault("home", str(home))
-    try:
-        resp = send_service_request(home, req, socket_path=sock_p, timeout=5.0)
-    except Exception:
-        return None
-    if resp.get("ok"):
-        res = resp.get("result")
-        return res if isinstance(res, dict) else resp
-    raise KernelError(
-        str(resp.get("errorCode") or "INTERNAL_ERROR"),
-        str(resp.get("error") or "Message Center RPC error"),
-        details=resp.get("details") if isinstance(resp.get("details"), dict) else None,
-    )
+    return try_uds_task_rpc(home, payload, socket_path=socket_path, timeout=5.0)
 
 
 def _resolve_cli_actor(

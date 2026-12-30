@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`dispatch` / `handoff` 统一接入消息中心唤醒、新增 MCP `devlead_task_dispatch` 与 Hook 原子消费 `mc_deliveries`（`runtime/message_center/task_dispatch.py`、`hooks/mc_passive_drain.py`、`runtime/cli.py`、`runtime/cli_handlers.py`、`runtime/message_center/rpc.py`、`runtime/service.py`、`runtime/mcp_server.py`、`hooks/dev-lead-hook.py`）**：
+  - 新增 `runtime/message_center/task_dispatch.py` 统一封装 `dispatch` 与 `handoff`：保留 `tasks` 建单/转单、`ext_ref` 活跃防撞单、`events` 审计与 `state.md` 投影，不再双写旧 `inbox` 避免重复投递；存在宿主会话 env / `--session-id` 时按 `session_bindings` Fail-Closed 校验发送者身份，纯人工 CLI 无 session env 保持兼容。
+  - 默认优先经 UDS `dev-lead.sock`（新增 `comm_task_dispatch` / `comm_task_handoff` RPC，`service.py` `_op_cli` 与本地 CLI 行为完全一致）触发常驻 `dev-lead-service` 立即主动唤醒在线 Antigravity / Claude Code / Codex 目标会话并返回 `messageId` / `requestId` / `deliveryState` / `wokeTarget`；常驻服务离线或显式 `--no-wake` 时原子降级本地落入 `mc_deliveries(state='queued')`。
+  - 新增原生 MCP 工具 `devlead_task_dispatch`（支持 `from_lead`、`to_lead`、`title`、`body`、`ext_ref`、`depends_on`、`code`、`task_type`、`task_id`、`reply_expected`），与 CLI `dispatch` 共享同一内核。
+  - 新增 `hooks/mc_passive_drain.py` 并接入 `hooks/dev-lead-hook.py` `_drain_inbox_msg()`：采用只读快路径 + `BEGIN IMMEDIATE` 条件 CAS 原子认领归属当前实例的待投递 `mc_deliveries`（覆盖离线排队、服务停机与 Cursor `PASSIVE_RECEIVE_ONLY` 目标），签发绑定 `session_id` 的一次性 `replyToken` 并复用 `prompt_format.py` 注入上下文（Fail-Open，与旧 `inbox` / `decision_deliveries` 共存且绝不重复投递）。
+
 ### Changed
 
 - **四层清爽微内核物理拆分、三道机器门禁、500 行棘轮与旧 `launchd` plist 自愈（`core/`、`runtime/`、`plugins/extensions/`、`scripts/check-standards.py`、`install.sh`、`scripts/dev-lead-service.sh`、`docs/adr/0010-four-layer-clean-microkernel.md`）**：

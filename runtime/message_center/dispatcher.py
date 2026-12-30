@@ -539,26 +539,30 @@ class MessageDispatcher:
         )
         return {"deliveryId": delivery.delivery_id, "dispatched": False, "state": next_st}
 
-    def _mark_reconciled_completed(
-        self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int,
-    ) -> None:
+    def _mark_reconciled_completed(self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int) -> None:
         with tx(conn):
             update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="completed", now_ms_val=ts)
             revoke_worker_session(conn, inv.invocation_id)
             if delivery.state in ("unknown", "submitted", "accepted"):
                 transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="completed", now_ms_val=ts)
 
-    def _mark_reconciled_failed(
-        self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, err_code: str, ts: int,
-    ) -> None:
+    def _mark_reconciled_failed(self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, err_code: str, ts: int) -> None:
         with tx(conn):
             update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="failed", now_ms_val=ts)
             revoke_worker_session(conn, inv.invocation_id)
             if delivery.state in ("unknown", "submitted", "accepted"):
-                transition_delivery(
-                    conn, delivery.delivery_id, expected_states=(delivery.state,),
-                    target_state="failed", last_error_code=err_code, now_ms_val=ts,
-                )
+                transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="failed", last_error_code=err_code, now_ms_val=ts)
+
+    def _reconcile_passive_hook_inv(self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int) -> None:
+        env = get_message(conn, delivery.message_id)
+        if env is not None and env.expires_at_ms is not None and int(env.expires_at_ms) <= ts:
+            try:
+                with tx(conn):
+                    update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="cancelled", now_ms_val=ts)
+                    if delivery.state in ("unknown", "submitted", "accepted"):
+                        transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="expired", last_error_code="EXPIRED", now_ms_val=ts)
+            except KernelError:
+                pass
 
     def reconcile_stale(self, conn: sqlite3.Connection, *, now_ms_val: int | None = None) -> dict[str, int]:
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
@@ -571,10 +575,7 @@ class MessageDispatcher:
         for d in list_deliveries(conn, state="claimed", limit=200):
             if d.claim_expires_at_ms is not None and d.claim_expires_at_ms <= ts:
                 try:
-                    transition_delivery(
-                        conn, d.delivery_id, expected_states=("claimed",), target_state="queued",
-                        claim_epoch=d.claim_epoch, next_attempt_at_ms=ts, last_error_code="CLAIM_EXPIRED", now_ms_val=ts,
-                    )
+                    transition_delivery(conn, d.delivery_id, expected_states=("claimed",), target_state="queued", claim_epoch=d.claim_epoch, next_attempt_at_ms=ts, last_error_code="CLAIM_EXPIRED", now_ms_val=ts)
                     reclaimed += 1
                 except KernelError:
                     pass
@@ -586,6 +587,9 @@ class MessageDispatcher:
         for inv in active_invs:
             delivery = get_delivery(conn, inv.delivery_id)
             if delivery is None:
+                continue
+            if str(inv.runtime_id or "").startswith("hook.passive") or "#passive:" in str(inv.harness or ""):
+                self._reconcile_passive_hook_inv(conn, inv, delivery, ts)
                 continue
             ref_ts = int(inv.heartbeat_at_ms or inv.started_at_ms)
             age_ms = max(0, ts - ref_ts)
@@ -606,10 +610,7 @@ class MessageDispatcher:
                         update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="cancelled", now_ms_val=ts)
                         revoke_worker_session(conn, inv.invocation_id)
                         if delivery.state in ("unknown", "submitted", "accepted"):
-                            transition_delivery(
-                                conn, delivery.delivery_id, expected_states=(delivery.state,),
-                                target_state="queued", next_attempt_at_ms=ts, now_ms_val=ts,
-                            )
+                            transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="queued", next_attempt_at_ms=ts, now_ms_val=ts)
                     reconciled_requeued += 1
                 elif st.state == "completed":
                     env = get_message(conn, delivery.message_id)
@@ -628,10 +629,7 @@ class MessageDispatcher:
                         self._mark_reconciled_failed(conn, inv, delivery, err_code, ts)
                         reconciled_failed += 1
                 elif st.state == "failed" or st.state == "runtime_lost" or age_ms >= self.invocation_ttl_ms:
-                    err_code = (
-                        "INVOCATION_TIMEOUT" if age_ms >= self.invocation_ttl_ms
-                        else ("RECONCILE_FAILED" if st.state == "failed" else "INVOCATION_ORPHANED")
-                    )
+                    err_code = "INVOCATION_TIMEOUT" if age_ms >= self.invocation_ttl_ms else ("RECONCILE_FAILED" if st.state == "failed" else "INVOCATION_ORPHANED")
                     self._mark_reconciled_failed(conn, inv, delivery, err_code, ts)
                     reconciled_failed += 1
             except KernelError:

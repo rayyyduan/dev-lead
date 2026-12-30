@@ -677,21 +677,11 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             return {"ok": True, "output": {}, "exitCode": 0}
 
     def _run_with_env(self, env_map: dict[str, Any], fn: Any) -> Any:
-        overlay = {
-            str(k): str(v)
-            for k, v in env_map.items()
-            if k in (
-                "DEV_LEAD_STYLE",
-                "DEV_LEAD_TOKEN_WARN",
-                "DEV_LEAD_TOKEN_HANDOFF",
-                "DEV_LEAD_SKILL_DIR",
-                "DEV_LEAD_GATE_STRICT",
-                "DEV_LEAD_CONTEXT_BUDGET",
-                "DEV_LEAD_HOST_ID",
-                "CODEX_THREAD_ID",
-            )
-            and v is not None
-        }
+        _ALLOWED_ENV = (
+            "DEV_LEAD_STYLE", "DEV_LEAD_TOKEN_WARN", "DEV_LEAD_TOKEN_HANDOFF", "DEV_LEAD_SKILL_DIR",
+            "DEV_LEAD_GATE_STRICT", "DEV_LEAD_CONTEXT_BUDGET", "DEV_LEAD_HOST_ID", "CODEX_THREAD_ID",
+        )
+        overlay = {str(k): str(v) for k, v in env_map.items() if k in _ALLOWED_ENV and v is not None}
         if not overlay:
             return fn()
         with self._env_lock:
@@ -807,11 +797,15 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
             if parsed.subcmd == "x":
                 from .cli_plugin_handlers import handle_plugin_extension_command
                 result = handle_plugin_extension_command(eff_home, parsed)
-            elif parsed.subcmd == "comm":
-                from .message_center.channel_cli_helpers import handle_comm_cli_with_context
+            elif parsed.subcmd in ("comm", "dispatch", "handoff"):
                 sup = self.comm_supervisor if eff_home == self.home else None
                 caller_env = req.get("env") if isinstance(req.get("env"), dict) else {}
-                result = handle_comm_cli_with_context(eff_home, parsed, supervisor=sup, env=caller_env)
+                if parsed.subcmd == "comm":
+                    from .message_center.channel_cli_helpers import handle_comm_cli_with_context
+                    result = handle_comm_cli_with_context(eff_home, parsed, supervisor=sup, env=caller_env)
+                else:
+                    from .message_center.task_dispatch import handle_task_dispatch_cli
+                    result = handle_task_dispatch_cli(eff_home, parsed, supervisor=sup, env=caller_env)
             else:
                 result = self._cli_dispatch(eff_home, parsed)
             return {"ok": True, "result": result}

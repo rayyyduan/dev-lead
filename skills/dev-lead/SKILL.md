@@ -72,13 +72,13 @@ description: >-
   - `<name>/state.md` 是 SQLite 内核单向渲染的**只读投影视图**，严禁直接用文本编辑工具手改（会被 `PreToolUse` 硬闸门拦截）。
   - 客户端已接入本地 `dev-lead` MCP Server（`scripts/dev-lead-mcp.sh`）时，优先直接调用强类型原生 MCP 工具与资源，消除手拼 Shell 参数与 JSON 转义阻力；未启用 MCP 时无缝回退等价 `python3 core/cli.py` 命令：
     - **全局/单实例总览与体检**：MCP `devlead_overview` / Resource `devlead://overview`（回退 `overview-snapshot` + `doctor`）；精准 ≤2,500 Token 恢复上下文可直读 Resource `devlead://lead/{lead}/context`（回退 `context build`）
-    - **在途任务维护与证据验收**：MCP `devlead_task_capture`（建单时直接把 `title` 写成 **6–14 字一眼看懂的人话短标题**，如「总览重构为任务状态清单」「侧栏面板白屏修复」，长背景写进简报/详报；保留可选 `short_title` 向后兼容）/ `devlead_task_update`（严格状态机，禁直接改 `done`）/ `devlead_run_evidence`（SHA-256 全量日志存证，仅返 ≤10 行摘要）/ `devlead_task_complete`（走证据门禁并返 `receipt`），回退 `core/cli.py task create|update|complete` 与 `core/cli.py run`
+    - **在途任务维护与证据验收**：MCP `devlead_task_capture`（建单时直接把 `title` 写成 **6–14 字一眼看懂的人话短标题**，如「总览重构为任务状态清单」「侧栏面板白屏修复」，长背景写进简报/详报；保留可选 `short_title` 向后兼容）/ `devlead_task_update`（严格状态机，禁直接改 `done`）/ `devlead_task_dispatch`（跨大管家派单建单 + `ext_ref` 防撞单 + 经通信中心主动唤醒在线目标或离线入队）/ `devlead_run_evidence`（SHA-256 全量日志存证，仅返 ≤10 行摘要）/ `devlead_task_complete`（走证据门禁并返 `receipt`），回退 `core/cli.py task create|update|complete`、`dispatch` 与 `core/cli.py run`
     - **待拍板发起与结案**：MCP `devlead_decision_open`（省略 `decision_id` 自动递增 `P#` 并返回真实编号）/ `devlead_decision_resolve`，回退 `core/cli.py decision create --opt ...` / `decision resolve`
     - **长期记忆沉淀与召回（FTS5，≤ 500 Token）**：MCP `devlead_memory_add`（强制 `source_ref`，支持 `supersede_id` 与可选 `candidate: true`）/ `devlead_memory_search`，回退 `core/cli.py memory add|search|supersede|list|distill|promote|reject|candidates|forget|audit`（`distill` 默认写入 `candidate`，需显式 `promote` 后才进入默认召回，也可传 `--auto-promote`；`forget` 写墓碑防复活，`audit` 检查整理门禁）
     - **统一会话全景 PA**：MCP `devlead_sessions`（`action: "list" | "handoff" | "archive_done"`，默认 `dry_run: true`），回退 `core/cli.py session list|handoff|archive-done`
     - **通信中心消息与通道绑定**：MCP `devlead_message_send`（跨管家发消息/咨询，受 `rootId` 因果链预算与 `reply_policy` 约束）/ `devlead_message_reply`（按可信会话归属与原请求 `reply_route_json` 确定归因并一次性提交终态回复）/ `devlead_message_status`（查询投递与执行状态）/ `devlead_channel_bind` / `devlead_channel_list`（维护与查看 M:N 通道绑定），回退 `core/cli.py comm`
     - **跨会话转录检索**：MCP `devlead_transcript_search`（按关键词/时间窗/角色检索跨会话历史摘要，自动排除当前会话防自匹配）/ `devlead_transcript_read`（按 `session_id` + `seq` 分页精读命中的历史消息及邻近上下文），回退 `core/cli.py transcript`
-    - **实例元数据、专属规则、接入与总管派单**：`core/cli.py instance upsert|mark-renamed`、`intake`、`handoff`、`dispatch`
+    - **实例元数据、专属规则、接入与总管派单**：`core/cli.py instance upsert|mark-renamed`、`intake`、`handoff`、`dispatch`（`dispatch`/`handoff` 与 MCP `devlead_task_dispatch` 均统一经消息中心主动唤醒目标大管家，目标离线或 Cursor 端由 Hook 原子拾取 `mc_deliveries`）
   - `preferences.md`、`local.md`、仓库根 `.dev-lead.md` / `.dev-lead.local.md` 与 `reports/*.md` 保持纯 Markdown，随时可读可写；四维规则按 `L1 preferences.md → L2 local.md → L3 仓库规则（worktree 自动继承主仓 .dev-lead.local.md）→ L4 实例 rules_md` 依次生效，普通轮次仅在某层变更或跨仓切换目录时增量同步。
 - **`PreToolUse` 4 类不可绕过硬闸门（`core/gate.py`）**：
   1. **主控权校验（`owner_mismatch`）**：旧会话失去 SQLite `owner_session` 控制权后，同步拦截所有写/派发工具调用。
@@ -88,7 +88,7 @@ description: >-
 - **新建实例首轮补齐**：新建实例后，首轮顺手执行 `python3 core/cli.py instance upsert --name <lead> --scope "..." --repo <path> --keyword ...` 补齐职责边界，让后续新窗口按目录与任务描述自动精准路由。
 - **大管家的大管家（`role: meta` / 总管模式）**：面向多仓库、多领域并行的超大型研发协作，支持三层分工（**L1 总管 `role: meta` → L2 领域大管家 `role: lead` → L3 执行子代理**）：
   - **启用方式**：使用 `/dev-lead --role meta <名称>`（如 `/dev-lead --role meta director`）新建总管，或通过 `python3 core/cli.py instance upsert --name <name> --role meta` 切换。
-  - **L1 统筹与派单纪律**：总管恢复锚点自动注入 `[总管全局名录（L1 渐进式注册表）]`（实时源自 SQLite + Watchdog）；总管**严禁通读各领域大管家的 `state.md` 全文**（`PreToolUse` 硬拦截），跨端拆单统一通过 `python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." --body "..." [--ext-ref ...]` 原子写入 SQLite `inbox` 并记入 `events` 审计表，由目标领域大管家唤醒时原子消费推进。
+  - **L1 统筹与派单纪律**：总管恢复锚点自动注入 `[总管全局名录（L1 渐进式注册表）]`（实时源自 SQLite + Watchdog）；总管**严禁通读各领域大管家的 `state.md` 全文**（`PreToolUse` 硬拦截），跨端拆单优先调 MCP `devlead_task_dispatch`（或 `python3 core/cli.py dispatch --from <meta> --to <lead> --title "..." --body "..." [--ext-ref ...]`），原子写入目标 `tasks`（带 `ext_ref` 防撞单）并经消息中心立即主动唤醒在线目标大管家（目标离线或 Cursor 端自动落 `mc_deliveries` 队列并在下次 Hook 触发时原子拾取，绝不重复投递）。
 - **自动会话名牌（确认后再落盘）**：首次初始化或换窗接管后，Hook 按各端真实能力输出改名提示（默认 `🐱 <name>`，支持自定义 emoji，无自定义前缀的 `minimal` 用 `[dev-lead] <name>`）。Hook **绝不在首次提示时过早写死已改名标记**；仅在真正改名生效并执行 `python3 core/cli.py instance mark-renamed ...`（或客户端回传匹配会话标题实现状态同步）后才写入 `session_bindings.renamed_for`。普通轮次与自动压缩不重复刷屏。
 - **已交接旧窗口**：若 Hook 提示本实例已被新窗口接管，立刻停止操作并简短告知用户；如需夺回控制权，让用户在本窗口发 `/dev-lead <name>`。
 - **按需一键换班与会话 PA**：优先调用 MCP `devlead_sessions`（或 `python3 core/cli.py session list|handoff|archive-done`）：`list` 交叉对齐 Antigravity `ConversationService` 与 SQLite 标出 `running`/`waiting_decision`/`stalled`/`archivable`/`orphan` 五类会话；`handoff` 自动生成 ≤2,500 Token 交接胶囊开全新 `🐱 <name>` 会话并归档旧窗；`archive_done` 默认 `dry_run: true` 预览待归档已完成会话。
