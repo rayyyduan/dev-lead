@@ -735,9 +735,6 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
         return _cmd_policy(home, args)
     if cmd == "doctor":
         return _cmd_doctor(home, args)
-    if cmd == "hub":
-        from .cli_hub_handlers import handle_hub_command
-        return handle_hub_command(home, args)
     if cmd == "memory":
         from .cli_memory_handlers import handle_memory_command
         return handle_memory_command(home, args)
@@ -750,7 +747,7 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
     if cmd == "sync":
         from .cli_sync_handlers import handle_sync_command
         return handle_sync_command(home, args)
-    if cmd in ("transcript", "library", "read-state"):
+    if cmd == "transcript":
         from .cli_recall_handlers import handle_recall_command
         return handle_recall_command(home, args)
     if cmd == "comm":

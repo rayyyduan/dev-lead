@@ -628,6 +628,8 @@ class TestCommitRangeAndCLIAndHooks(unittest.TestCase):
         self.assertIn(f"[PASS] tag ({live_tag})", proc_all.stdout)
         self.assertIn("[PASS] ssot", proc_all.stdout)
         self.assertIn("[PASS] file-size", proc_all.stdout)
+        self.assertIn("[PASS] layer-deps", proc_all.stdout)
+        self.assertIn("[PASS] core-terms", proc_all.stdout)
 
         proc_staged_explicit = subprocess.run(
             [
@@ -989,6 +991,201 @@ class TestFileSizeRatchet(unittest.TestCase):
         self.assertEqual(live_proc.returncode, 0, live_proc.stderr)
         self.assertIn("[PASS] file-size", live_proc.stdout)
         self.assertIn("0 legacy baseline(s) intact", live_proc.stdout)
+
+
+class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_checker_module()
+
+    def test_ast_layer_deps_allows_clean_core_and_blocks_new_forbidden_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core_dir = root / "core"
+            core_dir.mkdir(parents=True)
+            (core_dir / "clean.py").write_text(
+                "import json\nfrom .utils import now_ms\n",
+                encoding="utf-8",
+            )
+            res_ok = self.mod.check_layer_dependencies(root, legacy_violations={})
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            # Forbidden imports of plugins.*, hooks.*, runtime.* must FAIL immediately
+            (core_dir / "bad_plugins.py").write_text("from plugins.harnesses import list_plugins\n", encoding="utf-8")
+            (core_dir / "bad_hooks.py").write_text("import hooks.messages\n", encoding="utf-8")
+            (core_dir / "bad_runtime.py").write_text("from runtime.service import daemon\n", encoding="utf-8")
+
+            res_bad = self.mod.check_layer_dependencies(root, legacy_violations={})
+            self.assertFalse(res_bad.ok)
+            self.assertEqual(len(res_bad.errors), 3)
+            joined = "\n".join(res_bad.errors)
+            self.assertIn("core/bad_plugins.py:1", joined)
+            self.assertIn("core/bad_hooks.py:1", joined)
+            self.assertIn("core/bad_runtime.py:1", joined)
+
+    def test_ast_layer_deps_ratchet_allows_shrink_and_blocks_growth(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core_dir = root / "core"
+            core_dir.mkdir(parents=True)
+            (core_dir / "legacy.py").write_text("from plugins import harnesses\n", encoding="utf-8")
+
+            res_at = self.mod.check_layer_dependencies(
+                root, legacy_violations={"core/legacy.py": {"plugins.harnesses": 1}},
+            )
+            self.assertTrue(res_at.ok, res_at.errors)
+            self.assertEqual(res_at.warnings, [])
+
+            # Single-line multi-alias smuggling (`from plugins import harnesses, evil`) MUST be blocked!
+            (core_dir / "legacy.py").write_text(
+                "from plugins import harnesses, evil\n",
+                encoding="utf-8",
+            )
+            res_multi = self.mod.check_layer_dependencies(
+                root, legacy_violations={"core/legacy.py": {"plugins.harnesses": 1}},
+            )
+            self.assertFalse(res_multi.ok)
+            self.assertTrue(any("plugins.evil" in e for e in res_multi.errors))
+
+            # Growing by 1 more forbidden import breaks the shrink-only ratchet
+            (core_dir / "legacy.py").write_text(
+                "from plugins import harnesses\nfrom plugins import harnesses\n",
+                encoding="utf-8",
+            )
+            res_grow = self.mod.check_layer_dependencies(
+                root, legacy_violations={"core/legacy.py": {"plugins.harnesses": 1}},
+            )
+            self.assertFalse(res_grow.ok)
+            self.assertTrue(any("exceeds legacy ratchet baseline 1 (+1)" in e for e in res_grow.errors))
+
+            # Shrinking below baseline passes AND emits a tighten warning
+            (core_dir / "legacy.py").write_text("import json\n", encoding="utf-8")
+            res_shrink = self.mod.check_layer_dependencies(
+                root, legacy_violations={"core/legacy.py": {"plugins.harnesses": 1}},
+            )
+            self.assertTrue(res_shrink.ok, res_shrink.errors)
+            self.assertTrue(any("can be tightened from 1 to 0" in w for w in res_shrink.warnings))
+
+    def test_ast_layer_deps_blocks_dynamic_and_escaping_relative_imports_without_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core_dir = root / "core"
+            sub_dir = core_dir / "sub"
+            sub_dir.mkdir(parents=True)
+
+            # Intra-core relative imports (`from .plugins` / `from ..runtime`) MUST be allowed!
+            (core_dir / "ok_rel.py").write_text(
+                "from .plugins import runner\nfrom .runtime import base\n",
+                encoding="utf-8",
+            )
+            (sub_dir / "ok_sub.py").write_text(
+                "from ..plugins import runner\nfrom ..runtime import base\n",
+                encoding="utf-8",
+            )
+            res_ok = self.mod.check_layer_dependencies(root, legacy_violations={})
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            # Dynamic imports (`importlib.import_module`, `import_module`, `__import__`, kwarg `name=`) MUST fail!
+            (core_dir / "bad_dyn.py").write_text(
+                "import importlib\n"
+                "from importlib import import_module\n"
+                'importlib.import_module("plugins.harnesses")\n'
+                'import_module(name="hooks.messages")\n'
+                '__import__("runtime.service")\n'
+                'importlib.import_module("..plugins.builtin")\n',
+                encoding="utf-8",
+            )
+            # Relative imports escaping `core/` MUST fail!
+            (core_dir / "bad_rel.py").write_text(
+                "from ..plugins import harnesses\n"
+                "from .. import runtime\n",
+                encoding="utf-8",
+            )
+            (sub_dir / "bad_sub_rel.py").write_text(
+                "from ...hooks import messages\n",
+                encoding="utf-8",
+            )
+            res_bad = self.mod.check_layer_dependencies(root, legacy_violations={})
+            self.assertFalse(res_bad.ok)
+            joined = "\n".join(res_bad.errors)
+            self.assertIn("core/bad_dyn.py:3", joined)
+            self.assertIn("core/bad_dyn.py:4", joined)
+            self.assertIn("core/bad_dyn.py:5", joined)
+            self.assertIn("core/bad_dyn.py:6", joined)
+            self.assertIn("core/bad_rel.py:1", joined)
+            self.assertIn("core/bad_rel.py:2", joined)
+            self.assertIn("core/sub/bad_sub_rel.py:1", joined)
+
+    def test_core_business_terms_blocks_new_terms_and_enforces_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core_dir = root / "core"
+            core_dir.mkdir(parents=True)
+            (core_dir / "clean.py").write_text("POLICY = {'allow_actions': ['read', 'write']}\n", encoding="utf-8")
+            res_ok = self.mod.check_core_business_terms(root, legacy_terms={})
+            self.assertTrue(res_ok.ok, res_ok.errors)
+
+            # Adding business/personal-tool terms into core/ must fail immediately
+            (core_dir / "leaked.py").write_text(
+                'TOOLS = ("sim-mgr", "adb", "hdc", "flutter", "cnb.cool", "wb-wecom", "lark-cli")\n',
+                encoding="utf-8",
+            )
+            res_bad = self.mod.check_core_business_terms(root, legacy_terms={})
+            self.assertFalse(res_bad.ok)
+            joined = "\n".join(res_bad.errors)
+            for term in ("sim-mgr", "adb", "hdc", "flutter", "cnb.cool", "wb-wecom", "lark-cli"):
+                self.assertIn(f"`{term}`", joined)
+
+            # Ratchet allows at/below baseline, fails if count grows
+            (core_dir / "leaked.py").write_text('CMD = "adb devices"\n', encoding="utf-8")
+            res_ratchet_ok = self.mod.check_core_business_terms(
+                root, legacy_terms={"core/leaked.py": {"adb": 1}},
+            )
+            self.assertTrue(res_ratchet_ok.ok, res_ratchet_ok.errors)
+
+            (core_dir / "leaked.py").write_text('CMD1 = "adb devices"\nCMD2 = "adb shell"\n', encoding="utf-8")
+            res_ratchet_fail = self.mod.check_core_business_terms(
+                root, legacy_terms={"core/leaked.py": {"adb": 1}},
+            )
+            self.assertFalse(res_ratchet_fail.ok)
+            self.assertTrue(any("exceeds legacy ratchet baseline 1 (+1)" in e for e in res_ratchet_fail.errors))
+
+            # Regex-escaped dots (`cnb\.cool`) and underscore/env-var variants (`WB_WECOM_*`, `_ADB_*`, `sim_mgr`) MUST be caught!
+            (core_dir / "leaked.py").write_text(
+                'PAT = r"cnb\\.cool/org"\n'
+                'ENV_KEY = "WB_WECOM_CONFIG_DIR"\n'
+                '_ADB_CMD = "run_adb"\n'
+                'HELPER = "sim_mgr"\n',
+                encoding="utf-8",
+            )
+            res_variants = self.mod.check_core_business_terms(root, legacy_terms={})
+            self.assertFalse(res_variants.ok)
+            v_joined = "\n".join(res_variants.errors)
+            self.assertIn("`cnb.cool`", v_joined)
+            self.assertIn("`wb-wecom`", v_joined)
+            self.assertIn("`adb`", v_joined)
+            self.assertIn("`sim-mgr`", v_joined)
+
+    def test_live_repo_policy_has_zero_exemptions_and_cli_flags_pass(self) -> None:
+        self.assertNotIn("core/policy.py", self.mod.LEGACY_CORE_BUSINESS_TERMS)
+        self.assertNotIn("core/policy.py", self.mod.LEGACY_LAYER_VIOLATIONS)
+
+        res_deps = self.mod.check_layer_dependencies(REPO_ROOT)
+        self.assertTrue(res_deps.ok, res_deps.errors)
+
+        res_terms = self.mod.check_core_business_terms(REPO_ROOT)
+        self.assertTrue(res_terms.ok, res_terms.errors)
+
+        proc = subprocess.run(
+            [sys.executable, str(CHECKER_PATH), "--layer-deps", "--core-terms"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] layer-deps", proc.stdout)
+        self.assertIn("[PASS] core-terms", proc.stdout)
 
 
 if __name__ == "__main__":

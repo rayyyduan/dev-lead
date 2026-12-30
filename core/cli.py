@@ -21,7 +21,6 @@ if __package__ in (None, ""):
     __package__ = "core"
 
 from .cli_handlers import dispatch_cli_command
-from .cli_hub_handlers import register_hub_subparser
 from .cli_memory_handlers import register_memory_subparser
 from .cli_plugin_handlers import register_plugin_subparser
 from .cli_recall_handlers import register_recall_subparsers
@@ -268,7 +267,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", parents=[home_parent])
     p.add_argument("--socket", default=None)
 
-    register_hub_subparser(sub, home_parent)
     register_memory_subparser(sub, home_parent)
     register_plugin_subparser(sub, home_parent)
     register_recall_subparsers(sub, home_parent)

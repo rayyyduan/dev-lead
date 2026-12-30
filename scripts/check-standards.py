@@ -9,7 +9,9 @@ Checks:
   - SSOT sync between skills/dev-lead/SKILL.md and hooks/dev-lead-hook.py (--ssot)
   - Staged file hygiene for pre-commit (--staged / --staged-files)
   - Source file line-count hard cap (--file-size; <= 1000 lines, zero legacy exemptions)
-  - All repository checks together (--all: --versions + --ssot + --file-size + current branch)
+  - AST layer dependency direction (--layer-deps; forbids `core/` importing `plugins|hooks|runtime`)
+  - Microkernel business/tool term ban (--core-terms; forbids hardcoded business/tool words in `core/`)
+  - All repository checks together (--all: --versions + --ssot + --file-size + --plugin-manifests + --layer-deps + --core-terms + current branch)
 """
 
 from __future__ import annotations
@@ -22,6 +24,15 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from standards_architecture import (  # noqa: E402
+    CORE_SCAN_GLOB,
+    FORBIDDEN_CORE_BUSINESS_TERMS,
+    FORBIDDEN_CORE_IMPORT_ROOTS,
+    LEGACY_CORE_BUSINESS_TERMS,
+    LEGACY_LAYER_VIOLATIONS,
+    check_core_business_terms,
+    check_layer_dependencies,
+)
 from standards_git import (  # noqa: E402
     ALLOWED_COMMIT_TYPES,
     ALLOWED_STATIC_BRANCHES,
@@ -63,14 +74,19 @@ __all__ = [
     "ALLOWED_STATIC_BRANCHES",
     "BRANCH_NAME_RE",
     "CheckResult",
+    "CORE_SCAN_GLOB",
     "DEFAULT_MAX_SOURCE_LINES",
     "FILE_SIZE_EXCLUDED_PARTS",
     "FILE_SIZE_EXCLUDED_PREFIXES",
     "FILE_SIZE_SCAN_GLOBS",
+    "FORBIDDEN_CORE_BUSINESS_TERMS",
+    "FORBIDDEN_CORE_IMPORT_ROOTS",
     "FORBIDDEN_STAGED_BASENAMES",
     "FORBIDDEN_STAGED_SUFFIXES",
     "HARD_SUBJECT_MAX_LEN",
     "KERNEL_VERSION_RE",
+    "LEGACY_CORE_BUSINESS_TERMS",
+    "LEGACY_LAYER_VIOLATIONS",
     "LEGACY_LINE_LIMITS",
     "MAX_STAGED_FILE_BYTES",
     "PLACEHOLDER_SUBJECTS",
@@ -81,7 +97,9 @@ __all__ = [
     "SERVICE_VERSION_RE",
     "TAG_SEMVER_RE",
     "build_parser",
+    "check_core_business_terms",
     "check_file_sizes",
+    "check_layer_dependencies",
     "check_plugin_manifests",
     "check_ssot",
     "check_staged_files",
@@ -285,9 +303,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Validate all dev-lead-plugin.json manifests in the repository",
     )
     parser.add_argument(
+        "--layer-deps",
+        action="store_true",
+        help="Verify AST layer dependency direction (forbids core/ importing plugins|hooks|runtime)",
+    )
+    parser.add_argument(
+        "--core-terms",
+        action="store_true",
+        help="Verify core/ contains no new hardcoded business/personal-tool terms",
+    )
+    parser.add_argument(
         "--all",
         action="store_true",
-        help="Run --versions, --ssot, --file-size, --plugin-manifests, and current git branch validation",
+        help="Run --versions, --ssot, --file-size, --plugin-manifests, --layer-deps, --core-terms, and current git branch validation",
     )
     return parser
 
@@ -309,6 +337,8 @@ def main(argv: list[str] | None = None) -> int:
             args.ssot,
             args.file_size,
             args.plugin_manifests,
+            args.layer_deps,
+            args.core_terms,
             args.all,
         ]
     )
@@ -356,6 +386,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.plugin_manifests or args.all:
         results.append(check_plugin_manifests(repo_root))
+
+    if args.layer_deps or args.all:
+        results.append(check_layer_dependencies(repo_root))
+
+    if args.core_terms or args.all:
+        results.append(check_core_business_terms(repo_root))
 
     if args.staged_files is not None:
         results.append(check_staged_files(repo_root, explicit_files=args.staged_files))

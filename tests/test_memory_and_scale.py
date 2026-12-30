@@ -31,7 +31,6 @@ from core.memory import (  # noqa: E402
     supersede_memory,
     tokenize_for_fts,
 )
-from core.outbox_sync import set_hub_domain_config  # noqa: E402
 from core.schema import (  # noqa: E402
     CORE_DDL_STATEMENTS,
     HARD_KERNEL_DDL_STATEMENTS,
@@ -152,8 +151,7 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
             self.assertNotEqual(bad_cli.returncode, 0)
             self.assertEqual(json.loads(bad_cli.stderr)["errorCode"], ERROR_INVALID_ARGS)
 
-            # Privacy domain respected on outbox_events.
-            set_hub_domain_config(conn, instance_domains={"core-lead": "local_only"})
+            # Explicit privacy domain respected on outbox_events.
             old = add_memory(
                 conn,
                 home=self.home,
@@ -164,6 +162,7 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
                 content="旧方案打算用常驻 Python HTTP 服务加速 PreToolUse，暂未采用 Go 原生二进制。",
                 source_ref="adr:0003",
                 tags=["hook", "冷启动"],
+                domain="local_only",
                 now_ms_val=1_766_800_000_000,
             )
             outbox_rows = list_outbox_events(conn, domain="local_only")

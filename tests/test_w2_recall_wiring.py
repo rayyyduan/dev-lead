@@ -2,7 +2,7 @@
 - `core/memory.py` guardrails: tombstone resurrection block, token cap, secret firewall,
   `reject_memory` tombstone, `forget_memory`, and `audit_memories`.
 - `core/mcp_recall_tools.py` via real `DevLeadMCPServer`: `devlead_transcript_search`,
-  `devlead_transcript_read`, `devlead_library` (default `dry_run=True`), `devlead_read_state`.
+  `devlead_transcript_read`.
 - `core/cli_recall_handlers.py` + `core/cli_memory_handlers.py` via real `core/cli.py` subprocesses.
 - `core/__init__.py` lazy exports.
 """
@@ -40,7 +40,6 @@ from core.memory_guard import (  # noqa: E402
     ERROR_TOMBSTONE_MATCH,
     MAX_MEMORY_TOKENS,
 )
-from core.read_state import ERROR_REVISION_CONFLICT  # noqa: E402
 from core.schema import open_db  # noqa: E402
 from core.store import create_task, list_outbox_events, upsert_instance  # noqa: E402
 from core.transcript_search import sync_transcript_file  # noqa: E402
@@ -353,10 +352,10 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
         for expected in (
             "devlead_transcript_search",
             "devlead_transcript_read",
-            "devlead_library",
-            "devlead_read_state",
         ):
             self.assertIn(expected, tool_names)
+        self.assertNotIn("devlead_library", tool_names)
+        self.assertNotIn("devlead_read_state", tool_names)
 
         # exclude_current defaults to True -> excludes sess-cur-2 derived from actor_env.
         is_err, sr = self._rpc_call_tool("devlead_transcript_search", {"query": "pricing-engine", "lead": "alpha"})
@@ -398,121 +397,7 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
         self.assertTrue(is_err_miss)
         self.assertEqual(miss["errorCode"], ERROR_NOT_FOUND)
 
-    def test_mcp_library_list_bundle_and_safe_default_dry_run_tidy(self) -> None:
-        is_err, listed = self._rpc_call_tool("devlead_library", {"action": "list", "lead": "alpha"})
-        self.assertFalse(is_err)
-        self.assertTrue(listed["ok"])
-        self.assertGreaterEqual(listed["total"], 2)
-        self.assertTrue(any(s["reason"] == "symlink_skipped" for s in listed["skipped"]))
-        self.assertNotIn("ReportSecret9988776655443322", json.dumps(listed, ensure_ascii=False))
-
-        is_err_b, bundle = self._rpc_call_tool(
-            "devlead_library", {"action": "bundle", "lead": "alpha", "days": 7, "budget_ms": 2000},
-        )
-        self.assertFalse(is_err_b)
-        self.assertTrue(bundle["ok"])
-        self.assertEqual(bundle["kind"], "dev-lead-diagnostic-bundle")
-        self.assertIn("summary", bundle["sections"])
-        self.assertNotIn("ReportSecret9988776655443322", json.dumps(bundle, ensure_ascii=False))
-
-        # Omitting dry_run MUST default to dry_run=True and delete zero files.
-        is_err_t1, tidy_dry = self._rpc_call_tool("devlead_library", {"action": "tidy", "lead": "alpha", "retention_days": 14})
-        self.assertFalse(is_err_t1)
-        self.assertTrue(tidy_dry["dry_run"])
-        self.assertEqual(tidy_dry["cleaned_count"], 0)
-        cand_paths = {c["path"] for c in tidy_dry["candidates"]}
-        prot_paths = {p["path"] for p in tidy_dry["protected"]}
-        self.assertIn("alpha/reports/OLD-ORPHAN.md", cand_paths)
-        self.assertIn("alpha/reports/T-LIVE.md", prot_paths)
-        self.assertTrue(self.stale_orphan.exists())
-
-        # Explicit dry_run=False cleans ONLY the stale orphan and preserves active task report.
-        is_err_t2, tidy_live = self._rpc_call_tool(
-            "devlead_library", {"action": "tidy", "lead": "alpha", "retention_days": 14, "dry_run": False},
-        )
-        self.assertFalse(is_err_t2)
-        self.assertFalse(tidy_live["dry_run"])
-        self.assertGreaterEqual(tidy_live["cleaned_count"], 1)
-        self.assertFalse(self.stale_orphan.exists())
-        self.assertTrue(self.live_report.exists())
-
-    def test_mcp_read_state_cas_high_water_mark_and_secret_rejection(self) -> None:
-        scope = "lead:alpha:reports"
-        is_err0, init = self._rpc_call_tool("devlead_read_state", {"action": "get", "scope_key": scope, "reader_id": "panel-a"})
-        self.assertFalse(is_err0)
-        self.assertFalse(init["found"])
-        self.assertEqual(init["revision"], 0)
-
-        # Save via state object
-        is_err1, s1 = self._rpc_call_tool(
-            "devlead_read_state",
-            {
-                "action": "save",
-                "scope_key": scope,
-                "reader_id": "panel-a",
-                "state": {"seen": ["R1"]},
-                "base_revision": 0,
-                "observed_through_ms": 5000,
-            },
-        )
-        self.assertFalse(is_err1)
-        self.assertTrue(s1["ok"])
-        self.assertEqual(s1["revision"], 1)
-        self.assertEqual(s1["global_observed_through_ms"], 5000)
-
-        # Second reader advances global high-water mark via state_json string.
-        is_err2, s2 = self._rpc_call_tool(
-            "devlead_read_state",
-            {
-                "action": "save",
-                "scope_key": scope,
-                "reader_id": "wecom-b",
-                "state_json": json.dumps({"seen": ["R1", "R2"]}),
-                "observed_through_ms": 9000,
-            },
-        )
-        self.assertFalse(is_err2)
-        self.assertEqual(s2["global_observed_through_ms"], 9000)
-
-        # First reader sees cross-device high-water mark on get.
-        _, g1 = self._rpc_call_tool("devlead_read_state", {"action": "get", "scope_key": scope, "reader_id": "panel-a"})
-        self.assertEqual(g1["observed_through_ms"], 5000)
-        self.assertEqual(g1["global_observed_through_ms"], 9000)
-
-        # Stale base_revision returns structured REVISION_CONFLICT without overwriting.
-        is_err_c, conf = self._rpc_call_tool(
-            "devlead_read_state",
-            {
-                "action": "save",
-                "scope_key": scope,
-                "reader_id": "panel-a",
-                "state": {"seen": ["STALE"]},
-                "base_revision": 0,
-                "observed_through_ms": 12000,
-            },
-        )
-        self.assertFalse(is_err_c)
-        self.assertFalse(conf["ok"])
-        self.assertTrue(conf["conflict"])
-        self.assertEqual(conf["error_code"], ERROR_REVISION_CONFLICT)
-        self.assertEqual(conf["current_revision"], 1)
-        self.assertEqual(conf["state"], {"seen": ["R1"]})
-
-        # Secret inside read_state is rejected Fail-Closed.
-        is_err_sec, sec = self._rpc_call_tool(
-            "devlead_read_state",
-            {
-                "action": "save",
-                "scope_key": scope,
-                "reader_id": "panel-a",
-                "state": {"token": "ghp_1234567890abcdefghijklmnop123456"},
-            },
-        )
-        self.assertTrue(is_err_sec)
-        self.assertEqual(sec["errorCode"], ERROR_SECRET_DETECTED)
-        self.assertNotIn("ghp_1234567890", json.dumps(sec))
-
-    def test_cli_transcript_library_read_state_and_lazy_exports(self) -> None:
+    def test_cli_transcript_and_lazy_exports(self) -> None:
         # 1. transcript sync / search / read / precheck
         tr3 = self.root / "transcripts" / "sess-cli-3.jsonl"
         _write_jsonl(
@@ -549,47 +434,7 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
         self.assertTrue(pre["triggered"])
         self.assertIn("[dev-lead 历史线索]", pre["rendered"])
 
-        # 2. library list / bundle / tidy (default dry-run, then --apply)
-        p_ll = _run_cli(self.home, "library", "list", "--lead", "alpha")
-        self.assertEqual(p_ll.returncode, 0, p_ll.stderr)
-        self.assertGreaterEqual(json.loads(p_ll.stdout)["total"], 2)
-
-        p_lb = _run_cli(self.home, "library", "bundle", "--lead", "alpha", "--days", "7")
-        self.assertEqual(p_lb.returncode, 0, p_lb.stderr)
-        self.assertEqual(json.loads(p_lb.stdout)["kind"], "dev-lead-diagnostic-bundle")
-
-        p_td_dry = _run_cli(self.home, "library", "tidy", "--lead", "alpha", "--retention-days", "14")
-        self.assertEqual(p_td_dry.returncode, 0, p_td_dry.stderr)
-        td_dry = json.loads(p_td_dry.stdout)
-        self.assertTrue(td_dry["dry_run"])
-        self.assertTrue(self.stale_orphan.exists())
-
-        p_td_app = _run_cli(self.home, "library", "tidy", "--lead", "alpha", "--retention-days", "14", "--apply")
-        self.assertEqual(p_td_app.returncode, 0, p_td_app.stderr)
-        td_app = json.loads(p_td_app.stdout)
-        self.assertFalse(td_app["dry_run"])
-        self.assertFalse(self.stale_orphan.exists())
-        self.assertTrue(self.live_report.exists())
-
-        # 3. read-state save / get / list
-        p_rs_save = _run_cli(
-            self.home, "read-state", "save",
-            "--scope-key", "lead:alpha:decisions", "--reader-id", "cli-1",
-            "--state-json", '{"cursor":"D1"}', "--base-revision", "0", "--observed-through-ms", "7777",
-        )
-        self.assertEqual(p_rs_save.returncode, 0, p_rs_save.stderr)
-        self.assertEqual(json.loads(p_rs_save.stdout)["revision"], 1)
-
-        p_rs_get = _run_cli(
-            self.home, "read-state", "get",
-            "--scope-key", "lead:alpha:decisions", "--reader-id", "cli-1",
-        )
-        self.assertEqual(p_rs_get.returncode, 0, p_rs_get.stderr)
-        rs_g = json.loads(p_rs_get.stdout)
-        self.assertTrue(rs_g["found"])
-        self.assertEqual(rs_g["observed_through_ms"], 7777)
-
-        # 4. Lazy exports on `core`
+        # 2. Lazy exports on `core`
         for attr in (
             "forget_memory",
             "audit_memories",
@@ -599,40 +444,11 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
             "search_transcripts",
             "read_transcript_context",
             "precheck_recall",
-            "list_library_items",
-            "collect_diagnostic_bundle",
-            "tidy_workspace",
-            "get_read_state",
-            "save_read_state",
-            "list_read_states",
         ):
             self.assertTrue(callable(getattr(core, attr)), f"core.{attr} must be lazily exported")
 
     def test_p1_1_mcp_null_and_non_bool_cannot_bypass_safe_defaults(self) -> None:
         from core.mcp_recall_tools import handle_recall_tool
-
-        # dry_run: None via JSON-RPC MUST stay True (preview only) and NEVER delete stale_orphan.
-        is_err, res_null = self._rpc_call_tool(
-            "devlead_library",
-            {"action": "tidy", "lead": "alpha", "retention_days": 14, "dry_run": None},
-        )
-        self.assertFalse(is_err)
-        self.assertTrue(res_null["dry_run"])
-        self.assertEqual(res_null["cleaned_count"], 0)
-        self.assertTrue(self.stale_orphan.exists())
-
-        # Non-bool fuzzy values ("false", 0) MUST Fail-Closed via both JSON-RPC and direct handler.
-        for bad_val in ("false", 0):
-            is_err_bad, err_bad = self._rpc_call_tool(
-                "devlead_library",
-                {"action": "tidy", "lead": "alpha", "retention_days": 14, "dry_run": bad_val},
-            )
-            self.assertTrue(is_err_bad)
-            self.assertEqual(err_bad["errorCode"], ERROR_INVALID_ARGS)
-            with self.assertRaises(KernelError) as direct_ctx:
-                handle_recall_tool(self.server, "devlead_library", {"action": "tidy", "lead": "alpha", "dry_run": bad_val})
-            self.assertEqual(direct_ctx.exception.error_code, ERROR_INVALID_ARGS)
-        self.assertTrue(self.stale_orphan.exists())
 
         # exclude_current: None MUST keep excluding current session (sess-cur-2).
         is_err_ex, sr_null = self._rpc_call_tool(
@@ -651,19 +467,7 @@ class TestW2MCPRecallToolsAndCLI(unittest.TestCase):
                 )
             self.assertEqual(ex_ctx.exception.error_code, ERROR_INVALID_ARGS)
 
-    def test_p1_2_and_p1_4_cli_read_state_blocks_secrets_and_transcript_cli_redacts(self) -> None:
-        # CLI read-state save MUST reject JSON quoted credentials Fail-Closed without echoing secret.
-        bad_rs = _run_cli(
-            self.home, "read-state", "save",
-            "--scope-key", "lead:alpha:sec", "--reader-id", "cli-sec",
-            "--state-json", '{"api_key": "supersecretvalue123", "ipc_token": "tok_secret_123456"}',
-        )
-        self.assertNotEqual(bad_rs.returncode, 0)
-        err_obj = json.loads(bad_rs.stderr)
-        self.assertEqual(err_obj["errorCode"], ERROR_SECRET_DETECTED)
-        self.assertNotIn("supersecretvalue123", bad_rs.stderr)
-        self.assertNotIn("tok_secret_123456", bad_rs.stderr)
-
+    def test_p1_4_transcript_cli_redacts_secrets(self) -> None:
         # CLI transcript search / read / precheck MUST redact credentials.
         p_sr = _run_cli(self.home, "transcript", "search", "--lead", "alpha", "--query", "pricing-engine")
         self.assertEqual(p_sr.returncode, 0, p_sr.stderr)

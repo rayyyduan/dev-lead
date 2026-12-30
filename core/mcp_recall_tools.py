@@ -1,45 +1,29 @@
-"""MCP recall, deliverable library, and read-state tools for `core/mcp_server.py`.
+"""MCP recall tools for `core/mcp_server.py`.
 
-Exposes 4 strongly-typed tools:
+Exposes 2 strongly-typed tools:
   - `devlead_transcript_search`
   - `devlead_transcript_read`
-  - `devlead_library` (defaults `dry_run=True` for safe tidy previews)
-  - `devlead_read_state` (optimistic `base_revision` CAS + cross-device high-water mark)
 
 Security invariants:
   - Strict schema validation + fail-closed argument bounds.
   - Sensitive credentials in transcript excerpts/bodies are redacted before leaving the server.
-  - Secrets are rejected from being persisted into `read_states`.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any, Mapping
 
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
-from .library import (
-    DEFAULT_BUDGET_MS,
-    DEFAULT_DIAGNOSTIC_DAYS,
-    DEFAULT_MAX_BYTES,
-    DEFAULT_RETENTION_DAYS,
-    collect_diagnostic_bundle,
-    list_library_items,
-    tidy_workspace,
-)
-from .memory_guard import redact_sensitive_obj, redact_sensitive_text
-from .read_state import get_read_state, list_read_states, save_read_state
+from .memory_guard import redact_sensitive_text
 from .schema import open_db
 from .transcript_search import read_transcript_context, search_transcripts
 
 RECALL_TOOL_NAMES: tuple[str, ...] = (
     "devlead_transcript_search",
     "devlead_transcript_read",
-    "devlead_library",
-    "devlead_read_state",
 )
 
 
@@ -91,55 +75,6 @@ def build_recall_tool_definitions() -> list[dict[str, Any]]:
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
                     "max_chars": {"type": "integer", "minimum": 64, "maximum": 16000, "default": 2400},
                     "harness": {"type": "string", "description": "Optional harness disambiguator."},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "devlead_library",
-            "description": (
-                "Unified deliverable index (`list`), read-only 7-day tiered diagnostic bundle (`bundle`), "
-                "and safe workspace cleanup (`tidy`). Always defaults to `dry_run: true` for safety."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {"type": "string", "enum": ["list", "bundle", "tidy"]},
-                    "lead": {"type": "string", "description": "Optional dev-lead instance name filter."},
-                    "kind": {"type": "string", "description": "Optional deliverable kind/media filter for `list`."},
-                    "query": {"type": "string", "description": "Optional keyword filter for `list`."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
-                    "days": {"type": "integer", "minimum": 1, "maximum": 365, "default": DEFAULT_DIAGNOSTIC_DAYS},
-                    "budget_ms": {"type": "integer", "minimum": 0, "maximum": 120000, "default": DEFAULT_BUDGET_MS},
-                    "max_bytes": {"type": "integer", "minimum": 256, "maximum": 4194304, "default": DEFAULT_MAX_BYTES},
-                    "retention_days": {"type": "integer", "minimum": 0, "maximum": 3650, "default": DEFAULT_RETENTION_DAYS},
-                    "dry_run": {
-                        "type": "boolean",
-                        "default": True,
-                        "description": "Preview only when true (default). Must pass `dry_run: false` to execute `tidy` deletions.",
-                    },
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "devlead_read_state",
-            "description": (
-                "Optimistic-CAS cross-device read state (`get`, `save`, or `list`). "
-                "Supports `base_revision` conflict detection and returns `global_observed_through_ms` high-water mark."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "required": ["action", "scope_key"],
-                "properties": {
-                    "action": {"type": "string", "enum": ["get", "save", "list"]},
-                    "scope_key": {"type": "string", "minLength": 1, "description": "Namespaced scope key (e.g. lead:core:reports)."},
-                    "reader_id": {"type": "string", "description": "Reader/client identifier (required for `save`)."},
-                    "state": {"type": "object", "description": "Finite JSON state object for `save` (<=256 KiB)."},
-                    "state_json": {"type": "string", "description": "Alternative JSON object string for `save` (<=256 KiB)."},
-                    "base_revision": {"type": "integer", "minimum": 0, "description": "Expected current revision for optimistic CAS."},
-                    "observed_through_ms": {"type": "integer", "minimum": 0, "description": "Monotonic high-water timestamp in epoch ms."},
                 },
                 "additionalProperties": False,
             },
@@ -204,17 +139,6 @@ def _strict_bool_arg(args: dict[str, Any], key: str, *, default: bool) -> bool:
     return val
 
 
-def _redact_read_state_entry(res: dict[str, Any]) -> dict[str, Any]:
-    out = dict(res)
-    if isinstance(out.get("state"), dict):
-        clean_state = redact_sensitive_obj(out["state"])
-        out["state"] = clean_state
-        out["state_json"] = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
-    elif isinstance(out.get("state_json"), str):
-        out["state_json"] = redact_sensitive_text(out["state_json"])
-    return out
-
-
 def _handle_transcript_search(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     session_id = str(args.get("session_id") or "").strip()
     exclude_current = _strict_bool_arg(args, "exclude_current", default=True)
@@ -272,84 +196,12 @@ def _handle_transcript_read(server: Any, args: dict[str, Any]) -> dict[str, Any]
         conn.close()
 
 
-def _handle_library(server: Any, args: dict[str, Any]) -> dict[str, Any]:
-    action = str(args["action"]).strip()
-    lead = str(args.get("lead") or "").strip()
-    conn = open_db(server.home)
-    try:
-        if action == "list":
-            return list_library_items(
-                server.home,
-                conn,
-                lead_name=lead,
-                kind=str(args.get("kind") or "").strip(),
-                query=str(args.get("query") or "").strip(),
-                limit=int(args.get("limit") if args.get("limit") is not None else 50),
-            )
-        if action == "bundle":
-            return collect_diagnostic_bundle(
-                server.home,
-                conn,
-                lead_name=lead,
-                days=int(args.get("days") if args.get("days") is not None else DEFAULT_DIAGNOSTIC_DAYS),
-                budget_ms=int(args.get("budget_ms") if args.get("budget_ms") is not None else DEFAULT_BUDGET_MS),
-                max_bytes=int(args.get("max_bytes") if args.get("max_bytes") is not None else DEFAULT_MAX_BYTES),
-            )
-        return tidy_workspace(
-            server.home,
-            conn,
-            lead_name=lead,
-            retention_days=int(args.get("retention_days") if args.get("retention_days") is not None else DEFAULT_RETENTION_DAYS),
-            dry_run=_strict_bool_arg(args, "dry_run", default=True),
-        )
-    finally:
-        conn.close()
-
-
-def _handle_read_state(server: Any, args: dict[str, Any]) -> dict[str, Any]:
-    action = str(args["action"]).strip()
-    scope_key = str(args["scope_key"]).strip()
-    reader_id = str(args.get("reader_id") or "").strip()
-
-    conn = open_db(server.home)
-    try:
-        if action == "get":
-            return _redact_read_state_entry(get_read_state(conn, scope_key=scope_key, reader_id=reader_id))
-        if action == "list":
-            items = [_redact_read_state_entry(it) for it in list_read_states(conn, scope_key=scope_key)]
-            return {"ok": True, "scope_key": scope_key, "count": len(items), "items": items}
-        if not reader_id:
-            raise KernelError(ERROR_INVALID_ARGS, "reader_id is required for read_state save")
-        has_obj = args.get("state") is not None
-        has_str = args.get("state_json") is not None
-        if has_obj and has_str:
-            raise KernelError(ERROR_INVALID_ARGS, "Specify either `state` or `state_json`, not both")
-        if not has_obj and not has_str:
-            raise KernelError(ERROR_INVALID_ARGS, "Either `state` or `state_json` is required for read_state save")
-        raw_state: dict[str, Any] | str = args["state"] if has_obj else str(args["state_json"])
-        res = save_read_state(
-            conn,
-            scope_key=scope_key,
-            reader_id=reader_id,
-            state=raw_state,
-            base_revision=args.get("base_revision"),
-            observed_through_ms=args.get("observed_through_ms"),
-        )
-        return _redact_read_state_entry(res)
-    finally:
-        conn.close()
-
-
 def handle_recall_tool(server: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Dispatch one of the 4 recall/library/read-state MCP tools."""
+    """Dispatch one of the 2 transcript recall MCP tools."""
     if name == "devlead_transcript_search":
         return _handle_transcript_search(server, args)
     if name == "devlead_transcript_read":
         return _handle_transcript_read(server, args)
-    if name == "devlead_library":
-        return _handle_library(server, args)
-    if name == "devlead_read_state":
-        return _handle_read_state(server, args)
     raise KernelError(ERROR_INVALID_ARGS, f"Unsupported recall tool: {name}")
 
 

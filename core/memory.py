@@ -17,7 +17,6 @@ from .memory_guard import (
     DEFAULT_CONSOLIDATION_INTERVAL_MS, DEFAULT_CONSOLIDATION_MIN_CANDIDATES, MAX_MEMORY_TOKENS,
     evaluate_consolidation_gate, mark_consolidated, record_tombstone, validate_memory_write,
 )
-from .outbox_sync import get_hub_domain_config, resolve_effective_domain
 from .schema import bump_rev, tx
 from .store import get_task
 from .store_runs import append_outbox_event
@@ -204,21 +203,13 @@ def _resolve_memory_outbox_domain(
     project_id: str,
     explicit_domain: str | None = None,
 ) -> str:
+    del conn, lead_name, project_id
     if explicit_domain is not None and str(explicit_domain).strip():
         clean = str(explicit_domain).strip().lower()
         if clean not in OUTBOX_DOMAINS:
             raise KernelError(ERROR_INVALID_ARGS, f"Invalid privacy domain: {explicit_domain!r}")
         return clean
-    cfg = get_hub_domain_config(conn)
-    return resolve_effective_domain(
-        {
-            "domain": "shared",
-            "entity_type": "memory",
-            "entity_id": "",
-            "payload": {"leadName": lead_name, "projectId": project_id},
-        },
-        domain_config=cfg,
-    )
+    return "shared"
 
 
 def add_memory(

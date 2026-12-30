@@ -3,7 +3,7 @@
 
 Supports both newline-delimited JSON (NDJSON) and `Content-Length` framing,
 protocol version negotiation (`2024-11-05` / `2025-03-26` / `2025-06-18`),
-10 strongly-typed tools, and 2 native resources (`devlead://overview` and
+17 strongly-typed tools, and 2 native resources (`devlead://overview` and
 `devlead://lead/{lead}/context`).
 
 Prefers the local resident UDS `dev-lead-service` when available and falls back

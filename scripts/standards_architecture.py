@@ -1,0 +1,352 @@
+"""AST layer-direction and microkernel business-term ratchet validators for check-standards.py.
+
+Enforces two architecture guardrails over `core/**/*.py`:
+  1. Layer dependency direction (AST): `core/` must NOT import `plugins.*`, `hooks.*`, or `runtime.*`,
+     covering static `import`/`from ... import`, relative imports escaping `core/`, multi-alias
+     imports, and constant-string dynamic imports (`importlib.import_module` / `__import__`).
+  2. Kernel business/tool term ban: `core/` must NOT embed domain-specific or personal-tool terms
+     (e.g. `sim-mgr`, `adb`, `hdc`, `flutter`, `cnb.cool`, `wb-wecom`, `lark-cli`), including
+     regex-escaped dots (`cnb\\.cool`) and underscore/env-var variants (`WB_WECOM_*`, `_ADB_*`).
+
+Existing pre-refactor violations scheduled for Phases 2/3 are locked behind shrink-only
+ratchet tables (`LEGACY_LAYER_VIOLATIONS`, `LEGACY_CORE_BUSINESS_TERMS`):
+  - Any new file or new violation fails CI immediately.
+  - Existing counts may only shrink toward zero, never grow; lower counts emit a tighten warning.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+from standards_git import CheckResult
+
+CORE_SCAN_GLOB = "core/**/*.py"
+EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules"})
+
+FORBIDDEN_CORE_IMPORT_ROOTS: tuple[str, ...] = (
+    "plugins",
+    "hooks",
+    "runtime",
+)
+
+# Shrink-only ratchet for pre-existing `core/` -> `plugins|hooks|runtime` imports.
+# Keys are exact module/symbol targets (per alias) to prevent single-line multi-alias bypasses.
+# Entries are scheduled for removal in Phases 2 & 3; new entries or higher counts fail CI.
+LEGACY_LAYER_VIOLATIONS: dict[str, dict[str, int]] = {
+    # Phase 3: move CLI handlers out of `core/` into `runtime/cli/`.
+    "core/cli_handlers.py": {"plugins.harnesses.list_plugins": 1},
+    # Phase 3: move UDS daemon out of `core/` into `runtime/service/`.
+    "core/service.py": {"plugins.harnesses": 1},
+    # Phase 2: decouple harness alias resolution from `core/utils.py`.
+    "core/utils.py": {"plugins.harnesses.registry": 1},
+}
+
+FORBIDDEN_CORE_BUSINESS_TERMS: tuple[str, ...] = (
+    "sim-mgr",
+    "adb",
+    "hdc",
+    "fastboot",
+    "idevice",
+    "simctl",
+    "xcrun",
+    "flutter",
+    "xcodebuild",
+    "gradle",
+    "cnb.cool",
+    "wb-wecom",
+    "lark-cli",
+    "受保护真机",
+    "受保护测试机",
+)
+
+# Shrink-only ratchet for pre-existing domain/tool terms in `core/` awaiting Phase 2 plugin extraction.
+# Note: `core/policy.py` has ZERO exemptions and must remain 100% clean.
+LEGACY_CORE_BUSINESS_TERMS: dict[str, dict[str, int]] = {
+    # Phase 2: remove direct WeCom env/plugin invocation from `core/message_center/rpc.py`.
+    "core/message_center/rpc.py": {"wb-wecom": 1},
+    # Phase 2: extract WeCom loopback HTTP transport into `plugins/builtin/wecom-notifier`.
+    "core/message_center/transports.py": {"wb-wecom": 2},
+    # Phase 2: extract dev turn-guard rules into `plugins/builtin/dev-turn-guard`.
+    "core/turn_guard.py": {"flutter": 2, "gradle": 2, "lark-cli": 1, "xcodebuild": 1},
+    # Phase 2: extract cnb.cool external-ref parser into dev plugin.
+    "core/utils.py": {"cnb.cool": 6},
+}
+
+
+def _iter_core_python_files(repo_root: Path) -> list[tuple[str, Path]]:
+    targets: list[tuple[str, Path]] = []
+    for path in sorted(repo_root.glob(CORE_SCAN_GLOB)):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            rel_path = path.relative_to(repo_root)
+        except ValueError:
+            continue
+        if any(part in EXCLUDED_PARTS for part in rel_path.parts):
+            continue
+        targets.append((rel_path.as_posix(), path))
+    targets.sort(key=lambda item: item[0])
+    return targets
+
+
+def _extract_dynamic_import_arg(call: ast.Call) -> str | None:
+    fn = call.func
+    is_dynamic = (
+        (isinstance(fn, ast.Name) and fn.id in ("__import__", "import_module"))
+        or (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
+    )
+    if not is_dynamic:
+        return None
+    arg_node: ast.AST | None = call.args[0] if call.args else None
+    if arg_node is None:
+        for kw in call.keywords:
+            if kw.arg == "name":
+                arg_node = kw.value
+                break
+    if isinstance(arg_node, ast.Constant) and isinstance(arg_node.value, str):
+        return arg_node.value.strip()
+    return None
+
+
+def _extract_forbidden_imports(
+    source: str,
+    rel_path: str,
+    forbidden_roots: tuple[str, ...],
+) -> tuple[list[tuple[int, str]], str | None]:
+    try:
+        tree = ast.parse(source, filename=rel_path)
+    except SyntaxError as exc:
+        return [], f"{rel_path}: syntax error during AST layer check: {exc}"
+
+    forbidden_set = set(forbidden_roots)
+    # Package depth below repo root: `core/foo.py` -> 1 (`from ..x` escapes `core/`);
+    # `core/sub/foo.py` -> 2 (`from ..x` stays in `core/`, `from ...x` escapes `core/`).
+    pkg_depth = max(1, len(Path(rel_path).parts) - 1)
+    hits: list[tuple[int, str]] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".", 1)[0]
+                if top in forbidden_set:
+                    hits.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                top = node.module.split(".", 1)[0]
+                if top in forbidden_set:
+                    for alias in node.names:
+                        hits.append((node.lineno, f"{node.module}.{alias.name}"))
+            elif node.level > pkg_depth:
+                if node.module:
+                    top = node.module.split(".", 1)[0]
+                    if top in forbidden_set:
+                        for alias in node.names:
+                            hits.append((node.lineno, f"{node.module}.{alias.name}"))
+                else:
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        if top in forbidden_set:
+                            hits.append((node.lineno, alias.name))
+        elif isinstance(node, ast.Call):
+            dyn_target = _extract_dynamic_import_arg(node)
+            if not dyn_target:
+                continue
+            if dyn_target.startswith("."):
+                stripped = dyn_target.lstrip(".")
+                rel_level = len(dyn_target) - len(stripped)
+                if rel_level > pkg_depth and stripped and stripped.split(".", 1)[0] in forbidden_set:
+                    hits.append((node.lineno, stripped))
+            elif dyn_target.split(".", 1)[0] in forbidden_set:
+                hits.append((node.lineno, dyn_target))
+
+    hits.sort(key=lambda item: (item[0], item[1]))
+    return hits, None
+
+
+def _emit_tighten_warnings(
+    result: CheckResult,
+    rel_path: str,
+    allowed_map: dict[str, int] | None,
+    actual_counts: dict[str, int],
+    label: str,
+) -> None:
+    if not allowed_map:
+        return
+    for key, ceiling in sorted(allowed_map.items()):
+        actual = actual_counts.get(key, 0)
+        if actual < ceiling:
+            result.warnings.append(
+                f"{rel_path}: legacy {label} ratchet for `{key}` can be tightened from {ceiling} to {actual}"
+            )
+
+
+def check_layer_dependencies(
+    repo_root: Path,
+    *,
+    forbidden_roots: tuple[str, ...] = FORBIDDEN_CORE_IMPORT_ROOTS,
+    legacy_violations: dict[str, dict[str, int]] | None = None,
+) -> CheckResult:
+    """Verify `core/**/*.py` never introduces forbidden imports of `plugins|hooks|runtime`."""
+    result = CheckResult(name="layer-deps")
+    effective_legacy = LEGACY_LAYER_VIOLATIONS if legacy_violations is None else legacy_violations
+    targets = _iter_core_python_files(repo_root)
+    seen_files = {rel for rel, _ in targets}
+
+    legacy_files_checked = 0
+    for rel_path, abs_path in targets:
+        try:
+            source = abs_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append(f"{rel_path}: failed to read file for AST layer check: {exc}")
+            continue
+
+        hits, parse_err = _extract_forbidden_imports(source, rel_path, forbidden_roots)
+        if parse_err:
+            result.errors.append(parse_err)
+            continue
+
+        allowed_map = effective_legacy.get(rel_path)
+        if allowed_map is not None:
+            legacy_files_checked += 1
+
+        counts: dict[str, int] = {}
+        first_line: dict[str, int] = {}
+        for lineno, mod_name in hits:
+            counts[mod_name] = counts.get(mod_name, 0) + 1
+            first_line.setdefault(mod_name, lineno)
+
+        _emit_tighten_warnings(result, rel_path, allowed_map, counts, "layer-deps")
+
+        for mod_name, count in sorted(counts.items()):
+            ceiling = (allowed_map or {}).get(mod_name, 0)
+            if count > ceiling:
+                lineno = first_line[mod_name]
+                if ceiling == 0:
+                    result.errors.append(
+                        f"{rel_path}:{lineno}: forbidden core import `{mod_name}` "
+                        f"(Layer 1 `core/` must not import {', '.join(forbidden_roots)})"
+                    )
+                else:
+                    result.errors.append(
+                        f"{rel_path}:{lineno}: forbidden core import `{mod_name}` count {count} "
+                        f"exceeds legacy ratchet baseline {ceiling} (+{count - ceiling}); "
+                        "legacy violations are shrink-only"
+                    )
+
+    for legacy_rel in sorted(effective_legacy):
+        if legacy_rel not in seen_files:
+            result.warnings.append(
+                f"{legacy_rel}: stale legacy layer-deps ratchet entry (file no longer exists)"
+            )
+
+    if result.ok:
+        result.detail = (
+            f"{len(targets)} core file(s) AST-checked "
+            f"(forbidden roots: {', '.join(forbidden_roots)}; {legacy_files_checked} legacy ratchet entry/entries intact)"
+        )
+    return result
+
+
+def _compile_term_patterns(terms: tuple[str, ...]) -> list[tuple[str, re.Pattern[str]]]:
+    compiled: list[tuple[str, re.Pattern[str]]] = []
+    for raw in terms:
+        term = raw.strip()
+        if not term:
+            continue
+        is_ascii = all(ord(ch) < 128 for ch in term)
+        if is_ascii:
+            # Allow regex-escaped dots (`cnb\.cool`) and hyphen/underscore variants (`WB_WECOM`).
+            parts: list[str] = []
+            for ch in term:
+                if ch == ".":
+                    parts.append(r"\\?\.")
+                elif ch == "-":
+                    parts.append(r"[-_]")
+                else:
+                    parts.append(re.escape(ch))
+            body = "".join(parts)
+            suffix = r"[A-Za-z0-9_]*" if term.lower() == "idevice" else r"(?![A-Za-z0-9])"
+            pat = re.compile(rf"(?<![A-Za-z0-9]){body}{suffix}", re.IGNORECASE)
+        else:
+            pat = re.compile(re.escape(term))
+        compiled.append((term.lower(), pat))
+    return compiled
+
+
+def check_core_business_terms(
+    repo_root: Path,
+    *,
+    forbidden_terms: tuple[str, ...] = FORBIDDEN_CORE_BUSINESS_TERMS,
+    legacy_terms: dict[str, dict[str, int]] | None = None,
+) -> CheckResult:
+    """Verify `core/**/*.py` stays free of domain-specific / personal-tool hardcoded terms."""
+    result = CheckResult(name="core-terms")
+    effective_legacy = LEGACY_CORE_BUSINESS_TERMS if legacy_terms is None else legacy_terms
+    patterns = _compile_term_patterns(forbidden_terms)
+    targets = _iter_core_python_files(repo_root)
+    seen_files = {rel for rel, _ in targets}
+
+    legacy_files_checked = 0
+    for rel_path, abs_path in targets:
+        try:
+            text = abs_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append(f"{rel_path}: failed to read file for core-terms check: {exc}")
+            continue
+
+        allowed_map = effective_legacy.get(rel_path)
+        if allowed_map is not None:
+            legacy_files_checked += 1
+
+        counts: dict[str, int] = {}
+        first_line: dict[str, int] = {}
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for term_key, pat in patterns:
+                matches = pat.findall(line)
+                if matches:
+                    counts[term_key] = counts.get(term_key, 0) + len(matches)
+                    first_line.setdefault(term_key, lineno)
+
+        _emit_tighten_warnings(result, rel_path, allowed_map, counts, "core-terms")
+
+        for term_key, count in sorted(counts.items()):
+            ceiling = (allowed_map or {}).get(term_key, 0)
+            if count > ceiling:
+                lineno = first_line[term_key]
+                if ceiling == 0:
+                    result.errors.append(
+                        f"{rel_path}:{lineno}: forbidden business/tool term `{term_key}` in `core/` "
+                        f"({count} occurrence(s)); move domain/tool rules into `plugins/`"
+                    )
+                else:
+                    result.errors.append(
+                        f"{rel_path}:{lineno}: business/tool term `{term_key}` count {count} "
+                        f"exceeds legacy ratchet baseline {ceiling} (+{count - ceiling}); "
+                        "legacy terms are shrink-only"
+                    )
+
+    for legacy_rel in sorted(effective_legacy):
+        if legacy_rel not in seen_files:
+            result.warnings.append(
+                f"{legacy_rel}: stale legacy core-terms ratchet entry (file no longer exists)"
+            )
+
+    if result.ok:
+        result.detail = (
+            f"{len(targets)} core file(s) scanned against {len(patterns)} forbidden business/tool term(s) "
+            f"({legacy_files_checked} legacy ratchet entry/entries intact)"
+        )
+    return result
+
+
+__all__ = [
+    "CORE_SCAN_GLOB",
+    "FORBIDDEN_CORE_BUSINESS_TERMS",
+    "FORBIDDEN_CORE_IMPORT_ROOTS",
+    "LEGACY_CORE_BUSINESS_TERMS",
+    "LEGACY_LAYER_VIOLATIONS",
+    "check_core_business_terms",
+    "check_layer_dependencies",
+]

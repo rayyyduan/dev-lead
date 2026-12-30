@@ -514,21 +514,24 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
         repo_dir.mkdir()
         host_id = "mac-work-01"
 
-        # L1 Global preferences: soft reply_style + allow_actions + limit
+        # L1 Global preferences: explicit JSON policy block (soft reply_style + allow_actions + limit)
         (self.home / "preferences.md").write_text(
             "# Global\n"
-            "- reply_style: cat-latex\n"
-            "- allow_actions: read, edit, test, commit, merge, device\n"
-            "- max_files: 30\n",
+            "```dev-lead-policy\n"
+            '{"soft":{"reply_style":"cat-latex"},'
+            '"hard":{"allow_actions":["read","write","execute","commit","merge"],"limits":{"max_files":30}}}\n'
+            "```\n",
             encoding="utf-8",
         )
-        # L2 Machine-local: overrides soft style, locks PROD-PHONE-01, denies push, sets tighter max_files
+        # L2 Machine-local: overrides soft style, denies push via explicit JSON block, tighter max_files.
+        # Free-form Chinese device prose is intentionally NOT scraped by core/policy.py (owned by plugin).
         (self.home / "local.md").write_text(
             "# Local\n"
-            "- reply_style: minimal\n"
             "- 受保护设备：`PROD-PHONE-01`\n"
-            "- deny_actions: push\n"
-            "- max_files: 12\n",
+            "```dev-lead-policy\n"
+            '{"soft":{"reply_style":"minimal"},'
+            '"hard":{"deny_actions":["push"],"deny_paths":["**/secrets/**"],"limits":{"max_files":12}}}\n'
+            "```\n",
             encoding="utf-8",
         )
         # L2.5 External machine project mapping + project personal rules
@@ -542,12 +545,13 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
         proj_dir.mkdir(parents=True)
         (proj_dir / "rules.md").write_text(
             "# Pay App External Personal Rules\n"
-            "- require_decision_actions: merge\n"
-            "- max_files: 6\n",
+            "```dev-lead-policy\n"
+            '{"hard":{"require_decision_actions":["merge"],"deny_commands":["\\\\bdeploy-prod\\\\b"],"limits":{"max_files":6}}}\n'
+            "```\n",
             encoding="utf-8",
         )
 
-        # L4 Instance attempts to relax local bans (`allow_actions: [device, push]`, `block_all_devices: false`, `max_files: 99`)
+        # L4 Instance attempts to relax local bans (`allow_actions` includes `push`, `max_files: 99`)
         conn = core.open_db(self.home)
         try:
             core.upsert_instance(
@@ -558,8 +562,8 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
                 rules_md=(
                     "```dev-lead-policy\n"
                     '{"soft":{"reply_style":"cat-plain"},'
-                    '"hard":{"allow_actions":["read","edit","test","merge","push","device"],'
-                    '"block_all_devices":false,"limits":{"max_files":99}}}\n'
+                    '"hard":{"allow_actions":["read","write","execute","merge","push"],'
+                    '"limits":{"max_files":99}}}\n'
                     "```\n"
                 ),
             )
@@ -580,25 +584,38 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
             self.assertEqual(res_push["decision"], "DENY")
             self.assertEqual(res_push["errorCode"], "POLICY_DENIED")
 
-            # Instance CANNOT widen `allow_actions` intersection (`commit` was dropped by L4, `release` wasn't in L1)
+            # Instance CANNOT widen `allow_actions` intersection (`commit` was dropped by L4)
             res_commit = evaluate_policy(
                 conn, self.home, action="commit", lead_name="pay-lead", host_id=host_id, cwd=str(repo_dir),
             )
             self.assertEqual(res_commit["decision"], "DENY")
 
-            # Instance CANNOT bypass local.md protected device `PROD-PHONE-01`
+            # Explicit JSON `deny_paths` and `deny_commands` enforce DENY
+            res_secret = evaluate_policy(
+                conn, self.home, action="write", lead_name="pay-lead", host_id=host_id,
+                cwd=str(repo_dir), target_paths=[str(repo_dir / "secrets" / "prod.key")],
+            )
+            self.assertEqual(res_secret["decision"], "DENY")
+            self.assertEqual(res_secret["errorCode"], "POLICY_DENIED")
+
+            res_cmd = evaluate_policy(
+                conn, self.home, action="execute", lead_name="pay-lead", host_id=host_id,
+                cwd=str(repo_dir), command="deploy-prod --force",
+            )
+            self.assertEqual(res_cmd["decision"], "DENY")
+            self.assertEqual(res_cmd["errorCode"], "POLICY_DENIED")
+
+            # Free-form Markdown device prose in local.md is NOT scraped by core/policy.py (owned by plugin)
             res_dev = evaluate_policy(
                 conn,
                 self.home,
-                action="device",
+                action="execute",
                 lead_name="pay-lead",
                 host_id=host_id,
                 cwd=str(repo_dir),
                 command="adb -s PROD-PHONE-01 install app.apk",
             )
-            self.assertEqual(res_dev["decision"], "DENY")
-            self.assertEqual(res_dev["errorCode"], "POLICY_DENIED")
-            self.assertIn("PROD-PHONE-01", res_dev["reason"])
+            self.assertEqual(res_dev["decision"], "ALLOW")
 
             # External project rules require user confirmation for `merge`
             res_merge = evaluate_policy(
@@ -607,30 +624,52 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
             self.assertEqual(res_merge["decision"], "REQUIRE_DECISION")
             self.assertEqual(res_merge["errorCode"], "DECISION_REQUIRED")
 
-            # Active lease on `device:SIM-99` blocks other sessions, allows lease owner!
+            # Active lease on `device:SIM-99` blocks other sessions (both by resource_id and command token), allows owner!
             core.acquire_lease(
                 conn, self.home, "device", "SIM-99",
                 owner_host=host_id, owner_session="sess-owner", owner_lead="pay-lead", ttl_ms=60_000,
             )
             res_other = evaluate_policy(
-                conn, self.home, action="device", lead_name="pay-lead", host_id=host_id,
+                conn, self.home, action="execute", lead_name="pay-lead", host_id=host_id,
                 session_id="sess-intruder", resource_id="SIM-99", cwd=str(repo_dir),
             )
             self.assertEqual(res_other["decision"], "DENY")
             self.assertEqual(res_other["errorCode"], "LEASE_CONFLICT")
 
+            res_other_cmd = evaluate_policy(
+                conn, self.home, action="execute", lead_name="pay-lead", host_id=host_id,
+                session_id="sess-intruder", command="run-sim --target SIM-99", cwd=str(repo_dir),
+            )
+            self.assertEqual(res_other_cmd["decision"], "DENY")
+            self.assertEqual(res_other_cmd["errorCode"], "LEASE_CONFLICT")
+
             res_owner = evaluate_policy(
-                conn, self.home, action="device", lead_name="pay-lead", host_id=host_id,
+                conn, self.home, action="execute", lead_name="pay-lead", host_id=host_id,
                 session_id="sess-owner", resource_id="SIM-99", cwd=str(repo_dir),
             )
             self.assertEqual(res_owner["decision"], "ALLOW")
 
-            # Direct merge unit check: block_all_devices=True in local cannot be cleared by instance
+            # Active filesystem path lease blocks mutating write from another session, allows owner
+            wt_dir = self.root / "wt-leased"
+            wt_dir.mkdir()
+            core.acquire_lease(
+                conn, self.home, "worktree", str(wt_dir),
+                owner_host=host_id, owner_session="sess-owner", owner_lead="pay-lead", ttl_ms=60_000,
+            )
+            res_wt_other = evaluate_policy(
+                conn, self.home, action="write", lead_name="pay-lead", host_id=host_id,
+                session_id="sess-intruder", target_paths=[str(wt_dir / "main.py")], cwd=str(wt_dir),
+            )
+            self.assertEqual(res_wt_other["decision"], "DENY")
+            self.assertEqual(res_wt_other["errorCode"], "LEASE_CONFLICT")
+
+            # Direct merge unit check: deny_commands union & limits min across explicit JSON policy blocks
             m = merge_policies([
-                parse_policy_document("- block_all_devices: true\n", layer="local", source="local.md"),
-                parse_policy_document('```policy\n{"hard":{"block_all_devices":false}}\n```', layer="instance", source="inst"),
+                parse_policy_document('```policy\n{"hard":{"deny_commands":["rm -rf /"],"limits":{"max_files":10}}}\n```', layer="local", source="local.md"),
+                parse_policy_document('```policy\n{"hard":{"limits":{"max_files":50}}}\n```', layer="instance", source="inst"),
             ])
-            self.assertTrue(m["hard"]["block_all_devices"])
+            self.assertIn("rm -rf /", m["hard"]["deny_commands"])
+            self.assertEqual(m["hard"]["limits"]["max_files"], 10)
 
             # CLI `policy eval` smoke check
             cli_pol = subprocess.run(
@@ -643,6 +682,152 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
                 check=True,
             )
             self.assertEqual(json.loads(cli_pol.stdout)["decision"], "DENY")
+        finally:
+            conn.close()
+
+    def test_plugin_disable_escape_hatch_restored_for_device_and_git_gates(self) -> None:
+        from core.gate import evaluate_pre_tool_use
+        from core.plugins import disable_plugin, sync_plugins
+
+        builtin_dir = REPO_ROOT / "plugins" / "builtin"
+        sync_plugins(self.home, builtin_dir=builtin_dir)
+
+        (self.home / "local.md").write_text(
+            "# Local\n"
+            "- 受保护设备：`PROD-PHONE-01`\n"
+            "```dev-lead-policy\n"
+            '{"hard":{"deny_commands":["\\\\bcustom-banned-op\\\\b"]}}\n'
+            "```\n",
+            encoding="utf-8",
+        )
+
+        # 1. With builtin plugins enabled, device and git safety gates DENY via plugins.
+        r_dev_on = evaluate_pre_tool_use(
+            self.home, "sess-1", "antigravity", "run_command", {"CommandLine": "adb -s PROD-PHONE-01 install app.apk"},
+        )
+        self.assertEqual(r_dev_on["decision"], "DENY")
+        self.assertEqual(r_dev_on.get("plugin_id"), "builtin.protected-device-guard")
+
+        r_git_on = evaluate_pre_tool_use(
+            self.home, "sess-1", "antigravity", "run_command", {"CommandLine": "git push --force origin dev"},
+        )
+        self.assertEqual(r_git_on["decision"], "DENY")
+        self.assertEqual(r_git_on.get("plugin_id"), "builtin.git-safety-gate")
+
+        # 2. Disabling plugins MUST actually allow those commands (ADR-0004 escape hatch).
+        disable_plugin(self.home, "builtin.protected-device-guard")
+        disable_plugin(self.home, "builtin.git-safety-gate")
+
+        r_dev_off = evaluate_pre_tool_use(
+            self.home, "sess-1", "antigravity", "run_command", {"CommandLine": "adb -s PROD-PHONE-01 install app.apk"},
+        )
+        self.assertEqual(r_dev_off["decision"], "ALLOW")
+
+        r_git_off = evaluate_pre_tool_use(
+            self.home, "sess-1", "antigravity", "run_command", {"CommandLine": "git push --force origin dev"},
+        )
+        self.assertEqual(r_git_off["decision"], "ALLOW")
+
+        r_reset_off = evaluate_pre_tool_use(
+            self.home, "sess-1", "antigravity", "run_command", {"CommandLine": "git reset --hard HEAD~1"},
+        )
+        self.assertEqual(r_reset_off["decision"], "ALLOW")
+
+        # 3. Explicit JSON policy blocks and active resource leases STILL enforce DENY.
+        r_json_pol = evaluate_pre_tool_use(
+            self.home, "sess-1", "antigravity", "run_command", {"CommandLine": "custom-banned-op --now"},
+        )
+        self.assertEqual(r_json_pol["decision"], "DENY")
+        self.assertEqual(r_json_pol["rule"], "policy_denied")
+
+        conn = core.open_db(self.home)
+        try:
+            core.acquire_lease(
+                conn, self.home, "device", "LEASED-DEV-7",
+                owner_host="local", owner_session="sess-other", owner_lead="lead-a", ttl_ms=60_000,
+            )
+            r_lease = evaluate_pre_tool_use(
+                self.home, "sess-1", "antigravity", "run_command",
+                {"CommandLine": "tool --target LEASED-DEV-7"}, conn=conn,
+            )
+            self.assertEqual(r_lease["decision"], "DENY")
+            self.assertEqual(r_lease.get("error_code"), "LEASE_CONFLICT")
+        finally:
+            conn.close()
+
+    def test_policy_empty_allowlists_fail_closed_and_custom_actions_enforce_paths(self) -> None:
+        # 1. Explicit empty `allow_actions: []` MUST Fail-Closed (never silently ignored as None).
+        (self.home / "local.md").write_text(
+            "```dev-lead-policy\n"
+            '{"hard":{"allow_actions":[],"deny_paths":["**/secrets/**"]}}\n'
+            "```\n",
+            encoding="utf-8",
+        )
+        res_empty_act = evaluate_policy(None, self.home, action="read")
+        self.assertEqual(res_empty_act["decision"], "DENY")
+        self.assertEqual(res_empty_act["errorCode"], "POLICY_DENIED")
+
+        # Same-document second block narrowing first block to `[]` MUST yield `[]` (Fail-Closed).
+        parsed_narrow = parse_policy_document(
+            '```policy\n{"hard":{"allow_actions":["read","write"]}}\n```\n'
+            '```policy\n{"hard":{"allow_actions":[]}}\n```\n',
+            layer="local",
+            source="local.md",
+        )
+        self.assertEqual(parsed_narrow["hard"]["allow_actions"], [])
+
+        # 2. Explicit empty `allow_paths: []` MUST Fail-Closed for mutating/custom actions.
+        (self.home / "local.md").write_text(
+            "```dev-lead-policy\n"
+            '{"hard":{"allow_paths":[],"deny_paths":["**/secrets/**"]}}\n'
+            "```\n",
+            encoding="utf-8",
+        )
+        res_empty_path = evaluate_policy(
+            None, self.home, action="deploy", target_paths=["/repo/app/release.yaml"],
+        )
+        self.assertEqual(res_empty_path["decision"], "DENY")
+        self.assertEqual(res_empty_path["errorCode"], "POLICY_DENIED")
+
+        # 3. Custom action (`deploy`, `commit`) MUST NOT bypass `deny_paths` or non-empty `allow_paths`.
+        (self.home / "local.md").write_text(
+            "```dev-lead-policy\n"
+            '{"hard":{"deny_paths":["**/secrets/**"],"allow_paths":["/repo/safe/**"]}}\n'
+            "```\n",
+            encoding="utf-8",
+        )
+        for custom_act in ("deploy", "commit"):
+            res_deny_p = evaluate_policy(
+                None, self.home, action=custom_act, target_paths=["/repo/secrets/prod.key"],
+            )
+            self.assertEqual(res_deny_p["decision"], "DENY", f"custom action {custom_act!r} bypassed deny_paths")
+            self.assertEqual(res_deny_p["errorCode"], "POLICY_DENIED")
+
+            res_outside_allow = evaluate_policy(
+                None, self.home, action=custom_act, target_paths=["/repo/other/file.txt"],
+            )
+            self.assertEqual(res_outside_allow["decision"], "DENY", f"custom action {custom_act!r} bypassed allow_paths")
+
+            res_inside_allow = evaluate_policy(
+                None, self.home, action=custom_act, target_paths=["/repo/safe/file.txt"],
+            )
+            self.assertEqual(res_inside_allow["decision"], "ALLOW")
+
+        # 4. Path lease conflict also enforces custom non-read actions (e.g. `deploy`).
+        wt_dir = self.root / "wt-custom-act"
+        wt_dir.mkdir()
+        conn = core.open_db(self.home)
+        try:
+            core.acquire_lease(
+                conn, self.home, "worktree", str(wt_dir),
+                owner_host="local", owner_session="sess-owner", owner_lead="lead-a", ttl_ms=60_000,
+            )
+            res_wt_custom = evaluate_policy(
+                conn, self.home, action="deploy", session_id="sess-other",
+                target_paths=[str(wt_dir / "deploy.yaml")], cwd=str(wt_dir),
+            )
+            self.assertEqual(res_wt_custom["decision"], "DENY")
+            self.assertEqual(res_wt_custom["errorCode"], "LEASE_CONFLICT")
         finally:
             conn.close()
 

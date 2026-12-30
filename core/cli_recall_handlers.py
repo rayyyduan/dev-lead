@@ -1,9 +1,7 @@
-"""CLI subparsers and handlers for `transcript`, `library`, and `read-state`.
+"""CLI subparsers and handlers for `transcript`.
 
 Subcommands:
   - `core/cli.py transcript (sync|search|read|precheck)`
-  - `core/cli.py library (list|bundle|tidy)` (defaults `tidy` to `dry_run=True`)
-  - `core/cli.py read-state (get|save|list)`
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -15,17 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
-from .library import (
-    DEFAULT_BUDGET_MS,
-    DEFAULT_DIAGNOSTIC_DAYS,
-    DEFAULT_MAX_BYTES as LIBRARY_DEFAULT_MAX_BYTES,
-    DEFAULT_RETENTION_DAYS,
-    collect_diagnostic_bundle,
-    list_library_items,
-    tidy_workspace,
-)
 from .memory_guard import redact_sensitive_obj
-from .read_state import get_read_state, list_read_states, save_read_state
 from .schema import open_db
 from .transcript_search import (
     DEFAULT_MAX_BYTES as TRANSCRIPT_DEFAULT_MAX_BYTES,
@@ -73,35 +61,6 @@ def register_recall_subparsers(
     p_tr.add_argument("--exclude-current", action=argparse.BooleanOptionalAction, default=True)
     p_tr.add_argument("--max-hits", type=int, default=3)
     p_tr.add_argument("--token-budget", type=int, default=POINTER_TOKEN_BUDGET)
-
-    p_lib = subparsers.add_parser(
-        "library",
-        parents=[home_parent],
-        help="Deliverable index, read-only 7-day diagnostic bundle, and safe workspace tidy",
-    )
-    p_lib.add_argument("action", choices=("list", "bundle", "tidy"))
-    p_lib.add_argument("--lead", default="")
-    p_lib.add_argument("--kind", default="")
-    p_lib.add_argument("--query", default="")
-    p_lib.add_argument("--limit", type=int, default=50)
-    p_lib.add_argument("--days", type=int, default=DEFAULT_DIAGNOSTIC_DAYS)
-    p_lib.add_argument("--budget-ms", type=int, default=DEFAULT_BUDGET_MS)
-    p_lib.add_argument("--max-bytes", type=int, default=LIBRARY_DEFAULT_MAX_BYTES)
-    p_lib.add_argument("--retention-days", type=int, default=DEFAULT_RETENTION_DAYS)
-    p_lib.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=None)
-    p_lib.add_argument("--apply", action="store_true", help="Execute workspace tidy deletions (overrides default dry-run).")
-
-    p_rs = subparsers.add_parser(
-        "read-state",
-        parents=[home_parent],
-        help="Optimistic-CAS cross-device read state tracking",
-    )
-    p_rs.add_argument("action", choices=("get", "save", "list"))
-    p_rs.add_argument("--scope-key", default="")
-    p_rs.add_argument("--reader-id", default="")
-    p_rs.add_argument("--state-json", default=None)
-    p_rs.add_argument("--base-revision", type=int, default=None)
-    p_rs.add_argument("--observed-through-ms", type=int, default=None)
 
 
 def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -187,81 +146,9 @@ def _handle_transcript(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         conn.close()
 
 
-def _handle_library(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    conn = open_db(home)
-    try:
-        act = args.action
-        if act == "list":
-            return list_library_items(
-                home,
-                conn,
-                lead_name=str(args.lead or "").strip(),
-                kind=str(args.kind or "").strip(),
-                query=str(args.query or "").strip(),
-                limit=int(args.limit),
-            )
-        if act == "bundle":
-            return collect_diagnostic_bundle(
-                home,
-                conn,
-                lead_name=str(args.lead or "").strip(),
-                days=int(args.days),
-                budget_ms=int(args.budget_ms),
-                max_bytes=int(args.max_bytes),
-            )
-        if args.apply:
-            eff_dry = False
-        elif args.dry_run is not None:
-            eff_dry = bool(args.dry_run)
-        else:
-            eff_dry = True
-        return tidy_workspace(
-            home,
-            conn,
-            lead_name=str(args.lead or "").strip(),
-            retention_days=int(args.retention_days),
-            dry_run=eff_dry,
-        )
-    finally:
-        conn.close()
-
-
-def _handle_read_state(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    conn = open_db(home)
-    try:
-        act = args.action
-        scope_key = str(args.scope_key or "").strip()
-        if not scope_key:
-            raise KernelError(ERROR_INVALID_ARGS, "--scope-key is required")
-        if act == "get":
-            return get_read_state(conn, scope_key=scope_key, reader_id=str(args.reader_id or "").strip())
-        if act == "list":
-            items = list_read_states(conn, scope_key=scope_key)
-            return {"ok": True, "scope_key": scope_key, "count": len(items), "items": items}
-        reader_id = str(args.reader_id or "").strip()
-        if not reader_id:
-            raise KernelError(ERROR_INVALID_ARGS, "--reader-id is required for read-state save")
-        if args.state_json is None:
-            raise KernelError(ERROR_INVALID_ARGS, "--state-json is required for read-state save")
-        return save_read_state(
-            conn,
-            scope_key=scope_key,
-            reader_id=reader_id,
-            state=str(args.state_json),
-            base_revision=args.base_revision,
-            observed_through_ms=args.observed_through_ms,
-        )
-    finally:
-        conn.close()
-
-
 def handle_recall_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.subcmd == "transcript":
         return _handle_transcript(home, args)
-    if args.subcmd == "library":
-        return _handle_library(home, args)
-    if args.subcmd == "read-state":
-        return _handle_read_state(home, args)
     raise KernelError(ERROR_INVALID_ARGS, f"Unsupported recall subcommand: {args.subcmd}")
 
 

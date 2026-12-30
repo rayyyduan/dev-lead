@@ -262,8 +262,6 @@ class MCPServerSubprocessTest(unittest.TestCase):
                 "devlead_channel_list",
                 "devlead_transcript_search",
                 "devlead_transcript_read",
-                "devlead_library",
-                "devlead_read_state",
             ]
             self.assertEqual(names, expected_names)
             for t in tools_resp:
