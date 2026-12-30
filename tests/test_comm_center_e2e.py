@@ -1146,6 +1146,137 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
                 _terminate_proc(proc2)
                 self._service_proc = None
 
+    # ------------------------------------------------------------------
+    # Scenario 8: T27 Group Chat is_owner Identity Pass-Through & Skipped Media
+    # ------------------------------------------------------------------
+
+    def test_scenario_8_t27_group_is_owner_identity_and_skipped_attachments(self) -> None:
+        self._seed_lead("dev-lead-core", "sess-ag-t27", role="lead")
+        ipc_token = "e2e-wecom-t27-tok"
+        ipc_srv, _, ipc_received = _start_mock_wecom_ipc(ipc_token)
+        self._http_servers.append(ipc_srv)
+        wecom_cfg_path = self.root / "wecom-t27.json"
+        wecom_cfg_path.write_text(
+            json.dumps({"ipc_host": "127.0.0.1", "ipc_port": ipc_srv.server_port, "ipc_token": ipc_token}),
+            encoding="utf-8",
+        )
+        wecom_cfg_path.chmod(0o600)
+
+        self._start_service_process(
+            enable_wecom_http=True,
+            extra_env={"DEV_LEAD_WECOM_CONFIG": str(wecom_cfg_path)},
+        )
+
+        admin_mcp = DevLeadMCPServer(self.home, actor_env={"DEV_LEAD_ACTOR_TYPE": "admin"})
+        bind_res = admin_mcp.call_tool(
+            "devlead_channel_bind",
+            {
+                "channel_id": "wecom-default",
+                "lead": "dev-lead-core",
+                "plugin_id": "builtin.wecom-notifier",
+                "account_ref": "bot-t27",
+                "channel_config": {"configPath": str(wecom_cfg_path)},
+                "match": {"default": True},
+            },
+        )
+        self.assertTrue(bind_res["ok"])
+        bridge_doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
+        capture_file = self.root / "agentapi-calls-t27.jsonl"
+        self._start_driver(
+            [{"sessionId": "sess-ag-t27", "projectId": "proj-t27", "state": "idle"}],
+            capture_file,
+        )
+        lead_mcp = DevLeadMCPServer(self.home, actor_env={"ANTIGRAVITY_CONVERSATION_ID": "sess-ag-t27"})
+
+        # 1. Group message from owner (`is_owner: true`) -> prompt shows owner + is_owner=true, reply returns to group chatid
+        st1, r1 = _http_post_json(
+            bridge_doc["url"],
+            {
+                "msg_id": "wx-t27-owner-1",
+                "from_userid": "rayyyduan",
+                "chatid": "wrGroupT27E2E",
+                "chattype": "group",
+                "is_owner": True,
+                "text": "主人群里确认状态",
+                "source": "wecom",
+            },
+            token=bridge_doc["token"],
+        )
+        self.assertEqual(st1, 202)
+        calls1 = _wait_until(lambda: _read_jsonl(capture_file), timeout_s=8.0, label="t27 owner wake")
+        prompt1 = calls1[0]["argv"][4]
+        self.assertTrue(prompt1.startswith("主人群里确认状态\n\n"))
+        self.assertIn("from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group", prompt1)
+        self.assertNotIn("非owner", prompt1)
+
+        rep1 = lead_mcp.call_tool(
+            "devlead_message_reply",
+            {"request_id": r1["correlationId"], "text": "收到主人指令，发回原群"},
+        )
+        self.assertTrue(rep1["ok"])
+        _wait_until(lambda: len(ipc_received) >= 1, timeout_s=5.0, label="t27 owner group reply")
+        self.assertEqual(ipc_received[0]["body"]["chatid"], "wrGroupT27E2E")
+
+        # 2. Group message from non-owner (`is_owner: false`) + skipped attachment -> clearly annotated, no error, reply returns to group chatid
+        st2, r2 = _http_post_json(
+            bridge_doc["url"],
+            {
+                "msg_id": "wx-t27-member-1",
+                "from_userid": "teammate_wu",
+                "chatid": "wrGroupT27E2E",
+                "chattype": "group",
+                "is_owner": False,
+                "text": "同事群里发图咨询",
+                "attachments": [
+                    {
+                        "skipped": True,
+                        "skipped_reason": "non_owner_media_disabled",
+                        "from_owner": False,
+                    }
+                ],
+                "source": "wecom",
+            },
+            token=bridge_doc["token"],
+        )
+        self.assertEqual(st2, 202)
+        calls2 = _wait_until(lambda: _read_jsonl(capture_file) if len(_read_jsonl(capture_file)) >= 2 else None, timeout_s=8.0, label="t27 member wake")
+        prompt2 = calls2[1]["argv"][4]
+        self.assertTrue(prompt2.startswith("同事群里发图咨询\n\n"))
+        self.assertIn("from=channel:wecom-default/group-member:teammate_wu is_owner=false (非owner)", prompt2)
+
+        rep2 = lead_mcp.call_tool(
+            "devlead_message_reply",
+            {"request_id": r2["correlationId"], "text": "已收到同事咨询，原群回复"},
+        )
+        self.assertTrue(rep2["ok"])
+        _wait_until(lambda: len(ipc_received) >= 2, timeout_s=5.0, label="t27 member group reply")
+        self.assertEqual(ipc_received[1]["body"]["chatid"], "wrGroupT27E2E")
+
+        # 3. Missing / spoofed `is_owner: "true"` in single chat fails closed to non-owner
+        st3, r3 = _http_post_json(
+            bridge_doc["url"],
+            {
+                "msg_id": "wx-t27-spoof-1",
+                "from_userid": "spoof_user",
+                "chattype": "single",
+                "is_owner": "true",
+                "text": "尝试字符串伪造 owner",
+                "source": "wecom",
+            },
+            token=bridge_doc["token"],
+        )
+        self.assertEqual(st3, 202)
+        calls3 = _wait_until(lambda: _read_jsonl(capture_file) if len(_read_jsonl(capture_file)) >= 3 else None, timeout_s=8.0, label="t27 spoof wake")
+        prompt3 = calls3[2]["argv"][4]
+        self.assertIn("from=channel:wecom-default/member:spoof_user is_owner=false (非owner)", prompt3)
+        rep3 = lead_mcp.call_tool(
+            "devlead_message_reply",
+            {"request_id": r3["correlationId"], "text": "已按非 owner 识别回复"},
+        )
+        self.assertTrue(rep3["ok"])
+        _wait_until(lambda: len(ipc_received) >= 3, timeout_s=5.0, label="t27 single reply")
+        self.assertEqual(ipc_received[2]["body"]["chatid"], "spoof_user")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,8 +27,9 @@ from .models import (
     ERR_FORBIDDEN_ACTOR, ERR_INVALID_MESSAGE, ERR_SESSION_MISMATCH, ERR_UNAUTHORIZED,
     VALID_MESSAGE_KINDS, ActorContext, Binding, Channel, CompletionReceipt, Delivery,
     Endpoint, Envelope, InboundEvent, IngestReceipt, Invocation, InvocationResult,
-    MessageStatus, ReplyRequest, SendReceipt, SendRequest, compute_payload_hash, hash_reply_token,
-    normalize_chat_type, sanitize_inbound_id,
+    MessageStatus, ReplyRequest, SendReceipt, SendRequest, compute_payload_hash,
+    extract_is_owner_flag, hash_reply_token, normalize_chat_type, normalize_inbound_attachments,
+    sanitize_inbound_id,
 )
 from .routing import (
     BindingRouter, build_inbound_idempotency_key, check_echo_loop, enforce_causal_budget,
@@ -206,6 +207,15 @@ class MessageCenter:
             conv_type = "group"
         ext_thread_id = sanitize_inbound_id(event.external_thread_id, field="external_thread_id") or None
         reply_to_ext_id = sanitize_inbound_id(event.reply_to_external_id, field="reply_to_external_id") or None
+        is_owner = extract_is_owner_flag(meta, explicit=event.is_owner, has_explicit=(event.is_owner is not None))
+        attachments = normalize_inbound_attachments(event.attachments if event.attachments else meta.get("attachments"))
+        meta["is_owner"] = is_owner
+        meta.pop("isOwner", None)
+        meta["from_userid"] = sender_id
+        if attachments:
+            meta["attachments"] = attachments
+        else:
+            meta.pop("attachments", None)
         norm_event = InboundEvent(
             channel_id=event.channel_id,
             external_message_id=ext_msg_id,
@@ -221,6 +231,8 @@ class MessageCenter:
             explicit_lead=event.explicit_lead,
             timestamp_ms=event.timestamp_ms,
             metadata=meta,
+            is_owner=is_owner,
+            attachments=tuple(attachments),
         )
 
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
@@ -256,7 +268,13 @@ class MessageCenter:
 
                 msg_id, corr_id = f"msg-{uuid.uuid4().hex[:12]}", f"req-{uuid.uuid4().hex[:12]}"
                 target_ep = Endpoint.lead(resolved.lead_name).format()
-                content = {"text": resolved.clean_text, "rawText": norm_event.text}
+                content: dict[str, Any] = {
+                    "text": resolved.clean_text,
+                    "rawText": norm_event.text,
+                    "metadata": dict(meta),
+                }
+                if attachments:
+                    content["attachments"] = attachments
                 reply_route: dict[str, Any] = {
                     "targetEndpoint": origin_ep, "channelId": channel.channel_id,
                     "conversationId": conv_id, "destination": conv_id,
@@ -267,7 +285,8 @@ class MessageCenter:
                 }
                 origin_doc: dict[str, Any] = {
                     "channelId": channel.channel_id, "externalMessageId": ext_msg_id,
-                    "conversationId": conv_id, "conversationType": conv_type, "senderId": sender_id,
+                    "conversationId": conv_id, "conversationType": conv_type,
+                    "senderId": sender_id, "fromUserId": sender_id, "isOwner": is_owner,
                 }
                 if chat_type:
                     reply_route["chatType"] = chat_type
@@ -300,7 +319,11 @@ class MessageCenter:
                 )
                 append_event(
                     db, self.home, resolved.lead_name, "mc_inbound_ingested",
-                    {"messageId": saved_env.message_id, "deliveryId": saved_del.delivery_id, "channelId": channel.channel_id, "routeReason": resolved.reason},
+                    {
+                        "messageId": saved_env.message_id, "deliveryId": saved_del.delivery_id,
+                        "channelId": channel.channel_id, "routeReason": resolved.reason,
+                        "senderId": sender_id, "isOwner": is_owner,
+                    },
                     ts_ms=ts, bump=False,
                 )
                 receipt_state = saved_del.state

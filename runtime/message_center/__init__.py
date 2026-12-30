@@ -45,6 +45,9 @@ from .models import (
     SendReceipt,
     SendRequest,
     Thread,
+    extract_is_owner_flag,
+    normalize_inbound_attachments,
+    parse_is_owner_flag,
 )
 from .routing import (
     BindingRouter,
@@ -125,9 +128,12 @@ __all__ = [
     "enforce_inter_lead_policy",
     "enforce_invocation_budget",
     "enforce_reply_allowed",
+    "extract_is_owner_flag",
     "extract_mention_prefix",
     "format_agent_prompt",
     "load_comm_policy",
+    "normalize_inbound_attachments",
+    "parse_is_owner_flag",
     "resolve_default_http_bridge",
     "save_comm_policy",
 ]

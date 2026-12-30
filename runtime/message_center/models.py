@@ -135,6 +135,54 @@ def normalize_chat_type(
     return cleaned
 
 
+def parse_is_owner_flag(raw: Any) -> bool:
+    """Fail-Closed strict boolean parser for `is_owner` (only exact `True` returns True)."""
+    return isinstance(raw, bool) and raw is True
+
+
+def extract_is_owner_flag(
+    *mappings: dict[str, Any] | None,
+    explicit: Any = None,
+    has_explicit: bool = False,
+) -> bool:
+    """Resolve `is_owner` strictly Fail-Closed across explicit field and metadata mappings."""
+    found = False
+    if has_explicit:
+        found = True
+        if not parse_is_owner_flag(explicit):
+            return False
+    for mapping in mappings:
+        if not isinstance(mapping, dict):
+            continue
+        for key in ("is_owner", "isOwner"):
+            if key in mapping:
+                found = True
+                if not parse_is_owner_flag(mapping.get(key)):
+                    return False
+    return found
+
+
+def normalize_inbound_attachments(raw: Any) -> list[dict[str, Any]]:
+    """Normalize optional inbound attachment descriptors without fabricating local paths."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        if "from_owner" in entry:
+            entry["from_owner"] = parse_is_owner_flag(entry.get("from_owner"))
+        if "skipped" in entry:
+            entry["skipped"] = isinstance(entry.get("skipped"), bool) and entry.get("skipped") is True
+        if entry.get("skipped") is True:
+            for path_key in ("path", "local_path", "localPath", "file_path", "filePath"):
+                if path_key in entry and not str(entry.get(path_key) or "").strip():
+                    entry.pop(path_key, None)
+        out.append(entry)
+    return out
+
+
 def compute_payload_hash(content: dict[str, Any]) -> str:
     return hashlib.sha256(jdumps(content).encode("utf-8")).hexdigest()[:32]
 
@@ -457,6 +505,8 @@ class InboundEvent:
     explicit_lead: str = ""
     timestamp_ms: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    is_owner: bool | None = None
+    attachments: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -653,8 +703,11 @@ __all__ = [
     "VALID_HTTP_BRIDGE_CHAT_TYPES",
     "VALID_MESSAGE_KINDS",
     "compute_payload_hash",
+    "extract_is_owner_flag",
     "generate_reply_token",
     "hash_reply_token",
     "normalize_chat_type",
+    "normalize_inbound_attachments",
+    "parse_is_owner_flag",
     "sanitize_inbound_id",
 ]

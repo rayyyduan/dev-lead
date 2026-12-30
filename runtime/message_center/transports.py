@@ -45,7 +45,9 @@ from .models import (
     MAX_FRAME_BYTES,
     ActorContext,
     InboundEvent,
+    extract_is_owner_flag,
     normalize_chat_type,
+    normalize_inbound_attachments,
     sanitize_inbound_id,
 )
 from .store import get_channel
@@ -655,7 +657,10 @@ class MessageCenterTransportServer:
                     if "op" in ev and "op" not in ev_meta:
                         ev_meta["op"] = ev.get("op")
                     try:
-                        ev_sender = sanitize_inbound_id(ev.get("senderId"), field="senderId")
+                        ev_sender = sanitize_inbound_id(
+                            ev.get("senderId") if "senderId" in ev else ev.get("from_userid"),
+                            field="senderId",
+                        )
                         ev_conv_explicit = sanitize_inbound_id(ev.get("conversationId"), field="conversationId")
                         ev_chatid = sanitize_inbound_id(
                             ev.get("chatId") if "chatId" in ev else ev.get("chatid"),
@@ -685,6 +690,21 @@ class MessageCenterTransportServer:
                             ev_meta["chattype"] = ev_chat_type
                         if ev_chatid and "chatid" not in ev_meta:
                             ev_meta["chatid"] = ev_chatid
+                        ev_is_owner = extract_is_owner_flag(ev, ev_meta)
+                        raw_att = (
+                            ev.get("attachments")
+                            if "attachments" in ev
+                            else (content.get("attachments") if "attachments" in content else ev_meta.get("attachments"))
+                        )
+                        ev_attachments = normalize_inbound_attachments(raw_att)
+                        ev_meta["is_owner"] = ev_is_owner
+                        ev_meta.pop("isOwner", None)
+                        if ev_sender:
+                            ev_meta["from_userid"] = ev_sender
+                        if ev_attachments:
+                            ev_meta["attachments"] = ev_attachments
+                        else:
+                            ev_meta.pop("attachments", None)
                         inbound = InboundEvent(
                             channel_id=authed_channel_id,
                             external_message_id=sanitize_inbound_id(ev.get("externalMessageId"), field="externalMessageId"),
@@ -699,6 +719,8 @@ class MessageCenterTransportServer:
                             account_id=str(ev.get("accountId") or ev.get("account_id") or ""),
                             timestamp_ms=ev.get("timestampMs"),
                             metadata=ev_meta,
+                            is_owner=ev_is_owner,
+                            attachments=tuple(ev_attachments),
                         )
                         actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=authed_channel_id)
                         receipt = await self._run_blocking(self.center.ingest, actor, inbound)
@@ -849,11 +871,21 @@ class MessageCenterTransportServer:
                     eff_chat_type = "group"
                 conversation_type = eff_chat_type or "direct"
 
-                meta: dict[str, Any] = {"source": str(payload.get("source") or cfg.default_source).strip() or cfg.default_source}
+                is_owner = extract_is_owner_flag(payload)
+                attachments = normalize_inbound_attachments(payload.get("attachments"))
+
+                meta: dict[str, Any] = {
+                    "source": str(payload.get("source") or cfg.default_source).strip() or cfg.default_source,
+                    "is_owner": is_owner,
+                }
+                if sender_id:
+                    meta["from_userid"] = sender_id
                 if eff_chat_type:
                     meta["chattype"] = "single" if eff_chat_type == "direct" else eff_chat_type
                 if explicit_chatid:
                     meta["chatid"] = explicit_chatid
+                if attachments:
+                    meta["attachments"] = attachments
 
                 event = InboundEvent(
                     channel_id=channel_id,
@@ -867,6 +899,8 @@ class MessageCenterTransportServer:
                     explicit_lead=str(payload.get("lead") or "").strip(),
                     timestamp_ms=payload.get("timestamp_ms"),
                     metadata=meta,
+                    is_owner=is_owner,
+                    attachments=tuple(attachments),
                 )
                 actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
                 receipt = await self._run_blocking(self.center.ingest, actor, event)

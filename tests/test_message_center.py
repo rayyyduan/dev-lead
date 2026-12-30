@@ -1964,6 +1964,283 @@ class TestReviewFixRegressions(unittest.TestCase):
             for hid, drv_cls in saved.items():
                 register_runtime_driver(hid, drv_cls)
 
+    def test_t27_is_owner_fail_closed_parsing_persistence_attachments_and_prompt_labels(self) -> None:
+        from runtime.message_center import (
+            Envelope,
+            format_agent_prompt,
+            parse_is_owner_flag,
+        )
+        from runtime.message_center.store import get_message
+
+        # 1. Strict Fail-Closed boolean parser: only exact `True` is True
+        self.assertTrue(parse_is_owner_flag(True))
+        for non_owner_val in (False, None, "true", "True", "1", 1, 0, [True], {"is_owner": True}):
+            self.assertFalse(parse_is_owner_flag(non_owner_val), repr(non_owner_val))
+
+        center = MessageCenter(self.home, dispatch_on_write=False)
+        center.register_channel(
+            ADMIN, channel_id="wecom-default", plugin_id="builtin.wecom-notifier", account_ref="bot-t27", conn=self.conn
+        )
+        center.bind_channel(
+            ADMIN, channel_id="wecom-default", lead_name="dev-lead-core", match={"default": True}, conn=self.conn
+        )
+
+        server = MessageCenterTransportServer(self.home, center, enable_wecom_http=True)
+        ch_tok = server.issue_channel_token("wecom-default")
+        server.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
+
+            def _post(body_obj: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                req = urllib.request.Request(
+                    doc["url"],
+                    data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {doc['token']}"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=3) as resp:
+                    return int(resp.status), json.loads(resp.read().decode("utf-8"))
+
+            # 2. HTTP inbound: owner in single chat & group chat
+            st_dm_owner, r_dm_owner = _post(
+                {
+                    "msg_id": "t27-dm-owner",
+                    "from_userid": "rayyyduan",
+                    "chattype": "single",
+                    "is_owner": True,
+                    "text": "单聊主人的指令",
+                }
+            )
+            self.assertEqual(st_dm_owner, 202)
+            env_dm_owner = get_message(self.conn, r_dm_owner["messageId"])
+            assert env_dm_owner is not None
+            self.assertIs(env_dm_owner.origin["isOwner"], True)
+            self.assertEqual(env_dm_owner.origin["senderId"], "rayyyduan")
+            self.assertEqual(env_dm_owner.origin["fromUserId"], "rayyyduan")
+            self.assertIs(env_dm_owner.content["metadata"]["is_owner"], True)
+            self.assertEqual(env_dm_owner.content["metadata"]["from_userid"], "rayyyduan")
+            self.assertEqual(env_dm_owner.reply_route["destination"], "rayyyduan")
+            prompt_dm_owner = format_agent_prompt(env_dm_owner, reply_token="tok-dm")
+            self.assertEqual(
+                prompt_dm_owner,
+                f"单聊主人的指令\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true requestId: {env_dm_owner.correlation_id}]\nreplyToken: tok-dm",
+            )
+
+            st_grp_owner, r_grp_owner = _post(
+                {
+                    "msg_id": "t27-grp-owner",
+                    "from_userid": "rayyyduan",
+                    "chatid": "wrGroupT27",
+                    "chattype": "group",
+                    "is_owner": True,
+                    "text": "群里主人的提问",
+                }
+            )
+            self.assertEqual(st_grp_owner, 202)
+            env_grp_owner = get_message(self.conn, r_grp_owner["messageId"])
+            assert env_grp_owner is not None
+            self.assertIs(env_grp_owner.origin["isOwner"], True)
+            self.assertIs(env_grp_owner.content["metadata"]["is_owner"], True)
+            self.assertEqual(env_grp_owner.reply_route["destination"], "wrGroupT27")
+            self.assertEqual(env_grp_owner.reply_route["chatType"], "group")
+            prompt_grp_owner = format_agent_prompt(env_grp_owner, reply_token="tok-go")
+            self.assertEqual(
+                prompt_grp_owner,
+                f"群里主人的提问\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group requestId: {env_grp_owner.correlation_id}]\nreplyToken: tok-go",
+            )
+
+            # 3. HTTP inbound: non-owner group member with skipped media attachments (no local path)
+            skipped_att = [{"skipped": True, "skipped_reason": "non_owner_media_disabled", "from_owner": False}]
+            st_grp_member, r_grp_member = _post(
+                {
+                    "msg_id": "t27-grp-member",
+                    "from_userid": "colleague_zhang",
+                    "chatid": "wrGroupT27",
+                    "chattype": "group",
+                    "is_owner": False,
+                    "text": "群成员发了一张图请看一下",
+                    "attachments": skipped_att,
+                }
+            )
+            self.assertEqual(st_grp_member, 202)
+            env_grp_member = get_message(self.conn, r_grp_member["messageId"])
+            assert env_grp_member is not None
+            self.assertIs(env_grp_member.origin["isOwner"], False)
+            self.assertEqual(env_grp_member.origin["senderId"], "colleague_zhang")
+            self.assertEqual(env_grp_member.origin["fromUserId"], "colleague_zhang")
+            self.assertIs(env_grp_member.content["metadata"]["is_owner"], False)
+            self.assertEqual(env_grp_member.content["metadata"]["from_userid"], "colleague_zhang")
+            self.assertEqual(env_grp_member.reply_route["destination"], "wrGroupT27")
+            self.assertEqual(env_grp_member.reply_route["recipientId"], "colleague_zhang")
+            self.assertEqual(env_grp_member.reply_route["chatType"], "group")
+            persisted_atts = env_grp_member.content.get("attachments")
+            self.assertEqual(persisted_atts, skipped_att)
+            self.assertEqual(env_grp_member.content["metadata"].get("attachments"), skipped_att)
+            for forbidden_path_key in ("path", "local_path", "localPath", "file_path", "filePath"):
+                self.assertNotIn(forbidden_path_key, persisted_atts[0])
+            prompt_grp_member = format_agent_prompt(env_grp_member, reply_token="tok-gm")
+            self.assertEqual(
+                prompt_grp_member,
+                f"群成员发了一张图请看一下\n\n[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) requestId: {env_grp_member.correlation_id}]\nreplyToken: tok-gm",
+            )
+
+            # 4. Fail-Closed over HTTP bridge: missing is_owner, null, "true", 1 all resolve to False
+            fail_closed_cases = [
+                ("missing", {}),
+                ("null", {"is_owner": None}),
+                ("str-true", {"is_owner": "true"}),
+                ("int-1", {"is_owner": 1}),
+            ]
+            for label, extra in fail_closed_cases:
+                st_fc, r_fc = _post(
+                    {
+                        "msg_id": f"t27-fc-{label}",
+                        "from_userid": f"user_{label}",
+                        "chattype": "single",
+                        "text": f"测试 {label}",
+                        **extra,
+                    }
+                )
+                self.assertEqual(st_fc, 202, label)
+                env_fc = get_message(self.conn, r_fc["messageId"])
+                assert env_fc is not None
+                self.assertIs(env_fc.origin["isOwner"], False, label)
+                self.assertIs(env_fc.content["metadata"]["is_owner"], False, label)
+                prompt_fc = format_agent_prompt(env_fc)
+                self.assertEqual(
+                    prompt_fc,
+                    f"测试 {label}\n\n[from=channel:wecom-default/member:user_{label} is_owner=false (非owner) requestId: {env_fc.correlation_id}]",
+                    label,
+                )
+
+            # 5. Direct center.ingest() Fail-Closed check for string "true", int 1, None, and conflicting metadata
+            gw = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id="wecom-default")
+            for idx, (ev_flag, meta_extra) in enumerate(
+                [
+                    (None, {}),
+                    (None, {"is_owner": None}),
+                    (None, {"is_owner": "true"}),
+                    (None, {"is_owner": 1}),
+                    ("true", {}),  # type: ignore[arg-type]
+                    (1, {}),  # type: ignore[arg-type]
+                    (True, {"is_owner": False}),
+                    (False, {"is_owner": True}),
+                ]
+            ):
+                rc = center.ingest(
+                    gw,
+                    InboundEvent(
+                        channel_id="wecom-default",
+                        external_message_id=f"t27-direct-fc-{idx}",
+                        conversation_id="wrGroupDirect",
+                        sender_id=f"member_{idx}",
+                        conversation_type="group",
+                        text="直调 Fail-Closed",
+                        is_owner=ev_flag,
+                        metadata=dict(meta_extra),
+                    ),
+                    conn=self.conn,
+                )
+                env_d = get_message(self.conn, rc.message_id)
+                assert env_d is not None
+                self.assertIs(env_d.origin["isOwner"], False, (idx, ev_flag, meta_extra))
+                self.assertIs(env_d.content["metadata"]["is_owner"], False, (idx, ev_flag, meta_extra))
+                self.assertEqual(env_d.reply_route["destination"], "wrGroupDirect")
+
+            # 6. channel.sock UDS inbound preserves is_owner (strict bool) & skipped attachments
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(3.0)
+            sock.connect(str(server.channel_sock_path))
+            rf = sock.makefile("r", encoding="utf-8")
+            try:
+                sock.sendall(
+                    (json.dumps({"v": 1, "op": "channel.register", "requestId": "reg1", "channelId": "wecom-default", "token": ch_tok}) + "\n").encode()
+                )
+                self.assertTrue(json.loads(rf.readline())["ok"])
+
+                sock.sendall(
+                    (
+                        json.dumps(
+                            {
+                                "v": 1,
+                                "op": "channel.ingest",
+                                "requestId": "u1",
+                                "channelId": "wecom-default",
+                                "event": {
+                                    "externalMessageId": "t27-uds-nonowner",
+                                    "chatId": "wrGroupUDS",
+                                    "senderId": "member_uds",
+                                    "chatType": "group",
+                                    "is_owner": "true",
+                                    "text": "UDS 字符串伪造测试",
+                                    "attachments": skipped_att,
+                                },
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
+                ack1 = json.loads(rf.readline())
+                self.assertTrue(ack1["ok"], ack1)
+                env_u1 = get_message(self.conn, ack1["messageId"])
+                assert env_u1 is not None
+                self.assertIs(env_u1.origin["isOwner"], False)
+                self.assertEqual(env_u1.content["attachments"], skipped_att)
+                self.assertEqual(env_u1.reply_route["destination"], "wrGroupUDS")
+
+                sock.sendall(
+                    (
+                        json.dumps(
+                            {
+                                "v": 1,
+                                "op": "channel.ingest",
+                                "requestId": "u2",
+                                "channelId": "wecom-default",
+                                "event": {
+                                    "externalMessageId": "t27-uds-owner",
+                                    "chatId": "wrGroupUDS",
+                                    "senderId": "rayyyduan",
+                                    "chatType": "group",
+                                    "is_owner": True,
+                                    "text": "UDS 真 owner",
+                                },
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
+                ack2 = json.loads(rf.readline())
+                self.assertTrue(ack2["ok"], ack2)
+                env_u2 = get_message(self.conn, ack2["messageId"])
+                assert env_u2 is not None
+                self.assertIs(env_u2.origin["isOwner"], True)
+                self.assertEqual(env_u2.reply_route["destination"], "wrGroupUDS")
+            finally:
+                rf.close()
+                sock.close()
+
+            # 7. Inter-lead communication keeps its original concise format unaffected by channel logic
+            env_lead = Envelope(
+                message_id="msg-lead-keep",
+                thread_id="thr-keep",
+                root_id="root-keep",
+                correlation_id="req-lead-keep",
+                causation_id=None,
+                in_reply_to=None,
+                kind="lead.consult",
+                sender_endpoint="lead:大总管",
+                target_endpoint="lead:dev-lead-core",
+                content={"text": "内部协同"},
+                reply_policy="reply_expected",
+            )
+            self.assertEqual(
+                format_agent_prompt(env_lead, reply_token="tok-lead"),
+                "内部协同\n\n[from=lead:大总管 requestId: req-lead-keep]\nreplyToken: tok-lead",
+            )
+        finally:
+            server.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
