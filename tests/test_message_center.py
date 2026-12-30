@@ -2047,7 +2047,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             prompt_grp_owner = format_agent_prompt(env_grp_owner, reply_token="tok-go")
             self.assertEqual(
                 prompt_grp_owner,
-                f"群里主人的提问\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group requestId: {env_grp_owner.correlation_id}]\nreplyToken: tok-go",
+                f"群里主人的提问\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group conv=wrGroupT27 requestId: {env_grp_owner.correlation_id}]\nreplyToken: tok-go",
             )
 
             # 3. HTTP inbound: non-owner group member with skipped media attachments (no local path)
@@ -2082,7 +2082,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             prompt_grp_member = format_agent_prompt(env_grp_member, reply_token="tok-gm")
             self.assertEqual(
                 prompt_grp_member,
-                f"群成员发了一张图请看一下\n\n[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) requestId: {env_grp_member.correlation_id}]\nreplyToken: tok-gm",
+                f"群成员发了一张图请看一下\n\n[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) conv=wrGroupT27 requestId: {env_grp_member.correlation_id}]\nreplyToken: tok-gm",
             )
 
             # 4. Fail-Closed over HTTP bridge: missing is_owner, null, "true", 1 all resolve to False

@@ -22,9 +22,9 @@ from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
 from .models import (
     DEFAULT_DELIVERY_TTL_MS, ERR_BINDING_REVOKED, ERR_BUDGET_EXCEEDED, ERR_CHANNEL_NOT_FOUND,
-    NON_WAKE_KINDS, Channel, Delivery, Endpoint, Envelope, Invocation, extract_is_owner_flag,
-    generate_reply_token,
+    NON_WAKE_KINDS, Channel, Delivery, Endpoint, Envelope, Invocation, generate_reply_token,
 )
+from .prompt_format import _format_prompt_sender, format_agent_prompt
 from .routing import enforce_invocation_budget, load_comm_policy
 from .store import (
     allocate_invocation, claim_delivery_by_id, claim_due_deliveries, expire_overdue_deliveries,
@@ -63,7 +63,7 @@ class ChannelDeliverer(Protocol):
 CustomChannelHandler = Callable[[Channel, Delivery, Envelope, dict[str, Any]], ChannelDeliveryReceipt]
 StructuredCompletionCallback = Callable[[sqlite3.Connection, Invocation, Delivery, Envelope, SubmissionReceipt], None]
 
-_INTERNAL_CHANNEL_CONFIG_KEYS = frozenset({"dedicated", "botId", "selfSenderIds", "allowedBotIds"})
+_INTERNAL_CHANNEL_CONFIG_KEYS = frozenset({"dedicated", "botId", "selfSenderIds", "allowedBotIds", "conversations"})
 
 
 def _merge_channel_plugin_config(record: dict[str, Any], channel_config: Any) -> dict[str, Any]:
@@ -219,58 +219,6 @@ def _compute_backoff_ms(attempt_count: int, *, retry_after_ms: int | None = None
         return min(DEFAULT_RETRY_MAX_MS, int(retry_after_ms))
     capped = min(DEFAULT_RETRY_MAX_MS, DEFAULT_RETRY_BASE_MS * (2 ** max(0, int(attempt_count) - 1)))
     return capped + int(capped * random.uniform(0.0, 0.2))
-
-
-def _format_prompt_sender(envelope: Envelope) -> str:
-    """Format concise sender identity; clearly distinguish owner vs non-owner on channel inbound."""
-    origin = envelope.origin if isinstance(envelope.origin, dict) else {}
-    content = envelope.content if isinstance(envelope.content, dict) else {}
-    meta = content.get("metadata") if isinstance(content.get("metadata"), dict) else {}
-    reply_route = envelope.reply_route if isinstance(envelope.reply_route, dict) else {}
-
-    try:
-        ep = Endpoint.parse(envelope.sender_endpoint)
-    except ValueError:
-        ep = None
-
-    channel_id = str(origin.get("channelId") or "").strip()
-    is_channel_inbound = bool(channel_id) or (ep is not None and ep.kind in ("user", "channel"))
-    if not is_channel_inbound:
-        return f"from={envelope.sender_endpoint}"
-
-    sender_id = str(origin.get("fromUserId") or origin.get("senderId") or meta.get("from_userid") or "").strip()
-    if ep is not None and ep.kind == "user" and ":" in ep.identifier:
-        ep_ch, ep_uid = ep.identifier.split(":", 1)
-        channel_id = channel_id or ep_ch.strip()
-        sender_id = sender_id or ep_uid.strip()
-    elif ep is not None and ep.kind == "channel":
-        channel_id = channel_id or ep.identifier
-
-    ch_label = channel_id or "channel"
-    uid_label = sender_id or "unknown"
-    is_owner = extract_is_owner_flag(origin, meta)
-    chat_type = str(
-        origin.get("chatType") or origin.get("chattype") or reply_route.get("chatType") or meta.get("chattype") or ""
-    ).strip().lower()
-    conv_type = str(origin.get("conversationType") or reply_route.get("conversationType") or "").strip().lower()
-    is_group = (chat_type == "group") or (conv_type == "group")
-
-    if is_owner:
-        group_tag = " chat=group" if is_group else ""
-        return f"from=channel:{ch_label}/owner:{uid_label} is_owner=true{group_tag}"
-    role_tag = "group-member" if is_group else "member"
-    return f"from=channel:{ch_label}/{role_tag}:{uid_label} is_owner=false (非owner)"
-
-
-def format_agent_prompt(envelope: Envelope, *, reply_token: str = "") -> str:
-    text = str((envelope.content or {}).get("text") or "").strip()
-    sender_tag = _format_prompt_sender(envelope)
-    tail_lines = [f"[{sender_tag} requestId: {envelope.correlation_id}]"]
-    if envelope.reply_policy == "reply_expected" and reply_token:
-        tail_lines.append(f"replyToken: {reply_token}")
-    if text:
-        return "\n".join([text, "", *tail_lines])
-    return "\n".join(tail_lines)
 
 
 class MessageDispatcher:
@@ -454,10 +402,15 @@ class MessageDispatcher:
             )
             return {"deliveryId": delivery.delivery_id, "dispatched": False, "state": "queued", "reason": "SESSION_BUSY"}
 
+        origin_ch_id = str((envelope.origin or {}).get("channelId") or "").strip()
+        origin_ch = get_channel(conn, origin_ch_id) if origin_ch_id else None
         inv_req = InvocationRequest(
             invocation_id=inv.invocation_id, delivery_id=delivery.delivery_id, message_id=envelope.message_id,
             request_id=envelope.correlation_id, lead_name=lead_name, harness=driver.harness, session_id=inv.session_id,
-            prompt=format_agent_prompt(envelope, reply_token=reply_token_plain), project_id=eff_project, cwd=eff_cwd, runtime_id=runtime_id,
+            prompt=format_agent_prompt(
+                envelope, reply_token=reply_token_plain, channel_config=origin_ch.config if origin_ch is not None else None,
+            ),
+            project_id=eff_project, cwd=eff_cwd, runtime_id=runtime_id,
         )
         receipt = self.runtime_manager.submit(inv_req, target=target)
         return self._apply_runtime_receipt(conn, delivery, inv, envelope, receipt, worker_id=worker_id, now_ms_val=now_ms_val)

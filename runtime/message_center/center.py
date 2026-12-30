@@ -21,15 +21,15 @@ from core.store_comms import append_event, get_session_binding
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
 from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDeliverer
+from .inbound_context import build_inbound_envelope_docs, prepare_inbound_event
 from .models import (
     DEFAULT_CHAT_TTL_MS, DEFAULT_CONSULT_TTL_MS, DEFAULT_NO_REPLY_KINDS,
     ERR_BINDING_REVOKED, ERR_CHANNEL_NOT_FOUND, ERR_CYCLE_DETECTED, ERR_DUPLICATE_TERMINAL,
-    ERR_FORBIDDEN_ACTOR, ERR_INVALID_MESSAGE, ERR_SESSION_MISMATCH, ERR_UNAUTHORIZED,
+    ERR_FORBIDDEN_ACTOR, ERR_SESSION_MISMATCH, ERR_UNAUTHORIZED,
     VALID_MESSAGE_KINDS, ActorContext, Binding, Channel, CompletionReceipt, Delivery,
     Endpoint, Envelope, InboundEvent, IngestReceipt, Invocation, InvocationResult,
     MessageStatus, ReplyRequest, SendReceipt, SendRequest, compute_payload_hash,
-    extract_is_owner_flag, hash_reply_token, normalize_chat_type, normalize_inbound_attachments,
-    sanitize_inbound_id,
+    hash_reply_token,
 )
 from .routing import (
     BindingRouter, build_inbound_idempotency_key, check_echo_loop, enforce_causal_budget,
@@ -183,57 +183,11 @@ class MessageCenter:
         self._require_authenticated(actor, ("channel_gateway", "admin", "system"))
         if actor.actor_type == "channel_gateway" and actor.channel_id != event.channel_id:
             raise KernelError(ERR_FORBIDDEN_ACTOR, f"Channel gateway {actor.channel_id!r} cannot ingest for {event.channel_id!r}.")
-        ext_msg_id = sanitize_inbound_id(event.external_message_id, field="external_message_id")
-        sender_id = sanitize_inbound_id(event.sender_id, field="sender_id")
-        if not ext_msg_id or not sender_id:
-            raise KernelError(ERR_INVALID_MESSAGE, "InboundEvent requires external_message_id and sender_id.")
-        meta = dict(event.metadata or {})
-        explicit_conv_id = sanitize_inbound_id(event.conversation_id, field="conversation_id")
-        meta_chatid = sanitize_inbound_id(
-            meta.get("chatid") if "chatid" in meta else meta.get("chatId"),
-            field="chatid",
-        )
-        conv_id = explicit_conv_id or meta_chatid or sender_id
-        conv_type = normalize_chat_type(event.conversation_type, field="conversation_type") or "direct"
-        chat_type = normalize_chat_type(
-            meta.get("chattype") if "chattype" in meta else meta.get("chatType"),
-            field="chattype",
-        )
-        if chat_type and conv_type in ("group", "single") and (chat_type == "group") != (conv_type == "group"):
-            raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chattype and conversation_type.")
-        if not chat_type and conv_type in ("group", "single"):
-            chat_type = conv_type
-        elif chat_type == "group" and conv_type == "direct":
-            conv_type = "group"
-        ext_thread_id = sanitize_inbound_id(event.external_thread_id, field="external_thread_id") or None
-        reply_to_ext_id = sanitize_inbound_id(event.reply_to_external_id, field="reply_to_external_id") or None
-        is_owner = extract_is_owner_flag(meta, explicit=event.is_owner, has_explicit=(event.is_owner is not None))
-        attachments = normalize_inbound_attachments(event.attachments if event.attachments else meta.get("attachments"))
-        meta["is_owner"] = is_owner
-        meta.pop("isOwner", None)
-        meta["from_userid"] = sender_id
-        if attachments:
-            meta["attachments"] = attachments
-        else:
-            meta.pop("attachments", None)
-        norm_event = InboundEvent(
-            channel_id=event.channel_id,
-            external_message_id=ext_msg_id,
-            conversation_id=conv_id,
-            sender_id=sender_id,
-            text=event.text,
-            sender_type=event.sender_type,
-            conversation_type=conv_type,
-            external_thread_id=ext_thread_id,
-            reply_to_external_id=reply_to_ext_id,
-            event_type=event.event_type,
-            account_id=event.account_id,
-            explicit_lead=event.explicit_lead,
-            timestamp_ms=event.timestamp_ms,
-            metadata=meta,
-            is_owner=is_owner,
-            attachments=tuple(attachments),
-        )
+        norm_event, chat_type = prepare_inbound_event(event)
+        sender_id = norm_event.sender_id
+        conv_id = norm_event.conversation_id
+        ext_thread_id = norm_event.external_thread_id
+        is_owner = bool(norm_event.is_owner)
 
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
         with self._connection(conn) as db:
@@ -268,29 +222,9 @@ class MessageCenter:
 
                 msg_id, corr_id = f"msg-{uuid.uuid4().hex[:12]}", f"req-{uuid.uuid4().hex[:12]}"
                 target_ep = Endpoint.lead(resolved.lead_name).format()
-                content: dict[str, Any] = {
-                    "text": resolved.clean_text,
-                    "rawText": norm_event.text,
-                    "metadata": dict(meta),
-                }
-                if attachments:
-                    content["attachments"] = attachments
-                reply_route: dict[str, Any] = {
-                    "targetEndpoint": origin_ep, "channelId": channel.channel_id,
-                    "conversationId": conv_id, "destination": conv_id,
-                    "conversationType": conv_type, "recipientId": sender_id,
-                    "replyToExternalId": ext_msg_id, "bindingId": resolved.binding.binding_id,
-                    "bindingRevision": resolved.binding.revision,
-                    "replyMode": str((resolved.binding.policy or {}).get("replyMode") or "origin"),
-                }
-                origin_doc: dict[str, Any] = {
-                    "channelId": channel.channel_id, "externalMessageId": ext_msg_id,
-                    "conversationId": conv_id, "conversationType": conv_type,
-                    "senderId": sender_id, "fromUserId": sender_id, "isOwner": is_owner,
-                }
-                if chat_type:
-                    reply_route["chatType"] = chat_type
-                    origin_doc["chatType"] = chat_type
+                content, origin_doc, reply_route = build_inbound_envelope_docs(
+                    channel, norm_event, resolved, origin_ep=origin_ep, chat_type=chat_type,
+                )
                 policy = load_comm_policy(db, override=self.policy_override)
                 enforce_causal_budget(
                     db, root_id=msg_id, hop=0, sender_endpoint=origin_ep, target_endpoint=target_ep,

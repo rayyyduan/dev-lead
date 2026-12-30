@@ -20,6 +20,7 @@ from core.store import get_instance
 from core.store_comms import get_meta, set_meta
 from core.utils import ROLE_META, jdumps, jloads, now_ms
 
+from .inbound_context import binding_matches_inbound, has_explicit_conversation_id
 from .models import (
     DEFAULT_MAX_HOP,
     DEFAULT_MAX_PAIR_PER_MIN,
@@ -127,18 +128,7 @@ def check_echo_loop(conn: sqlite3.Connection, channel: Channel, event: InboundEv
 
 
 def _binding_allows_sender_and_conv(binding: Binding, event: InboundEvent) -> bool:
-    match = binding.match or {}
-    users = match.get("users")
-    if isinstance(users, list) and users:
-        allowed_u = {str(u).strip() for u in users if str(u).strip()}
-        if "*" not in allowed_u and event.sender_id not in allowed_u:
-            return False
-    convs = match.get("conversationIds")
-    if isinstance(convs, list) and convs:
-        allowed_c = {str(c).strip() for c in convs if str(c).strip()}
-        if "*" not in allowed_c and event.conversation_id not in allowed_c:
-            return False
-    return True
+    return binding_matches_inbound(binding, event)
 
 
 def _pick_highest_priority(candidates: list[Binding], *, tier_name: str) -> Binding:
@@ -292,7 +282,8 @@ class BindingRouter:
             )
         ]
         if defaults:
-            chosen = _pick_highest_priority(defaults, tier_name="default")
+            conv_specific = [b for b in defaults if has_explicit_conversation_id(b)]
+            chosen = _pick_highest_priority(conv_specific or defaults, tier_name="default")
             return ResolvedRoute(
                 lead_name=chosen.lead_name,
                 binding=chosen,

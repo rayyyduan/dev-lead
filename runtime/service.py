@@ -808,10 +808,10 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 from .cli_plugin_handlers import handle_plugin_extension_command
                 result = handle_plugin_extension_command(eff_home, parsed)
             elif parsed.subcmd == "comm":
-                from .message_center.rpc import handle_comm_cli_command
+                from .message_center.channel_cli_helpers import handle_comm_cli_with_context
                 sup = self.comm_supervisor if eff_home == self.home else None
                 caller_env = req.get("env") if isinstance(req.get("env"), dict) else {}
-                result = handle_comm_cli_command(eff_home, parsed, supervisor=sup, env=caller_env)
+                result = handle_comm_cli_with_context(eff_home, parsed, supervisor=sup, env=caller_env)
             else:
                 result = self._cli_dispatch(eff_home, parsed)
             return {"ok": True, "result": result}

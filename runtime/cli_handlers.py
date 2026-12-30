@@ -755,6 +755,6 @@ def dispatch_cli_command(home: Path, args: argparse.Namespace) -> dict[str, Any]
         from .cli_recall_handlers import handle_recall_command
         return handle_recall_command(home, args)
     if cmd == "comm":
-        from .message_center.rpc import handle_comm_cli_command
-        return handle_comm_cli_command(home, args)
+        from .message_center.channel_cli_helpers import handle_comm_cli_with_context
+        return handle_comm_cli_with_context(home, args)
     raise ValueError(f"Unknown subcommand: {cmd}")
