@@ -12,8 +12,10 @@ from typing import Any, Iterable
 from core.schema import bump_rev, open_db, tx
 from core.utils import now_ms, resolve_home
 
-from .compat import MANIFEST_FILENAME, evaluate_compatibility
-from .manifest import ManifestError, PluginManifest, compute_plugin_tree_sha256, load_manifest
+from .manifest import (
+    MANIFEST_FILENAME, ManifestError, PluginManifest,
+    compute_plugin_tree_sha256, evaluate_compatibility, load_manifest,
+)
 from .store import (
     delete_plugin_record, get_plugin_kv_max_schema_version, get_plugin_record,
     is_plugin_circuit_open, list_plugin_records, upsert_plugin_record,
@@ -21,7 +23,7 @@ from .store import (
 
 DEFAULT_BUILTIN_PLUGINS_DIR = Path(__file__).resolve().parent.parent.parent / "plugins" / "builtin"
 BUILTIN_NAMESPACE_PREFIX = "builtin."
-_IGNORED_DIR_NAMES = frozenset({".staging", ".backup", "__pycache__", ".git"})
+_IGNORED_DIR_NAMES = frozenset({"__pycache__", ".git"})
 
 
 def _scan_layer_dir(layer: str, base_dir: Path) -> tuple[list[tuple[PluginManifest, Path, str]], list[dict[str, str]]]:

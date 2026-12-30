@@ -42,20 +42,12 @@ from core.plugins import (  # noqa: E402
     MAX_SYNC_STDOUT_BYTES,
     SUPPORTED_CAPABILITIES,
     ManifestError,
-    assert_no_secret_config_keys,
-    configure_sync_backend,
     get_plugin_record,
-    get_sync_status,
     install_plugin,
-    list_sync_backends,
     parse_manifest,
-    probe_sync,
-    pull_sync,
-    push_sync,
     run_cli_extension_command,
     run_plugin_action,
     run_subprocess_stdio,
-    sync_now,
 )
 from core.store_comms import list_sync_tombstones, prune_sync_tombstones  # noqa: E402
 from core.sync import (  # noqa: E402
@@ -64,9 +56,17 @@ from core.sync import (  # noqa: E402
     SyncIntegrityError,
     SyncVersionError,
     apply_remote_snapshot,
+    assert_no_secret_config_keys,
+    configure_sync_backend,
     export_snapshot,
     get_sync_last_state,
+    get_sync_status,
+    list_sync_backends,
+    probe_sync,
+    pull_sync,
+    push_sync,
     set_sync_last_state,
+    sync_now,
 )
 from core.sync_envelope import compute_payload_sha256  # noqa: E402
 
@@ -780,14 +780,11 @@ class TestCloudSyncKernel(unittest.TestCase):
         self.assertTrue(act_res["result"]["pulled"])
         self.assertTrue(act_res["result"]["pushed"])
 
-        # Overview snapshot exposes `cloud-sync` card with `allowedActions: ["sync_now"]`
-        overview = core.build_overview_snapshot(self.home_b)
-        cards = overview["pluginSlots"]["overviewCards"]
-        sync_cards = [c for c in cards if c["cardId"] == "cloud-sync"]
-        self.assertEqual(len(sync_cards), 1)
-        self.assertEqual(sync_cards[0]["pluginId"], "local.file-mirror")
-        self.assertEqual(sync_cards[0]["allowedActions"], ["sync_now"])
-        self.assertEqual(sync_cards[0]["kind"], "key_value")
+        # Sync status reflects completed bidirectional sync on B
+        st_b = get_sync_status(self.home_b)
+        self.assertTrue(st_b["configured"])
+        self.assertEqual(st_b["activeBackend"], "local.file-mirror")
+        self.assertEqual(st_b["lastState"]["lastDirection"], "now")
 
         # A runs CLI `sync now` -> receives gamma without redundant push on second run
         rc, now1 = _run_cli(self.home_a, "sync", "now")
@@ -799,18 +796,17 @@ class TestCloudSyncKernel(unittest.TestCase):
         self.assertIsNotNone(core.get_task(conn_a, "t-from-b"))
         conn_a.close()
 
-        # Switching backend cleans up old backend's overview_card
+        # Switching backend updates activeBackend and resets stale remoteRev cleanly
         configure_sync_backend(self.home_a, backend="alt-mirror", config={"targetFile": str(self.root / "alt.json")})
-        cards_after_switch = [c for c in core.build_overview_snapshot(self.home_a)["pluginSlots"]["overviewCards"] if c["cardId"] == "cloud-sync"]
-        self.assertEqual(len(cards_after_switch), 1)
-        self.assertEqual(cards_after_switch[0]["pluginId"], "local.alt-mirror")
+        st_after_switch = get_sync_status(self.home_a)
+        self.assertEqual(st_after_switch["activeBackend"], "local.alt-mirror")
+        self.assertEqual(st_after_switch["lastState"].get("remoteRev", ""), "")
 
-        # Disabling sync clears all cloud-sync cards
+        # Disabling sync clears activeBackend cleanly
         rc, dis = _run_cli(self.home_a, "sync", "configure", "--disable")
         self.assertEqual(rc, 0)
         self.assertTrue(dis["disabled"])
-        cards_after_disable = [c for c in core.build_overview_snapshot(self.home_a)["pluginSlots"]["overviewCards"] if c["cardId"] == "cloud-sync"]
-        self.assertEqual(cards_after_disable, [])
+        self.assertFalse(get_sync_status(self.home_a)["configured"])
 
     def test_offline_cli_export_and_import_roundtrip(self) -> None:
         conn_a = core.open_db(self.home_a)
@@ -1020,6 +1016,41 @@ class TestCloudSyncKernel(unittest.TestCase):
         finally:
             conn_a.close()
             conn_b.close()
+
+    def test_sync_op_error_redacts_secrets_before_sqlite_persistence(self) -> None:
+        secret_tok = "ghp_LeakedCustomPluginToken1234567890"
+        secret_bearer = "Bearer eyJhbGciOiJIUzI1NiJ9.SuperSecretPayloadToken"
+        secret_pw = "UltraSecretDavPass99"
+        leaky_script = (
+            "import sys\n"
+            f"sys.stderr.write('upload failed to https://alice:{secret_pw}@dav.example.com/dav ' "
+            f"'with {secret_tok} and {secret_bearer}\\n')\n"
+            "raise SystemExit(1)\n"
+        )
+        pkg = _write_custom_sync_plugin(
+            self.root / "pkg-leaky-sync",
+            plugin_id="local.leaky-sync",
+            backend_id="leaky",
+            script_body=leaky_script,
+        )
+        install_plugin(self.home_a, pkg, approve_permissions=True, builtin_dir=self.empty_builtin)
+        configure_sync_backend(self.home_a, backend="leaky", config={"targetFile": str(self.root / "unused.json")})
+
+        with self.assertRaises(RuntimeError):
+            probe_sync(self.home_a)
+
+        conn = core.open_db(self.home_a)
+        try:
+            rec = get_plugin_record(conn, "local.leaky-sync")
+            assert rec is not None
+            last_state = get_sync_last_state(conn)
+            for persisted in (rec["last_error"], str(last_state.get("lastError") or "")):
+                self.assertIn("[REDACTED", persisted)
+                self.assertNotIn(secret_tok, persisted)
+                self.assertNotIn(secret_pw, persisted)
+                self.assertNotIn("SuperSecretPayloadToken", persisted)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

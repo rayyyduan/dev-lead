@@ -215,10 +215,8 @@ python3 core/cli.py plugin enable builtin.git-safety-gate
 python3 core/cli.py plugin disable builtin.git-safety-gate
 python3 core/cli.py plugin trust <id> --workspace /path/to/repo
 
-# 安装、升级、降级与零残留卸载
+# 本地安装与零残留卸载
 python3 core/cli.py plugin install ./plugins/examples/local-daily-brief --approve-permissions
-python3 core/cli.py plugin upgrade <id> /path/to/new-pkg --approve-permissions
-python3 core/cli.py plugin downgrade <id> /path/to/old-pkg
 python3 core/cli.py plugin uninstall <id>                # 默认保留 plugin_kv 以便后续重装
 python3 core/cli.py plugin uninstall <id> --purge-data   # 单事务清空 4 张插件表与私有目录，永不动核心 7 表
 

@@ -11,7 +11,6 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .plugins.ui_slots import build_plugin_slots
 from .schema import open_db
 from .store import get_session_binding, list_decisions, list_events, list_instances, list_tasks
 from .task_titles import build_unified_instance_tasks, enrich_recent_summaries
@@ -25,6 +24,10 @@ from .utils import (
     resolve_home,
 )
 from .watchdog import evaluate_instance_health, read_recent_summaries
+
+
+def _empty_plugin_slots() -> dict[str, Any]:
+    return {"topbarBadges": [], "overviewCards": [], "decisionMetaByKey": {}, "drawerTabs": []}
 
 
 def _resolve_current_lead(
@@ -292,7 +295,7 @@ def build_decisions_snapshot(
             "activeLeadFilter": active_filter,
             "panelUrl": panel_url or None,
             "harnesses": harness_specs,
-            "pluginSlots": build_plugin_slots(conn, now_ms_val=ref_ms),
+            "pluginSlots": _empty_plugin_slots(),
             "instances": instances_meta,
             "decisions": visible,
             "snoozedCount": len(snoozed_scope),
@@ -425,7 +428,7 @@ def build_overview_snapshot(
             "scope": scope,
             "activeLeadFilter": active_filter,
             "harnesses": harness_specs,
-            "pluginSlots": build_plugin_slots(conn, now_ms_val=ref_ms),
+            "pluginSlots": _empty_plugin_slots(),
             "instances": scoped_instances,
             "totalInProgress": tot_ip,
             "totalInProgressAll": tot_ip_all,

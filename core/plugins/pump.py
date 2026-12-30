@@ -350,7 +350,7 @@ def run_plugin_action(
 
         sync_backends = ((rec.get("manifest") or {}).get("contributes") or {}).get("syncBackends") or []
         if clean_action == "sync_now" and sync_backends:
-            from .sync_runner import sync_now as run_sync_now
+            from core.sync import sync_now as run_sync_now
 
             conn.close()
             conn = None  # type: ignore[assignment]

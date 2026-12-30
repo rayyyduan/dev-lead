@@ -11,8 +11,10 @@ from typing import Any
 from core.schema import MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION, open_db
 from core.utils import KERNEL_VERSION, now_ms, resolve_home
 
-from .compat import MANIFEST_FILENAME, MANIFEST_VERSION, PLUGIN_API_VERSION
-from .manifest import ManifestError, compute_plugin_tree_sha256, load_manifest
+from .manifest import (
+    MANIFEST_FILENAME, MANIFEST_VERSION, PLUGIN_API_VERSION,
+    ManifestError, compute_plugin_tree_sha256, load_manifest,
+)
 from .registry import discover_plugins
 from .store import (
     MAX_KV_PLUGIN_BYTES, get_plugin_kv_usage_bytes,

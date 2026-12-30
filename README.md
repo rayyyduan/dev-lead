@@ -130,7 +130,6 @@ python3 core/cli.py plugin doctor                                    # 全量插
 python3 core/cli.py plugin enable builtin.git-safety-gate            # 启用插件（disable 停用）
 python3 core/cli.py plugin trust <workspace-plugin-id>               # 信任工作区可执行插件并锁 SHA-256
 python3 core/cli.py plugin install ./plugins/examples/local-daily-brief --approve-permissions
-python3 core/cli.py plugin upgrade <id> <new-dir-or-zip>             # 带回滚与权限重签校验升级
 python3 core/cli.py plugin uninstall <id> --purge-data               # 卸载并清空该插件 4 张隔离表与私有目录
 python3 core/cli.py x daily-brief                                    # 调用已启用插件提供的扩展子命令
 
@@ -175,7 +174,7 @@ python3 core/cli.py dispatch --from director --to auth-lead --title "修复 OAut
 | `E` | 预览详报（若无详报则打开首条证据） |
 | `R` | 预览录屏（无录屏时回退截图） |
 | `Space` / `←` / `→` | 录屏预览时播放暂停与快退/快进 5 秒；多图预览时 `←` / `→` 切图 |
-| `O` | 切换「待拍板」/「在途总览」（配置云同步后含 `cloud-sync` 一键「立即同步」卡） |
+| `O` | 切换「待拍板」/「在途总览」 |
 | `Z` | 5 秒内撤销最近一次发送 |
 | `Esc` | 依次关闭弹窗 → 关闭 Quick Look 预览 → 退出在途总览（输入框内优先退出焦态） |
 
@@ -254,14 +253,12 @@ dev-lead/
 │   ├── snapshots.py                            # 纯只读 /api/decisions 与 /api/overview 快照（含 harnesses + pluginSlots）
 │   ├── sync.py / sync_envelope.py / sync_merge.py      # 便携快照信封 v1、确定性合并、0600 同步前热备与离线导入导出
 │   ├── cli.py / cli_handlers.py / cli_plugin_handlers.py / cli_sync_handlers.py / utils.py  # 唯一写入口（含 plugin / sync / x）
-│   └── plugins/                                # 微内核插件宿主（15 模块，全文件 ≤ 380 行）
-│       ├── compat.py / manifest.py             # 4 轨版本解耦（含 sync.v1）、宽容解析、能力降级与 versions.json 回退
+│   └── plugins/                                # 轻量插件宿主（10 模块：清单加载 + 启停 + Hook/Gate/Channel 执行器）
+│       ├── manifest.py                         # 清单宽容解析、最小兼容校验与目录树 SHA-256 指纹
 │       ├── store.py / store_state.py           # 4 插件表事务存储、64 KiB/4 MiB 配额与分级熔断器
-│       ├── registry.py / staging.py / lifecycle.py / doctor.py  # 三层发现、信任墙、原子安装/升级回滚/卸载与体检
+│       ├── registry.py / lifecycle.py / doctor.py  # 三层发现、信任墙、本地安装/停用/卸载与体检
 │       ├── runner.py / effects.py              # 快慢三态执行器、环境变量白名单清洗与单事务 effects 落盘
-│       ├── sync_config.py / sync_runner.py     # 云同步后端发现、明文凭据拦截、CAS 冲突重试与 cloud-sync 总览卡
-│       ├── pump.py                             # .pump.lock 单工游标异步事件泵、巡检与白名单动作 RPC（含 sync_now）
-│       └── ui_slots.py                         # 纯只读 4 槽位 SDUI 装配与熔断提醒胶囊合成
+│       └── pump.py                             # .pump.lock 单工游标异步事件泵、巡检与白名单动作 RPC（含 sync_now）
 ├── hooks/                                      # Layer 2 极薄生命周期 Hook
 │   ├── dev-lead-hook.py                        # Hook 主入口（Fail-Open + core/gate 拦截 + PreTurn 只读插件告警）
 │   ├── layer_sync.py                           # 四维规则恢复去重与 4 键增量同步

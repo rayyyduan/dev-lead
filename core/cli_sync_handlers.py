@@ -10,16 +10,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .plugins.sync_runner import (
+from .sync import (
     configure_sync_backend,
+    export_snapshot_to_file,
     get_sync_status,
+    import_snapshot_from_file,
     list_sync_backends,
     probe_sync,
     pull_sync,
     push_sync,
     sync_now,
 )
-from .sync import export_snapshot_to_file, import_snapshot_from_file
 
 
 def _parse_set_value(raw: str) -> Any:

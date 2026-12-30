@@ -23,7 +23,6 @@ ERROR_POLICY_DENIED = "POLICY_DENIED"
 ERROR_DECISION_REQUIRED = "DECISION_REQUIRED"
 ERROR_UNTRUSTED_PLUGIN = "UNTRUSTED_PLUGIN"
 ERROR_PLUGIN_UNAVAILABLE = "PLUGIN_UNAVAILABLE"
-ERROR_DATA_DOWNGRADE = "DATA_DOWNGRADE"
 ERROR_SYNC_ENVELOPE = "SYNC_ENVELOPE_ERROR"
 ERROR_SYNC_INTEGRITY = "SYNC_INTEGRITY_ERROR"
 ERROR_SYNC_VERSION = "SYNC_VERSION_UNSUPPORTED"
@@ -75,10 +74,8 @@ def classify_error_code(exc: BaseException) -> str:
     cls_name = type(exc).__name__
     if cls_name == "WorkspaceTrustError":
         return ERROR_UNTRUSTED_PLUGIN
-    if cls_name in ("PermissionApprovalRequiredError", "PermissionEscalationError"):
+    if cls_name == "PermissionApprovalRequiredError":
         return ERROR_FORBIDDEN
-    if cls_name == "DataDowngradeError":
-        return ERROR_DATA_DOWNGRADE
     if cls_name == "SyncVersionError":
         return ERROR_SYNC_VERSION
     if cls_name == "SyncIntegrityError":
@@ -105,7 +102,6 @@ def classify_error_code(exc: BaseException) -> str:
 
 
 __all__ = [
-    "ERROR_DATA_DOWNGRADE",
     "ERROR_DECISION_CONFLICT",
     "ERROR_DECISION_REQUIRED",
     "ERROR_DUPLICATE",

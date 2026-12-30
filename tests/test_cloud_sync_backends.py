@@ -12,10 +12,10 @@ Covers:
   - `builtin.sync-webdav`: Basic & Bearer Auth, MKCOL step-by-step directory creation (201/405/301),
     HEAD & PROPFIND 207 fallback, fetch/put/If-Match 412/423 conflict, PUT without ETag fallback,
     HTTPS & inline-password rejection, non-loopback HTTP warning, 4 MiB cap, and zero credential leakage
-  - Two-machine full-pipeline E2E (`core/plugins/sync_runner.py` + two independent `$DEV_LEAD_HOME`s)
+  - Two-machine full-pipeline E2E (`core/sync.py` + two independent `$DEV_LEAD_HOME`s)
     against GitHub / S3(SigV4) / WebDAV: independent tasks, `ext_ref` collision convergence, decision
     resolution sync, tombstone deletion anti-resurrection, CAS 409/412 auto pull-merge-retry, and
-    `cloud-sync` overview card persistence
+    `sync.last_state` persistence
 """
 
 from __future__ import annotations
@@ -47,9 +47,9 @@ if str(REPO_ROOT) not in sys.path:
 import core  # noqa: E402
 from core.plugins.effects import build_sanitized_env  # noqa: E402
 from core.plugins.manifest import load_manifest, validate_config  # noqa: E402
-from core.plugins.store import query_ui_state_by_slot  # noqa: E402
-from core.plugins.sync_runner import (  # noqa: E402
+from core.sync import (  # noqa: E402
     configure_sync_backend,
+    get_sync_last_state,
     probe_sync,
     push_sync,
     sync_now,
@@ -1282,7 +1282,7 @@ class TestSyncWebdavBackend(unittest.TestCase):
 
 
 class TestTwoMachineFullPipeline(unittest.TestCase):
-    """Real two-machine (`home_a` cloud + `home_b` local) E2E tests via `core/plugins/sync_runner.py`."""
+    """Real two-machine (`home_a` cloud + `home_b` local) E2E tests via `core/sync.py`."""
 
     def _run_two_machine_scenario(
         self,
@@ -1455,15 +1455,11 @@ class TestTwoMachineFullPipeline(unittest.TestCase):
                     self.assertEqual(dec["status"], "resolved")
                     self.assertEqual(dec["resolved_option"], "A")
 
-                    # Panel `cloud-sync` overview card persisted cleanly
-                    cards = query_ui_state_by_slot(conn, "overview_card", plugin_id=plugin_id)
-                    sync_cards = [c for c in cards if c["card_id"] == "cloud-sync"]
-                    self.assertEqual(len(sync_cards), 1, f"Machine {label} missing cloud-sync card")
-                    card = sync_cards[0]
-                    self.assertEqual(card["title"], "云端状态同步")
-                    self.assertEqual(card["payload"]["backendId"], backend_id)
-                    self.assertEqual(card["payload"]["remoteRev"], rev3)
-                    self.assertGreater(card["payload"]["lastSyncAtMs"], 0)
+                    # Sync last state persisted cleanly
+                    last_state = get_sync_last_state(conn)
+                    self.assertEqual(last_state.get("backendId"), backend_id)
+                    self.assertEqual(last_state.get("remoteRev"), rev3)
+                    self.assertGreater(int(last_state.get("lastSyncAtMs") or 0), 0)
                 finally:
                     conn.close()
             self.assertEqual(winner_ids[0], winner_ids[1])

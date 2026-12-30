@@ -77,26 +77,25 @@ flowchart TB
 - **四维正交规则分层（`core/layers.py` + `hooks/layer_sync.py`）**：
   - 按生效范围拆分 **L1 全局（`preferences.md`，可云同步）→ L2 本机（`local.md`，永不云同步）→ L3 仓库（`.dev-lead.md` 共享 + `.dev-lead.local.md` 个人，纯文件系统解析 `.git` / `commondir` 在 worktree 自动回溯主仓并支持子 worktree 局部覆写）→ L4 实例（`instances.rules_md`，自动投影到只读 `state.md` 的 `## 专属角色与规则` 并返回 `hasRules`）**；每层按行安全截断（默认 4000 / 6000 字符，可用 `DEV_LEAD_MAX_LAYER_CHARS` 调整）。
   - Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复注入 `rules_md`；普通轮次按 4 个独立指纹键增量比对，无变化零输出、改单层只推该层、跨仓切目录自动刷新仓库层；`.gitignore` 与 `standards_repo.py` 拦截 `.dev-lead.local.md` 防止误提交。
-- **单一 Python 插件宿主与云端状态同步（`core/plugins/` 15 模块，每文件 ≤ 380 行；`core/sync*.py`）**：
-  - **版本契约与宽容解析（`compat.py`、`manifest.py`）**：解耦 `kernelVersion`、`schemaVersion`、`pluginApiVersion`（禁止 `*`/`x` 通配与无上限区间）与 `manifestVersion`；清单解析宽容忽略未知顶层字段与未知 `contributes`，按 `requiredCapabilities` / `optionalCapabilities`（含 `sync.v1` 共 12 项能力）输出 `enabled` / `enabled_degraded` / `incompatible`，并提供 `versions.json` 兼容版本回退查找。
-  - **云端状态同步内核与 `sync.v1` 边界（`core/sync.py`、`sync_envelope.py`、`sync_merge.py`、`sync_config.py`、`sync_runner.py`、`cli_sync_handlers.py`）**：
+- **单一 Python 轻量插件宿主与云端状态同步（`core/plugins/` 10 模块；`core/sync*.py`）**：
+  - **清单解析与轻量兼容校验（`manifest.py`）**：解耦 `kernelVersion`、`schemaVersion`、`pluginApiVersion`（禁止 `*`/`x` 通配与无上限区间）与 `manifestVersion`；清单解析宽容忽略未知顶层字段与未知 `contributes`，按 `requiredCapabilities` / `optionalCapabilities`（含 `sync.v1` / `channel.v1`）输出 `enabled` / `enabled_degraded` / `incompatible`。
+  - **云端状态同步内核与 `sync.v1` 边界（`core/sync.py`、`sync_envelope.py`、`sync_merge.py`、`cli_sync_handlers.py`）**：
     - 同步元数据（`sync.active_backend`、`sync.host_id`、`sync.last_state`）与 90 天保留期删除墓碑（`sync.tombstones`）存入既有 `meta_kv`；未配置同步时零网络请求、零额外子进程开销；
     - 便携快照信封 `Envelope v1` 导出 `preferences`、`instances`（含 `rules_md`，合并缺少 `rules_md` 键的旧版远端快照时保留本机规则防误擦）、`tasks`、`decisions`、`inbox`、`tombstones`，绝不导出 `local.md` 与 `.dev-lead.local.md`，并彻底剥离本机路径（`workspace`、`owner_cwd`、绝对或含 `..` 的 `summary_path`）、本机监听与会话归属（`monitors_json`、`owner_*`、`session_bindings`）、本地运行态（`agent_id`、`pending_ack`）以及 `plugins`/`plugin_kv`/`plugin_ui_state`/`plugin_cursors`/`events`；内置 `contentSha256` 常量时间校验与 `minReaderEnvelopeVersion` Fail-Closed 前向安全守卫；
     - 合并落盘前自动经 `conn.backup()` 生成 `0600` 滚动热备 `dev-lead.db.bak-pre-sync`，在单个 `BEGIN IMMEDIATE` 事务内执行确定性无损合并（90 天墓碑防复活、活跃 `UNIQUE(ext_ref)` 并发去重并记录冲突、待拍板终态不回滚、`inbox` `consumed_at_ms` 单调保留、`preferences.md` 三方比较分叉时全文备份至 `preferences.conflict-<ts>.md`）、记录 `sync_pulled` 审计事件、推进 `.rev` 并刷新受影响实例只读 `state.md`；
-    - `sync configure` 硬拦截敏感键拒绝明文凭据落盘；云同步插件经 `subprocess_stdio`（`MAX_SYNC_STDOUT_BYTES = 4 MiB`）执行 `sync.probe`/`sync.fetch`/`sync.put`，推送遇远端冲突自动 `fetch → 合并 → 重新导出 → 重试 put`（CAS 最多 3 次）；同步状态写入 `overview_card`（`cardId: "cloud-sync"`），切换或停用后端自动清理旧卡片。
+    - `sync configure` 复用 `core/memory_guard.py` 硬拦截敏感键与明文凭据落盘；云同步插件经 `subprocess_stdio`（`MAX_SYNC_STDOUT_BYTES = 4 MiB`）执行 `sync.probe`/`sync.fetch`/`sync.put`，推送遇远端冲突自动 `fetch → 合并 → 重新导出 → 重试 put`（CAS 最多 3 次），错误文本脱敏后记入 `sync.last_state`。
   - **三层发现与工作区信任墙（`registry.py`）**：固定按 `plugins/builtin/` → `$DEV_LEAD_HOME/plugins/` → `<workspace>/.dev-lead/plugins/` 发现；内置 `builtin.*` ID 禁止外部覆写；工作区纯 `declarative` 插件可直接生效，工作区可执行插件默认 `untrusted`，须执行 `core/cli.py plugin trust <id>` 锁定目录树 SHA-256 指纹，文件一改立即退回 `untrusted`。
-  - **生命周期与零残留治理（`staging.py`、`lifecycle.py`、`doctor.py`、`store.py`、`store_state.py`）**：支持目录与防路径穿越 `.zip` 的 `.staging` 原子安装；升级权限扩大时禁止静默提权并要求显式 `--approve-permissions`，升级前备份目录与 `plugin_kv` JSON，迁移在 `SAVEPOINT` 内执行且失败自动回滚；降级拦截高版本数据覆写；`disable` 清理 `plugin_ui_state` 保留 KV/游标；`uninstall --purge-data` 单事务清空 4 张插件表与私有目录，永不动核心 7 张表；`plugin doctor` 输出全量体检与人话修复提示。
+  - **轻量生命周期与零残留治理（`lifecycle.py`、`doctor.py`、`store.py`、`store_state.py`）**：支持本地目录安装（复制前预检越界符号链接，失败自动清理半成品目录，申请权限须显式 `--approve-permissions`）；`disable` 清理 `plugin_ui_state` 保留 KV/游标；`uninstall --purge-data` 单事务清空 4 张插件表与私有目录，永不动核心 7 张表；`plugin doctor` 输出全量体检与人话修复提示。
   - **快慢三态 Runner 与声明式原子落盘（`runner.py`、`effects.py`）**：
     - `declarative`（< 2ms 零代码加载）：标准库解释 `gateRules`，输入截断至 8,192 字符防正则回溯；
     - `inproc_python`：按 `(plugin_id, sha256)` 缓存模块至 `dev_lead_ext.*` 命名空间，结合 `inspect.signature` 投影参数子集，仅暴露只读门面 `PluginReadView`（零裸 DB 连接）；
     - `subprocess_stdio`：单次 JSON stdin → stdout，受超时与 1 MiB（`sync.v1` 4 MiB）stdout 上限约束，**环境变量白名单清洗**（仅透传安全基础变量、`DEV_LEAD_HOME` 与已批准 `permissions.env`，始终剥离 `ANTIGRAVITY_SIDECAR_UI_TOKEN`、`AWS_*`、`OPENAI_*` 等未申报密钥）；
     - 声明式 `effects` 在单次 `BEGIN IMMEDIATE` 事务内校验 `permissions_approved.kernel` 后原子提交 `intake`（自带 `UNIQUE(ext_ref)` 活跃防撞单）、`kvPut`、`uiSlots`、`events`、`cursors` 并推进 `.rev`，越权字段丢弃并记入 `plugin_permission_denied` 审计事件。
-  - **游标异步事件泵、巡检与只读槽位装配（`pump.py`、`ui_slots.py`）**：
+  - **游标异步事件泵与巡检（`pump.py`）**：
     - `core/store.py` 在 `append_event` 事务外 Fail-Open 启动短命 `core/cli.py plugin pump-events`（`$DEV_LEAD_HOME/.pump.lock` `0600` 非阻塞单工锁防重入，发完即退、无常驻进程），按 `plugin_cursors` 断点续传推送事件；
-    - `run_patrols` 按清单 `defaultIntervalSec` 与游标节流执行巡检；`run_plugin_action` 强制校验 `allowedActions` 白名单（越权立即抛 `PermissionError`），其中云同步插件的 `action: "sync_now"` 直调 `sync_runner.sync_now`；
-    - `ui_slots.py` 纯只读归组未过期 `plugin_ui_state` 至 4 槽位并精确匹配 `(slot, cardId)` 的 `allowedActions`，同时为处于冷却期的 `tripped` 插件合成轻量顶栏警告胶囊。
+    - `run_patrols` 按清单 `defaultIntervalSec` 与游标节流执行巡检；`run_plugin_action` 强制校验 `allowedActions` 白名单（越权立即抛 `PermissionError`），其中云同步插件的 `action: "sync_now"` 直调 `core.sync.sync_now`。
 - **唯一写入口与领域单一实现（`core/cli.py`、`cli_handlers.py`、`cli_plugin_handlers.py`、`cli_sync_handlers.py`）**：
-  - 除基础内核命令（`decisions-snapshot`、`overview-snapshot`、`decision-submit`、`decision-snooze`、`pending-ack-clear`、`instance`、`task`、`decision`、`intake`、`handoff`、`dispatch`、`inbox-drain`、`events`、`gate`）外，提供 `plugin list|sync|enable|disable|trust|doctor|install|upgrade|downgrade|uninstall|pump-events|run-patrols|action`、`sync backends|status|configure|probe|pull|push|now|export|import` 与扩展命令入口 `x <cmd>`（硬锁定 17 个核心命令禁插件覆盖）。
+  - 除基础内核命令（`decisions-snapshot`、`overview-snapshot`、`decision-submit`、`decision-snooze`、`pending-ack-clear`、`instance`、`task`、`decision`、`intake`、`handoff`、`dispatch`、`inbox-drain`、`events`、`gate`）外，提供 `plugin list|sync|enable|disable|trust|doctor|install|uninstall|pump-events|run-patrols|action`、`sync backends|status|configure|probe|pull|push|now|export|import` 与扩展命令入口 `x <cmd>`（硬锁定核心保留命令禁插件覆盖）。
   - 单向只读 `<name>/state.md` 投影（`core/projection.py`）、5 态任务健康引擎（`core/watchdog.py`）、零 Token 路由与名录（`core/router.py` + `core/directory.py`）、纯只读快照（`core/snapshots.py`）继续由内核单一实现。
 - **`PreToolUse` 运行时硬闸门 + 插件闸门链（`core/gate.py`）**：
   - 4 条内核硬红线永远最先判且返回 `DENY` 立即短路，任何插件无权改判 `ALLOW`：`owner_mismatch`、`readonly_projection`、`cross_lead_boundary`、`ext_ref_collision`。
@@ -194,17 +193,16 @@ flowchart LR
     end
 
     subgraph SYNC["Cloud State Sync (core/sync*.py + sync.v1 plugins)"]
-        SCLI["CLI sync now / Panel cloud-sync Button"] --> SRUN["sync_runner.py (CAS retry <= 3)"]
+        SCLI["CLI sync now / plugin action sync_now"] --> SRUN["core/sync.py (CAS retry <= 3)"]
         SRUN -- "sync.probe/fetch/put" --> SPLUG["sync-github / sync-s3 / sync-webdav (4 MiB cap, HTTPS)"]
         SPLUG -- "Envelope v1 (SHA-256)" --> SMERGE["sync_merge.py (Tombstones + ext_ref dedup + 3-way pref)"]
         SMERGE --> SBAK["conn.backup() 0600 -> Single BEGIN IMMEDIATE TX"]
     end
 
-    subgraph SDUI["Controlled 4-Slot SDUI & Async Effects"]
+    subgraph EFFECTS["Async Plugin Effects & Hook Patrol Alerts"]
         RUN["subprocess_stdio Plugins (github-intake / repo-health-patrol / local-daily-brief)"] --> EFF["Single-TX effects (intake / kvPut / uiSlots / cursors)"]
         EFF --> UITBL["plugin_ui_state + manifest allowedActions"]
-        UITBL --> SNAP["core/plugins/ui_slots.py (Read-Only)"]
-        SNAP --> UI["Panel 4 Slots: topbar_badge / overview_card / decision_meta_row / drawer_tab"]
+        UITBL --> HOOKA["hooks/dev-lead-hook.py PreTurn Alert Read"]
     end
 ```
 

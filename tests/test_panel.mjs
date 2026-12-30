@@ -1082,17 +1082,16 @@ finally:
       assert.ok(listRes.json.plugins.some((p) => p.id === 'builtin.repo-health-patrol'));
       assert.ok(listRes.json.plugins.some((p) => p.id === 'builtin.github-intake'));
 
-      // 3. Snapshots expose 4-slot pluginSlots (including synthesized tripped pill & unknown chart_v2 fallbackText)
+      // 3. Snapshots preserve backward-compatible empty 4-slot pluginSlots container after ui_slots removal
       const decRes = await reqJson(urlBase, '/api/decisions?scope=all', { headers: auth });
       assert.equal(decRes.status, 200);
       const slots = decRes.json.pluginSlots;
-      assert.ok(slots.topbarBadges.some((b) => b.cardId === 'guard-pill'));
-      assert.ok(slots.topbarBadges.some((b) => b.cardId === 'tripped:builtin.webhook-notifier'));
-      assert.equal(slots.decisionMetaByKey['fe::P1'].length, 1);
-      assert.equal(slots.drawerTabs.length, 1);
-      const chartCard = slots.overviewCards.find((c) => c.cardId === 'future-chart-v2');
-      assert.equal(chartCard.kind, 'chart_v2');
-      assert.equal(chartCard.fallbackText, '近 7 日 PR 合并率 94%（测试未知组件降级展示）');
+      assert.deepEqual(slots, {
+        topbarBadges: [],
+        overviewCards: [],
+        decisionMetaByKey: {},
+        drawerTabs: [],
+      });
 
       // 4. POST /api/plugins/:id/action enforces auth, input validation, and kernel allowedActions allowlist
       const unauthAct = await reqJson(urlBase, '/api/plugins/builtin.repo-health-patrol/action', {
@@ -1112,7 +1111,7 @@ finally:
       assert.equal(deniedAct.json.ok, false);
       assert.ok(String(deniedAct.json.error).includes('allowedActions'));
 
-      // 5. Allowlisted action (`run_now`) executes cleanly, updates plugin_ui_state, and appears in /api/overview
+      // 5. Allowlisted action (`run_now`) executes cleanly and persists patrol result into plugin_ui_state
       const okAct = await reqJson(urlBase, '/api/plugins/builtin.repo-health-patrol/action', {
         method: 'POST', headers: auth, body: { action: 'run_now', payload: { repo: mockRepo } },
       });
@@ -1122,9 +1121,27 @@ finally:
 
       const ovRes = await reqJson(urlBase, '/api/overview?scope=all', { headers: auth });
       assert.equal(ovRes.status, 200);
-      const patrolCard = ovRes.json.pluginSlots.overviewCards.find((c) => c.cardId === 'repo-health-patrol');
-      assert.ok(patrolCard, 'Action should persist fresh repo-health-patrol card into overview pluginSlots');
-      assert.deepEqual(patrolCard.allowedActions, ['run_now']);
+      assert.deepEqual(ovRes.json.pluginSlots, {
+        topbarBadges: [],
+        overviewCards: [],
+        decisionMetaByKey: {},
+        drawerTabs: [],
+      });
+      const persistedCount = Number(
+        execFileSync(
+          PY_BIN,
+          [
+            '-c',
+            `import sys; sys.path.insert(0, ${JSON.stringify(REPO_ROOT)}); `
+            + `from core.schema import open_db; from core.plugins.store_state import query_ui_state_by_slot; `
+            + `c = open_db(${JSON.stringify(devLeadHome)}); `
+            + `rows = [r for r in query_ui_state_by_slot(c, 'overview_card') if r['card_id'] == 'repo-health-patrol']; `
+            + `c.close(); print(len(rows))`,
+          ],
+          { encoding: 'utf-8', env: PY_ENV },
+        ).trim(),
+      );
+      assert.equal(persistedCount, 1, 'Action should persist fresh repo-health-patrol row into plugin_ui_state');
     } finally {
       started?.shutdown();
       rmSync(tmpRoot, { recursive: true, force: true });

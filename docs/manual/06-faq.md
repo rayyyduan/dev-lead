@@ -56,7 +56,6 @@ python3 core/cli.py plugin doctor
 |---|---|---|
 | 工作区插件显示 `untrusted` | `<workspace>/.dev-lead/plugins/` 下的可执行插件默认挂起，或者插件代码被修改导致 SHA-256 指纹变化 | 人工检查代码确认安全后运行 `python3 core/cli.py plugin trust <id> --workspace <仓库路径>` 重新锁定指纹 |
 | 顶栏出现「`<插件名> 已熔断`」胶囊（`tripped`） | `fail_open` 插件连续报错或超时 3 次，内核自动熔断 10 分钟（指数退避上限 60 分钟）保护主链路 | 用 `plugin doctor` 查看 `last_error` 定位原因（如缺少环境变量或本机 `gh`/Webhook 不可达）；修好后可执行 `plugin enable <id>` 恢复，或等冷却结束后自动重试 |
-| 升级插件报错要求重新授权 | 新版本比旧版本多申请了 `permissions`（如新增 `env`/`network`/`exec` 或内核写权限），内核禁止静默提权 | 核对新增权限无风险后加 `--approve-permissions` 重跑 `python3 core/cli.py plugin upgrade <id> <source> --approve-permissions` |
 | 面板卡片提示「当前面板版本暂不支持该卡片样式，已按纯文本展示」 | 新版插件写入了当前面板还不认识的未来组件 `kind`（例如 `chart_v2`），面板已自动安全降级渲染 `title + fallbackText` | 业务信息不受影响；如需完整样式，运行 `./update.sh` 升级主面板即可 |
 | 按钮点击返回 `403` | 请求的 `action` 不在该插件清单 `contributes.panelSlots[*].allowedActions` 白名单中，或未携带有效 Token/Cookie | 检查插件清单的 `allowedActions` 声明并执行 `python3 core/cli.py plugin sync` 刷新索引 |
 | 想彻底删掉某个私有插件且不留残留 | 普通 `uninstall` 默认保留 `plugin_kv` 以便后续重装复用配置 | 加 `--purge-data` 参数：`python3 core/cli.py plugin uninstall <id> --purge-data`（单事务清空 4 张插件表与私有目录，绝不动核心 7 张业务表） |

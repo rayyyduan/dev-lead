@@ -17,8 +17,7 @@ from core.store import (
 )
 from core.utils import jdumps, now_ms
 
-from .compat import SUPPORTED_CAPABILITIES
-from .manifest import ManifestError, compute_plugin_tree_sha256
+from .manifest import ManifestError, SUPPORTED_CAPABILITIES, compute_plugin_tree_sha256
 from .store import clear_plugin_ui_state, get_plugin_kv, put_plugin_kv, put_plugin_ui_state, set_plugin_cursor
 
 SAFE_BASE_ENV_KEYS: tuple[str, ...] = (

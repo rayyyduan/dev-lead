@@ -13,7 +13,6 @@ from typing import Any
 from .plugins import (
     disable_plugin,
     doctor_plugins,
-    downgrade_plugin,
     enable_plugin,
     install_plugin,
     list_plugins,
@@ -24,7 +23,6 @@ from .plugins import (
     sync_plugins,
     trust_workspace_plugin,
     uninstall_plugin,
-    upgrade_plugin,
 )
 
 
@@ -77,20 +75,6 @@ def register_plugin_subparser(
     p.add_argument("--approve-permissions", action="store_true")
     p.add_argument("--builtin-dir", default=None)
 
-    p = psub.add_parser("upgrade", parents=[home_parent])
-    p.add_argument("plugin_id", nargs="?", default=None)
-    p.add_argument("source", nargs="?", default=None)
-    p.add_argument("--id", dest="plugin_id_flag", default=None)
-    p.add_argument("--source", dest="source_flag", default=None)
-    p.add_argument("--approve-permissions", action="store_true")
-
-    p = psub.add_parser("downgrade", parents=[home_parent])
-    p.add_argument("plugin_id", nargs="?", default=None)
-    p.add_argument("source", nargs="?", default=None)
-    p.add_argument("--id", dest="plugin_id_flag", default=None)
-    p.add_argument("--source", dest="source_flag", default=None)
-    p.add_argument("--approve-permissions", action="store_true")
-
     p = psub.add_parser("uninstall", parents=[home_parent])
     p.add_argument("plugin_id", nargs="?", default=None)
     p.add_argument("--id", dest="plugin_id_flag", default=None)
@@ -141,14 +125,6 @@ def handle_plugin_command(home: Path, args: argparse.Namespace) -> dict[str, Any
         return install_plugin(
             home, src, approve_permissions=bool(args.approve_permissions), builtin_dir=args.builtin_dir,
         )
-    if action == "upgrade":
-        pid = _resolve_arg(args, "plugin_id", "plugin_id_flag", "plugin_id")
-        src = _resolve_arg(args, "source", "source_flag", "source")
-        return upgrade_plugin(home, pid, src, approve_permissions=bool(args.approve_permissions))
-    if action == "downgrade":
-        pid = _resolve_arg(args, "plugin_id", "plugin_id_flag", "plugin_id")
-        src = _resolve_arg(args, "source", "source_flag", "source")
-        return downgrade_plugin(home, pid, src, approve_permissions=bool(args.approve_permissions))
     if action == "uninstall":
         pid = _resolve_arg(args, "plugin_id", "plugin_id_flag", "plugin_id")
         return uninstall_plugin(home, pid, purge_data=bool(args.purge_data))

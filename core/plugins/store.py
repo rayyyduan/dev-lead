@@ -1,18 +1,16 @@
-"""Atomic SQLite storage for `plugins` registry rows, `plugin_kv` quotas/backups, and table purge.
+"""Atomic SQLite storage for `plugins` registry rows, `plugin_kv` quotas, and table purge.
 
-Re-exports UI slot state, cursor, and circuit breaker helpers from `store_state.py`.
+Re-exports UI state, cursor, and circuit breaker helpers from `store_state.py`.
 Zero external dependencies — Python 3.12 standard library only.
 """
 
 from __future__ import annotations
 
-import json
 import sqlite3
-from pathlib import Path
 from typing import Any
 
 from core.schema import tx
-from core.utils import atomic_write_text, chmod_private, jdumps, jloads, now_ms, resolve_home
+from core.utils import jdumps, jloads, now_ms
 
 from .store_state import (
     CIRCUIT_BASE_COOLDOWN_MS, CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_MAX_COOLDOWN_MS,
@@ -123,7 +121,7 @@ def delete_plugin_record(conn: sqlite3.Connection, plugin_id: str) -> bool:
         return conn.execute("DELETE FROM plugins WHERE id = ?", (plugin_id,)).rowcount > 0
 
 
-# ---- plugin_kv (64 KiB value cap, 4 MiB plugin cap, pre-upgrade JSON backup) ----
+# ---- plugin_kv (64 KiB value cap, 4 MiB plugin cap) ----
 
 def get_plugin_kv_usage_bytes(conn: sqlite3.Connection, plugin_id: str) -> int:
     row = conn.execute(
@@ -247,49 +245,6 @@ def delete_plugin_kv(conn: sqlite3.Connection, plugin_id: str, key: str, *, scop
         ).rowcount > 0
 
 
-def export_plugin_kv_backup(
-    conn: sqlite3.Connection,
-    home: str | Path,
-    plugin_id: str,
-    *,
-    tag: str = "backup",
-) -> Path:
-    """Export all `plugin_kv` rows of `plugin_id` to a 0600 JSON snapshot before migration."""
-    data_dir = resolve_home(home) / "plugin-data" / plugin_id
-    data_dir.mkdir(parents=True, exist_ok=True)
-    chmod_private(data_dir, 0o700)
-    entries = list_plugin_kv(conn, plugin_id, include_expired=True)
-    payload = {
-        "pluginId": plugin_id,
-        "exportedAtMs": now_ms(),
-        "maxSchemaVersion": get_plugin_kv_max_schema_version(conn, plugin_id),
-        "entries": entries,
-    }
-    safe_tag = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in tag)
-    backup_path = data_dir / f".backup-{safe_tag}.json"
-    atomic_write_text(backup_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", mode=0o600)
-    return backup_path
-
-
-def restore_plugin_kv_from_backup(conn: sqlite3.Connection, plugin_id: str, backup_path: str | Path) -> int:
-    """Atomically restore `plugin_kv` rows for `plugin_id` from an exported JSON backup."""
-    data = json.loads(Path(backup_path).read_text(encoding="utf-8"))
-    entries = data.get("entries") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError(f"备份文件格式无效：{backup_path}")
-    with tx(conn):
-        conn.execute("DELETE FROM plugin_kv WHERE plugin_id = ?", (plugin_id,))
-        for item in entries:
-            put_plugin_kv(
-                conn, plugin_id, str(item["key"]), item.get("value"),
-                scope=str(item.get("scope") or "_global"),
-                schema_version=int(item.get("schema_version") or 1),
-                expires_at_ms=item.get("expires_at_ms"),
-                now_ms_val=int(item.get("updated_at_ms") or now_ms()),
-            )
-    return len(entries)
-
-
 def purge_plugin_tables(conn: sqlite3.Connection, plugin_id: str, *, purge_kv: bool = True) -> dict[str, int]:
     """Atomically remove plugin records from the 4 plugin tables only (never touches core 7 tables)."""
     with tx(conn):
@@ -304,11 +259,11 @@ __all__ = [
     "CIRCUIT_BASE_COOLDOWN_MS", "CIRCUIT_FAILURE_THRESHOLD", "CIRCUIT_MAX_COOLDOWN_MS",
     "MAX_KV_PLUGIN_BYTES", "MAX_KV_VALUE_BYTES", "PluginQuotaError",
     "clear_plugin_ui_state", "delete_plugin_kv", "delete_plugin_record",
-    "export_plugin_kv_backup", "get_plugin_cursor", "get_plugin_kv",
+    "get_plugin_cursor", "get_plugin_kv",
     "get_plugin_kv_max_schema_version", "get_plugin_kv_usage_bytes", "get_plugin_record",
     "is_plugin_circuit_open", "list_plugin_cursors", "list_plugin_kv",
     "list_plugin_records", "purge_expired_ui_state", "purge_plugin_tables",
     "put_plugin_kv", "put_plugin_ui_state", "query_ui_state_by_slot",
-    "record_plugin_failure", "record_plugin_success", "restore_plugin_kv_from_backup",
+    "record_plugin_failure", "record_plugin_success",
     "set_plugin_cursor", "upsert_plugin_record",
 ]

@@ -723,8 +723,7 @@ class TestWecomNotifierPlugin(unittest.TestCase):
         self.assertEqual(bad_op["errorCode"], "UNSUPPORTED_OPERATION")
 
     def test_manifest_declares_channel_v1_and_works_with_plugin_channel_runner(self) -> None:
-        from core.plugins.compat import evaluate_compatibility
-        from core.plugins.manifest import load_manifest
+        from core.plugins.manifest import evaluate_compatibility, load_manifest
         from core.plugins.runner import run_subprocess_stdio
 
         manifest = load_manifest(PLUGIN_DIR)

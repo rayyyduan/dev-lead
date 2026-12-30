@@ -18,7 +18,7 @@ PLUGIN_MANIFEST_SCAN_GLOBS: tuple[str, ...] = (
     ".dev-lead/plugins/**/dev-lead-plugin.json",
 )
 
-_EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules", ".staging", ".backup"})
+_EXCLUDED_PARTS: frozenset[str] = frozenset({"__pycache__", ".git", "node_modules"})
 _SYNC_BACKEND_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 

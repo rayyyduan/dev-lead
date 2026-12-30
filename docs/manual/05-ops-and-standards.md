@@ -242,20 +242,17 @@ plugins/examples/local-daily-brief/
 ### 3. 安装、运行、体检与零残留卸载
 
 ```bash
-# 1. 从目录或 .zip 包原子安装到 ~/.local/share/dev-lead/plugins/
+# 1. 从本地目录安装到 ~/.local/share/dev-lead/plugins/
 python3 core/cli.py plugin install ./plugins/examples/local-daily-brief --approve-permissions
 
-# 2. 运行插件提供的扩展子命令（自动通过单事务 effects 写入面板总览卡与 KV）
+# 2. 运行插件提供的扩展子命令（通过单事务 effects 写入 KV 与巡检提醒）
 python3 core/cli.py x daily-brief
 python3 core/cli.py x daily-brief --lead dev-lead-core
 
 # 3. 检查全部插件状态与健康度
 python3 core/cli.py plugin doctor
 
-# 4. 升级新版本（若新版本申请了更多权限，须加 --approve-permissions 显式确认，禁止静默提权）
-python3 core/cli.py plugin upgrade local.daily-brief /path/to/local-daily-brief-v2
-
-# 5. 彻底卸载并清空该插件在 4 张隔离表与私有目录的全部数据（绝不动核心 7 张业务表）
+# 4. 彻底卸载并清空该插件在 4 张隔离表与私有目录的全部数据（绝不动核心 7 张业务表）
 python3 core/cli.py plugin uninstall local.daily-brief --purge-data
 ```
 
