@@ -5,7 +5,7 @@
 ## 前置要求
 
 - **操作系统**：macOS 或 Linux。
-- **Python 3.12+**：SQLite WAL 微内核（`core/`）、插件宿主（`core/plugins/`）、12 个内置插件（含 3 个云端同步后端）、生命周期 Hook、`install.sh`、`update.sh`、`uninstall.sh` 与工程校验器均只依赖 Python 标准库（含内置 `sqlite3` 与 `urllib.request`），无需安装任何第三方 `pip` 包。
+- **Python 3.12+**：SQLite WAL 微内核（`core/`）、运行时与插件宿主（`runtime/`）、13 个内置插件（含 3 个云端同步后端）、生命周期 Hook、`install.sh`、`update.sh`、`uninstall.sh` 与工程校验器均只依赖 Python 标准库（含内置 `sqlite3` 与 `urllib.request`），无需安装任何第三方 `pip` 包。
 - **Node.js 20+**：用于运行极薄决策面板网关（零 `npm` 依赖）。若仅在 Antigravity Desktop 中以侧栏 Sidecar 运行，会自动复用宿主内置 Node；脱离桌面端使用独立浏览器面板时需本机具备 `node`。
 - **Git**：用于克隆仓库以及通过 `./update.sh` 执行安全快进更新。
 - **AI 研发客户端（Harness）**：Antigravity、Claude Code、Codex、Cursor 或你自定义的客户端插件。
@@ -82,7 +82,7 @@ cd dev-lead
 - 如果首次创建中文或非 ASCII 实例名，请使用 `/dev-lead --name 支付重构`（避免与自然语言任务描述混淆；实例创建完成后，后续可直接用 `/dev-lead 支付重构` 接管）。
 
 这一轮无需手动建文件，Hook 会自动完成四件事：
-1. 在 `~/.local/share/dev-lead/` 下初始化全局 `preferences.md`（若尚不存在）与 Schema v5 单一数据库 `dev-lead.db`（WAL 模式，`0600`）；
+1. 在 `~/.local/share/dev-lead/` 下初始化全局 `preferences.md`（若尚不存在）与 Schema v8 单一数据库 `dev-lead.db`（WAL 模式，`0600`）；
 2. 在内核登记 `daily-bugs` 实例、锁定当前会话归属、创建 `daily-bugs/reports/`，并自动投影只读 `daily-bugs/state.md`；
 3. 将当前会话绑定到 `daily-bugs` 实例；
 4. 把全局偏好、实例状态与核心规则一次性注入上下文。
@@ -105,7 +105,7 @@ cd dev-lead
 
 大管家会调用 `core/cli.py instance upsert` 将职责范围、适用仓库与关键词写入 `dev-lead.db`，并自动刷新只读 `state.md`。以后新开空白窗口，即使记不清实例名字，直接发 `/dev-lead 排查退款回调超时`，Hook 也能零 Token 精准推荐回到 `daily-bugs`。
 
-如果你想顺手看看内置 12 个插件的就绪状态，或查看可用的云端状态同步后端，在终端跑几行即可（纯本地只读，零网络请求）：
+如果你想顺手看看内置 13 个插件的就绪状态，或查看可用的云端状态同步后端，在终端跑几行即可（纯本地只读，零网络请求）：
 
 ```bash
 python3 core/cli.py plugin sync

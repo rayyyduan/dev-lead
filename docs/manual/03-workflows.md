@@ -1,6 +1,6 @@
 # 核心工作流、多管家、插件与云端同步
 
-> 从单个任务的调查、隔离执行与简报验收，到 SQLite WAL Schema v5 硬内核、结构化长期记忆 FTS5、`PreToolUse` 内核红线与插件闸门、内置 12 个插件、私有协调 Hub 与多机云端状态同步、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
+> 从单个任务的调查、隔离执行与简报验收，到 SQLite WAL Schema v8 纯微内核、结构化长期记忆 FTS5、`PreToolUse` 内核红线与插件闸门、内置 13 个插件、多机云端状态同步、防撞单移交、总管三层分工与 Watchdog 5 态监控，完整掌握 `dev-lead` 的协作机制。
 
 ## 单实例完整生命周期
 
@@ -74,11 +74,11 @@ python3 core/cli.py decision create \
 
 ## 本地活状态结构（`~/.local/share/dev-lead/`）
 
-所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态、长期记忆与插件隔离表集中在单一 SQLite WAL Schema v5 数据库中，敏感文件默认 `0600` 权限：
+所有持久状态与用户私有插件均保存在 `~/.local/share/dev-lead/`（可通过 `DEV_LEAD_HOME` 自定义）。核心结构化状态、长期记忆与插件隔离表集中在单一 SQLite WAL Schema v8 数据库中，敏感文件默认 `0600` 权限：
 
 ```text
 ~/.local/share/dev-lead/
-├── dev-lead.db                 # SQLite WAL Schema v5（核心表 + 硬内核 5 表 + memories/FTS5 + 4 张隔离插件表，0600）
+├── dev-lead.db                 # SQLite WAL Schema v8（核心表 + 硬内核 5 表 + memories/FTS5 + mc_* + 4 张隔离插件表，0600）
 ├── dev-lead.db.bak-v4          # 从 Schema v4 升级到 v5 时自动通过 conn.backup() 生成的热备（0600）
 ├── dev-lead.sock               # 本地常驻 UDS 控制面套接字（0600，配合 Go 原生 Hook 消除热路径冷启动）
 ├── bin/dev-lead-hook           # Go 原生 Hook 二进制（./install.sh --native-hook 自动编译）
@@ -132,7 +132,7 @@ python3 core/cli.py delivery claim --lead work --session-id <sid>
 python3 core/cli.py delivery ack --delivery-id <delivery_id> --session-id <sid>
 python3 core/cli.py delivery finish --delivery-id <delivery_id> --state applied --resolve
 
-# 6. 结构化长期记忆与中英文 FTS5 检索（Schema v5，强制非空 --source-ref，单次召回 ≤ 500 Token）
+# 6. 结构化长期记忆与中英文 FTS5 检索（强制非空 --source-ref，单次召回 ≤ 500 Token）
 python3 core/cli.py memory add --lead work --kind lesson --title "受保护设备铁律" --content "严禁触碰 local.md 登记的真机" --source-ref "doc:local-rules"
 python3 core/cli.py memory search --lead work --query "受保护设备" --budget 500
 python3 core/cli.py memory supersede --old-id <mem_id> --content "新版设备隔离规范" --source-ref "adr:0007"
@@ -169,7 +169,7 @@ python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 
 
 同时，`plugins/dev-lead-panel/agents/` 内置了两份原生专职子代理定义（安装 Claude Code 时同步软链至 `~/.claude/agents/`）：`devlead_scout` 专职只读检索、日志排查与根因定位；`devlead_reviewer` 专职独立代码审查（默认核查「改动审查三问」，支持异构模型复核）、测试缺口核查与诚实验证复核，均已固化 `reports/<id>.md` + ≤ 8 行 `reports/<id>.summary.md` 双文件交付协议。
 
-## 微内核插件体系与内置 12 个插件
+## 微内核插件体系与内置 13 个插件
 
 `dev-lead` 将客户端适配、云端状态同步、安全规则、外部工单同步、异步通知与健康巡检统一收编到微内核插件底座（`core/plugins/`）。
 
@@ -177,11 +177,11 @@ python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 
 
 插件按固定顺序三层发现，同 ID 遵循「内置不可覆盖」铁律：
 
-1. **内置层（`plugins/builtin/`）**：随仓库交付的 12 个官方插件，`builtin.*` 命名空间严禁外部覆写。
+1. **内置层（`plugins/builtin/`）**：随仓库交付的 13 个官方插件，`builtin.*` 命名空间严禁外部覆写。
 2. **用户层（`$DEV_LEAD_HOME/plugins/`）**：你在本机安装或自研的私有插件，与仓库 `./update.sh` 升级完全隔离。
 3. **工作区层（`<workspace>/.dev-lead/plugins/`）**：随项目仓库共享的团队插件——纯 `declarative` 声明式规则可直接生效；凡包含可执行代码（`inproc_python` / `subprocess_stdio`）的插件默认置为 `untrusted` 挂起，必须人工核查后执行 `python3 core/cli.py plugin trust <id> --workspace <path>` 锁定目录树 SHA-256 指纹，文件一旦被改动立即自动退回 `untrusted`。
 
-### 内置 12 个插件速查
+### 内置 13 个插件速查
 
 | 插件 ID | 类别 | 运行形态 / 策略 | 核心能力与入口 |
 |---|---|---|---|
@@ -477,7 +477,7 @@ python3 core/cli.py dispatch \
 
 ## 防丢任务对账、Watchdog 5 态与 `after:` 依赖
 
-并行任务多了最怕两件事：子代理已经做完写好简报却忘了核收结果，或者某个子代理悄悄卡死半小时没人发现。唯一的 `core/watchdog.py` 引擎同时驱动 **Hook 强制三方对账** 与 **面板 Watchdog 5 态雷达**，前后端口径 100% 一致。
+并行任务多了最怕两件事：子代理已经做完写好简报却忘了核收结果，或者某个子代理悄悄卡死半小时没人发现。唯一的 `runtime/watchdog.py` 引擎同时驱动 **Hook 强制三方对账** 与 **面板 Watchdog 5 态雷达**，前后端口径 100% 一致。
 
 ### Hook 强制三方对账与插件只读告警
 
@@ -500,6 +500,6 @@ python3 core/cli.py dispatch \
 
 > **耗时基准、失败换思路与依赖语法**：
 > - **耗时计算**：优先读取任务的 `started_at_ms`（对应投影中的 `` `started:YYYY-MM-DD HH:MM` ``）；未显式指定时回退任务创建时间或实例更新时间。
-> - **连续失败换思路（`pivotRecommended`）**：`core/watchdog.py` 检查最新 `task_runs.consecutive_errors`，连续失败 `< 2` 次保持静默零噪音；`>= 2` 次时在任务健康输出附带 `"pivotRecommended": true` 与人话换思路提示，`>= 3` 次明确提醒先列出已排除路径再续派。
+> - **连续失败换思路（`pivotRecommended`）**：`runtime/watchdog.py` 检查最新 `task_runs.consecutive_errors`，连续失败 `< 2` 次保持静默零噪音；`>= 2` 次时在任务健康输出附带 `"pivotRecommended": true` 与人话换思路提示，`>= 3` 次明确提醒先列出已排除路径再续派。
 > - **前置依赖**：创建或更新任务时通过 `--depends-on T1,T2` 声明依赖（支持 `T#`、`T#-#`、`P#`、`D#` 与决策短 ID），前置一旦结单，后续任务会自动从「等待前置」切为「可启动」。
 > - **孤立简报**：最近 24 小时内落盘但未关联到在途任务的简报仅作为参考信息统计，不会误触发告警。

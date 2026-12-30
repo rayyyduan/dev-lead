@@ -187,7 +187,7 @@ def upsert_instance(
     project: bool = True,
 ) -> dict[str, Any]:
     clean_name = str(name or "").strip()
-    if not is_valid_instance_name(clean_name):
+    if not is_valid_instance_name(clean_name, conn=conn):
         raise ValueError(f"Invalid instance name: {name!r}")
     if key_decisions is not None and add_key_decisions is not None:
         raise ValueError("key_decisions and add_key_decisions cannot be passed together")

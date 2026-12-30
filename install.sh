@@ -213,6 +213,41 @@ reload_panel_sidecar() {
   return 0
 }
 
+upgrade_legacy_launchd_plist() {
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  if [ -z "${DEV_LEAD_LAUNCHD_DIR:-}" ]; then
+    if ! is_real_host_install_target; then
+      return 0
+    fi
+  fi
+  local plist_path="${DEV_LEAD_LAUNCHD_DIR:-${HOME}/Library/LaunchAgents}/com.dev-lead.service.plist"
+  [ -f "${plist_path}" ] || return 0
+  if ! grep -Fq '<string>core.service</string>' "${plist_path}"; then
+    return 0
+  fi
+  local service_sh="${SCRIPT_DIR}/scripts/dev-lead-service.sh"
+  [ -f "${service_sh}" ] || return 0
+  local launchd_label="com.dev-lead.service"
+  local launchd_target="gui/$(id -u)/${launchd_label}"
+  local is_loaded=0
+  if command -v launchctl >/dev/null 2>&1; then
+    if launchctl print "${launchd_target}" >/dev/null 2>&1 || launchctl list "${launchd_label}" >/dev/null 2>&1; then
+      is_loaded=1
+    fi
+  fi
+  echo "Detected legacy LaunchAgent plist (${plist_path} -> core.service); upgrading to hooks.service_runner..."
+  if [ "${is_loaded}" = "1" ]; then
+    if ! bash "${service_sh}" install-launchd --home "${DEV_LEAD_HOME_DIR}" --load; then
+      echo "Warning: failed to auto-upgrade LaunchAgent plist; run './scripts/dev-lead-service.sh install-launchd --load' manually." >&2
+    fi
+  else
+    if ! bash "${service_sh}" install-launchd --home "${DEV_LEAD_HOME_DIR}"; then
+      echo "Warning: failed to auto-upgrade LaunchAgent plist; run './scripts/dev-lead-service.sh install-launchd' manually." >&2
+    fi
+  fi
+  return 0
+}
+
 if [ -f "${INSTALLER_PY}" ]; then
   python3 "${INSTALLER_PY}" install \
     --repo-dir "${SCRIPT_DIR}" \
@@ -227,6 +262,7 @@ if [ -f "${INSTALLER_PY}" ]; then
     --custom-skill-dir "${CUSTOM_SKILL_DIR}" \
     --native-hook "${NATIVE_HOOK}" \
     --no-mcp "${NO_MCP}"
+  upgrade_legacy_launchd_plist
   reload_panel_sidecar
   exit 0
 fi
@@ -298,4 +334,5 @@ except Exception:
     raise
 PY
 
+upgrade_legacy_launchd_plist
 reload_panel_sidecar

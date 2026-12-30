@@ -85,7 +85,7 @@
   - 同一外部通道或多账号可按需绑定到多个大管家，入站路由严格遵循 **专属机器人 > 线程粘性 > `@管家名` 前缀 > 通道默认路由**；出现冲突或无匹配绑定时直接 Fail-Closed 返回 `AMBIGUOUS_ROUTE` / `NO_ROUTE`，不做隐式全局兜底；
   - 内置 **5 层 Echo Loop 防护**（含 `UNIQUE(source_namespace, idempotency_key)` 严格去重与出站 `provider_message_id` 回声拦截）；跨管家委派受 `rootId` 因果链预算（默认最大跳数 4、32 条消息、12 次执行、同组合 10 条/分钟）、有向环拦截以及 `reply_expected` / `no_reply` 策略约束。
 - **平等四端 `RuntimeDriver` 与 Antigravity 反向注册 Host Driver**：
-  - `core/runtime/` 统一调度四端驱动，多窗口按 `runtime_id + session_id` 精确选路、互不覆盖：
+  - `runtime/drivers/`（接口与注册表）与 `plugins/harnesses/runtime_drivers.py`（通过 `plugins/extensions/harnesses/` 注册）统一调度四端驱动，多窗口按 `runtime_id + session_id` 精确选路、互不覆盖：
     - **Antigravity（`AntigravityRemoteDriver`）**：通过 `dev-lead-runtime.sock` 调度宿主端极薄 `HostDriver` 反向探针（`plugins/dev-lead-panel/sidecars/panel/lib/host/`）。探针仅在本地读取并隔离 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`（全链路脱敏且绝不经 UDS 外传），响应 `runtime.invoke` 调用 `agentapi`、响应 `runtime.inspect` 调用 `ConversationService` 并定期上报多窗口会话表；
     - **Claude Code（`ClaudeCLIDriver`）**：通过 `claude --resume <sessionId> -p <prompt>` 唤醒目标会话执行；
     - **Codex（`CodexCLIDriver`）**：通过 `codex exec resume <sessionId> <prompt>` 唤醒目标会话执行；
@@ -98,30 +98,19 @@
   - **入站兼容（`dev-lead-service` 回环 HTTP `POST /v1/channels/wecom/inbound`）**：启用后在 `127.0.0.1:0` 监听并原子写入 `0600` 权限 `~/.local/share/dev-lead/wecom-bridge.json`（含独立随机 Bearer Token，退出时校验 `pid + token` 后才删除防误删）；`wb-wecom` 携带 Bearer Token 转发入站后立即返回 `202 Accepted` 并进入 Message Center 路由分发；群聊入站优先解析 `conversation_id` / `chatid` 与 `chattype` 并写入 `reply_route.destination`（保留 `from_userid` 发送者身份、隔离群聊与单聊粘性线程），单聊缺少 `chatid` 时继续兼容回落 `from_userid`；
   - **双向出站与异步通知（`builtin.wecom-notifier` v1.1.0）**：完整保留原 `notifier.deliver`（订阅 `decision_created` / `task_completed` / `task_stalled` / `patrol_alert`，缺失配置礼貌返回 `skipped` 不触发熔断）与面板「在途总览」`wecom-notifier-health` 状态卡及 `test_ping`，同时新增 `channel.describe` 与 Fail-Closed 的 `channel.deliver`；运行时按需读取 `~/.config/workbuddy-app-tools/wecom.json`，仅放行回环地址（`127.0.0.1`、`localhost`、`::1`），使用标准库 `urllib.request.ProxyHandler({})` 绕过系统代理直连 `/v1/send/report`（`format: "markdown"`），`channel.deliver` 会把群聊或单聊 `destination` 透传为 `chatid`（发回原群或原会话，`destination` 为空时省略 `chatid` 回落 `owner_userid`；`notifier.deliver` 不受影响），自动清洗 KaTeX 并按 UTF-8 字节安全截断至 ≤ 4000 字节，全路径异常文案自动脱敏抹除 `ipc_token`。
 
-### 跨会话召回、回合预算守卫、记忆墓碑、交付物索引与 Sidecar 安全热重载（Schema v7）
+### 跨会话召回、回合预算守卫、记忆墓碑与 Sidecar / LaunchAgent 自愈（Schema v7–v8）
 
-Schema v7 在保持零外部依赖与零内置模型调用的前提下，将 5 项高频运维与上下文治理能力合入内核（DDL 统一拆分至 `core/schema_extensions.py`，升级前自动热备 `dev-lead.db.bak-v6`）：
+Schema v7–v8 在保持零外部依赖与零内置模型调用的前提下，把高频运维、任务清晰展示与上下文治理能力按四层架构清晰落位（DDL 位于 `core/schema.py` 与 `core/schema_extensions.py`，升级前自动热备 `dev-lead.db.bak-v<old>`）：
 
-- **记忆墓碑与写前守卫（`core/memory_guard.py`）**：写库前执行 Fail-Closed 校验，涵盖遗忘墓碑防火墙（`memory_tombstones`，阻断已拒绝或已遗忘条目按内容哈希或 `source_ref` 复活）、单条 240 Token 上限、敏感凭据检测拒录以及重复/矛盾提示；CLI 同步扩展 `core/cli.py memory forget|audit`；Hook 在 `PreTurn` 仅于明确用户纠偏/红线信号命中时附 1 行轻量候选建议（严格 Fail-Open）。
-- **零模型跨会话转录检索与召回预检（`core/transcript_search.py`）**：绑定会话收到新用户输入时，Hook 以 ≤15 ms 时间预算增量同步当前 `transcript_path`（过滤工具大输出与 base64），通过实体优先遮罩抽词与稀缺度过滤（≤5/≤2 会话，自动排除当前会话防自匹配）执行 `precheck_recall()`，命中后 Fail-Open 注入 ≤400 Token `[dev-lead 历史线索]` 指针（截断片段必附 `(原文 N 字)` 防幻觉），并配套 MCP 工具 `devlead_transcript_search` / `devlead_transcript_read` 两段式按需读取原文。
-- **纯内存回合预算与首轮重活提醒（`core/turn_guard.py`、`core/gate.py`、`core/service.py`）**：`dev-lead-service` 托管单例有界 LRU `TurnBudgetTracker` 并开放 `turn_guard_reset` / `turn_guard_status` RPC；`PreToolUse` 在全部核心硬闸门、插件门禁与策略放行后以 <0.1 ms、零 DB 写锁运行检查，默认 `soft` 模式只返软提示，设 `DEV_LEAD_TURN_GUARD=hard` 可在达到上限时硬拦并引导派发子代理。
-- **交付物索引、7 天只读诊断打包与安全清理（`core/library.py`）**：经 MCP `devlead_library`（`action=list|bundle|tidy`）统一索引 `reports/` 与 `evidences` 录屏日志、在硬时间预算内按优先级打包只读诊断（`lstat()` 防符号链接逃逸，超时未采条目记入 `pending[]`），并支持默认 `dry_run=True` 且硬保护活跃任务与租约的清理。
-- **多端已读状态乐观锁（`core/read_state.py`）**：经 MCP `devlead_read_state`（`action=get|save|list`）与 `core/cli.py read-state get|save|list` 维护 `read_states` 表，写入校验 `base_revision` CAS（冲突零覆盖）并限制单行 ≤256 KiB，读取附带 `MAX(observed_through_ms)` 跨端全局高水位。
-- **`./install.sh` 面板 Sidecar 安全热重载（`reload_panel_sidecar()`）**：安装或刷新收尾时自动扫描进程列表，仅对同时满足命令为 `Antigravity Helper` / `node server.mjs` 且 `lsof -a -p <pid> -d cwd` 精确匹配面板目录（`<repo>/plugins/dev-lead-panel/sidecars/panel` 或当前安装副本目录）的进程发送 `SIGTERM`，借 Antigravity `restart_policy: always` 自动拉起新探针代码，绝不误杀无关进程；如需跳过可传 `--no-reload-sidecar` 或设 `DEV_LEAD_NO_RELOAD_SIDECAR=1`。
+- **记忆墓碑与写前守卫（`core/memory_guard.py`）**：写库前执行 Fail-Closed 校验，涵盖遗忘墓碑防火墙（`memory_tombstones`，阻断已拒绝或已遗忘条目按内容哈希或 `source_ref` 复活）、单条 240 Token 上限、敏感凭据检测拒录以及重复/矛盾提示；CLI 同步扩展 `runtime/cli.py memory forget|audit`；Hook 在 `PreTurn` 仅于明确用户纠偏/红线信号命中时附 1 行轻量候选建议（严格 Fail-Open）。
+- **零模型跨会话转录检索与召回预检（`plugins/extensions/recall/transcript_search.py`）**：绑定会话收到新用户输入时，Hook 以 ≤15 ms 时间预算增量同步当前 `transcript_path`（过滤工具大输出与 base64），通过实体优先遮罩抽词与稀缺度过滤（≤5/≤2 会话，自动排除当前会话防自匹配）执行 `precheck_recall()`，命中后 Fail-Open 注入 ≤400 Token `[dev-lead 历史线索]` 指针（截断片段必附 `(原文 N 字)` 防幻觉），并配套 MCP 工具 `devlead_transcript_search` / `devlead_transcript_read` 两段式按需读取原文。
+- **纯内存回合预算与首轮重活提醒（`plugins/extensions/recall/turn_guard.py`、`core/gate.py`、`runtime/service.py`）**：`dev-lead-service` 托管单例有界 LRU `TurnBudgetTracker` 并开放 `turn_guard_reset` / `turn_guard_status` RPC；`PreToolUse` 在全部核心硬闸门、插件门禁与策略放行后以 <0.1 ms、零 DB 写锁运行检查，默认 `soft` 模式只返软提示，设 `DEV_LEAD_TURN_GUARD=hard` 可在达到上限时硬拦并引导派发子代理。
+- **任务显式小标题与统一任务总览（Schema v8，`core/task_titles.py`、`runtime/snapshots.py`）**：为 `tasks` 新增可选列 `short_title`，面板在途总览整合为单一任务状态清单（`待确认`/`处理中`/`未处理`/`失败`/`已完成`/`已取消`），并把 `reports/*.summary.md` 结构化挂载回所属任务。
+- **`./install.sh` 面板 Sidecar 安全热重载与旧 macOS `launchd` plist 自愈**：
+  - 安装或刷新收尾时，`reload_panel_sidecar()` 仅对命令为 `Antigravity Helper` / `node server.mjs` 且 `lsof -a -p <pid> -d cwd` 精确匹配面板目录的进程发送 `SIGTERM`，借 Antigravity `restart_policy: always` 自动拉起新探针代码（可传 `--no-reload-sidecar` 或设 `DEV_LEAD_NO_RELOAD_SIDECAR=1` 跳过）；
+  - `install.sh` 与 `scripts/dev-lead-service.sh start|restart` 检测到 `~/Library/LaunchAgents/com.dev-lead.service.plist` 仍指向旧入口 `core.service` 时，自动调用 `./scripts/dev-lead-service.sh install-launchd --load` 原地升级到 `hooks.service_runner`，保证老用户升级后常驻服务平滑重启。
 
-### 私有共享协调服务（`core/hub.py`）与增量 Outbox 同步
-
-多台开发机（如本机 macOS + 云端 Linux）加手机端日常协作时，推荐使用轻量私有协调服务 `core/hub.py` 替代全量快照同步；原 `sync.v1`（GitHub / S3 / WebDAV 与 `sync export/import`）仍完整保留，专门用于离线备份与整库冷迁移。
-
-- **启动与托管**：执行 `./scripts/dev-lead-hub.sh start --port 8765` 启动服务（首次自动生成 `0600` 权限 Bearer Token 写入 `<data-dir>/.hub.token`），Linux 节点可通过 `./scripts/dev-lead-hub.sh install-systemd --load` 托管为常驻服务。所有 `/api/v1/*` 接口强制 Bearer Token 常量时间比对（`hmac.compare_digest`）。
-- **三级隐私分域与硬红线脱敏（`core/outbox_sync.py`）**：
-  - `local_only`：该实例/项目的事件永不推送出机；
-  - `metadata_only`（默认）：只推送脱敏标题、状态、计数与时间戳，不传正文和选项细节；
-  - `shared`：同步完整便携协作字段（精简背景、选项与相对路径证据索引）。
-  - **所有域强制剥离**：源码片段与 diff、完整对话 transcript、全量日志、本机绝对路径（`workspace`、`owner_cwd`）、`local.md` 以及本机受保护设备 UDID，绝不离开本机。
-- **跨机 `Lease(epoch)` 与合并通知**：多机操作同一任务/设备/worktree 时通过 `/api/v1/leases/acquire|renew|release` 抢占单调递增 `epoch`，任何旧 `epoch` 写入都会被 Hub 拒绝并返回 `409 LEASE_EXPIRED`。通知引擎（`core/notifications.py`）只针对「待我决定」「运行异常」「待我验收」三类事件去重折叠提醒，常规推进静默，问题自愈或拍板完成后自动撤回未读提醒。
-
-### 云端状态同步环境变量与配置键对照表（`sync.v1` 离线备份/迁移）
+### 云端状态同步环境变量与配置键对照表（`sync.v1` 多机同步与离线迁移）
 
 云同步后端严格贯彻**凭据绝不落盘**铁律：`sync configure` 会直接拒绝包含 `token`、`secret`、`password`、`passwd`、`pwd`、`accessKey`/`access_key`、`secretKey`/`secret_key`、`apiKey`、`privateKey`、`authHeader`、`authorization`、`credential`、`bearer`、`cookie` 的配置键，所有凭据统一通过环境变量传入（三插件均额外透传代理变量 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`）：
 
@@ -295,9 +284,15 @@ python3 core/cli.py plugin uninstall local.daily-brief --purge-data
 - **允许的 `type`**：`feat`、`fix`、`refactor`、`perf`、`ui`、`polish`、`docs`、`test`、`chore`、`ci`、`build`、`revert`。
 - **标题约束**：建议 ≤ 72 字符（硬上限 100 字符），禁止句末句号（`.` / `。`），禁止 `wip`、`tmp`、`update`、`fix bug`、`修改`、`测试` 等无意义占位标题。
 
-### 零历史豁免单文件行数上限、插件清单机检与三道门禁
+### 500 行棘轮、AST 依赖门禁、业务词禁令与清单机检
 
-全仓 `scripts/check-standards.py` 维持 `LEGACY_LINE_LIMITS = {}`（零历史豁免），覆盖 `core/`、`core/plugins/`、`hooks/`、`plugins/harnesses/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端全部源码文件严格 **≤ 1000 行**，并通过 `scripts/standards_plugins.py` 机检全仓 **14 份 `dev-lead-plugin.json` 清单**（含 `contributes.syncBackends` 字段校验）。克隆仓库后执行一次即可启用本地门禁：
+`scripts/check-standards.py` 配合 `scripts/standards_architecture.py` 与 `scripts/standards_plugins.py` 提供零外部依赖的机器防线：
+- **单文件 ≤ 500 行硬上限 + 只减不增棘轮（`--file-size`）**：覆盖 `core/`、`runtime/`、`hooks/`、`plugins/harnesses/`、`plugins/extensions/`、`plugins/builtin/`、`plugins/examples/`、`scripts/` 与面板前后端全部源码；所有新文件与其余文件严格 **≤ 500 行**，现存 29 个 507–936 行高内聚文件按精确行数锁入 `LEGACY_LINE_LIMITS`（只减不增，涨 1 行即 FAIL，拒绝机械拆碎）；
+- **AST 依赖方向门禁（`--layer-deps`，零豁免）**：禁止 `core/` 静态、越界相对或动态加载 `plugins|hooks|runtime`，禁止 `runtime/` 静态导入 `hooks|plugins.builtin|plugins.harnesses`；
+- **微内核业务词禁令（`--core-terms`，零豁免）**：禁止 `core/` 出现 15 个业务与个人工具词（`sim-mgr`、`adb`、`hdc`、`flutter`、`cnb.cool`、`wb-wecom`、`lark-cli` 等及其变体）；
+- **插件与扩展清单机检（`--plugin-manifests`）**：全量校验 **14 份 `dev-lead-plugin.json`** 与 **3 份 `dev-lead-extension.json`**。
+
+克隆仓库后执行一次即可启用本地门禁：
 
 ```bash
 git config core.hooksPath .githooks
@@ -307,5 +302,5 @@ git config core.hooksPath .githooks
 |---|---|
 | **`.githooks/pre-commit`** | 运行 `scripts/check-standards.py --staged`，阻断 `.owner`、`.owner.json`、`.env`、`*.pem`、`*.key` 等敏感/运行态文件、> 1 MiB 大文件、Shell CRLF 换行，并对暂存 Shell 脚本执行 `bash -n`。 |
 | **`.githooks/commit-msg`** | 运行 `scripts/check-standards.py --commit-msg`，校验 Conventional Commits 标题格式。 |
-| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、四处版本号强一致及插件 `minKernelVersion`、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、全仓源码 ≤ 1000 行零豁免上限、14 份插件清单合规性）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
-| **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（含插件清单与提交范围检查）、全部 7 份 Shell 脚本 `bash -n`、3 份面板 JSON 清单校验、双页官网构建烟雾测试、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |
+| **`.githooks/pre-push`** | 默认阻断直推 `main`/`master`、永久阻断删除或强推 `main`/`master`/`dev`；执行 `--all`（校验分支名、四处版本号强一致及插件 `minKernelVersion`、`SKILL.md` 与 `hooks/dev-lead-hook.py` 恢复锚点 SSOT 同步、≤ 500 行单文件棘轮、14 份插件清单 + 3 份扩展清单、AST 依赖方向与核心业务词禁令）；推送 `vX.Y.Z` tag 时自动校验 `--tag`。 |
+| **GitHub Actions CI（`.github/workflows/ci.yml`）** | 在 `main` 与 `dev` 的 push/PR 上，基于 Python 3.12 + Node 22 自动执行规范校验（含插件清单与提交范围检查）、全部 Shell 脚本 `bash -n`、3 份面板 JSON 清单校验、双页官网构建烟雾测试、全量 Python `unittest` 与 Node `node --test tests/*.mjs`。 |

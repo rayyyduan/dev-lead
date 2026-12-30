@@ -4,7 +4,7 @@
 
 ## 双入口打开方式
 
-决策面板（`dev-lead-panel`）提供**原生侧边栏**、**独立浏览器桌面三栏**与**手机 4 区极简 PWA**运行形态，均通过极薄 Node 网关优先经 UDS 控制面连接同一个 `~/.local/share/dev-lead/dev-lead.db` SQLite WAL Schema v5 内核（监听 `.rev`、`preferences.md` 与 `local.md` 实时刷新）：
+决策面板（`dev-lead-panel`）提供**原生侧边栏**、**独立浏览器桌面三栏**与**手机 4 区极简 PWA**运行形态，均通过极薄 Node 网关优先经 UDS 控制面连接同一个 `~/.local/share/dev-lead/dev-lead.db` SQLite WAL Schema v8 内核（监听 `.rev`、`preferences.md` 与 `local.md` 实时刷新）：
 
 ### 1. Antigravity 内置侧边栏
 
@@ -98,7 +98,7 @@
 - **云端状态同步操作**：云端状态同步状态与执行统一通过 `core/cli.py sync status` / `sync now` 或 `POST /api/plugins/<id>/action`（`action: "sync_now"`，内核校验白名单后直调 `core.sync.sync_now`）完成。
 - **实例卡片头**：显示实例名、总管标识（`总管`）、声明式 **Harness 徽章**（由插件清单与快照 `harnesses` 动态驱动，新增第 5 客户端自动呈现）、`当前` 标识、相对更新时间，以及快捷跳转「`N` 项待拍板」和「看会话 ↗」。
 - **职责与环境**：展示 `负责范围`、`工作目录` 与当前后台监听项。
-- **进行中任务与健康徽章**：每条在途任务直接挂载来自 `core/watchdog.py` 的 Watchdog 徽章（`待验收` 旁提供一键「**看简报**」直连 Quick Look；`疑似停滞 · 时长`；`等 T1, T2`；`可启动`）以及轻量模型 `flash` 标记。
+- **进行中任务与健康徽章**：每条在途任务直接挂载来自 `runtime/watchdog.py` 的 Watchdog 徽章（`待验收` 旁提供一键「**看简报**」直连 Quick Look；`疑似停滞 · 时长`；`等 T1, T2`；`可启动`）以及轻量模型 `flash` 标记。
 - **最新简报**：每个实例展示最近 **≤ 4 条** `reports/*.summary.md`，点击可原地展开/收起全文，若存在对应详报 `.md` 则提供「**看详报**」按钮直连 Quick Look。
 - **最近流转记录**：可折叠展开最近 **≤ 5 条**来自 SQLite `events` 表的审计记录（清晰标注「已拍板」「已延后」「放回队列」及 `inbox` 投递标记；后端 `/api/overview` 最多返回 6 条）。
 

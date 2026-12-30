@@ -15,6 +15,7 @@
 | [ADR-0007](./0007-industrial-control-plane-and-memory.md) | 五层工业化控制面、热路径常驻服务、私有协调 Hub 与结构化 FTS5 记忆（Schema v4–v5） | Accepted | 2026-12-26 · 已落地 |
 | [ADR-0008](./0008-message-center-and-runtime-drivers.md) | 通信中心（Message Center）、平等四端 `RuntimeDriver`、Antigravity 反向注册与 `channel.v1`（Schema v6） | Accepted | 2026-12-26 · 已落地 |
 | [ADR-0009](./0009-bunny-recall-guard-and-library.md) | 零模型跨会话召回、回合预算守卫、记忆墓碑与交付物索引（Schema v7） | Accepted | 2026-12-26 · 已落地 |
+| [ADR-0010](./0010-four-layer-clean-microkernel.md) | 四层清爽微内核物理拆分、减法清单与三道机器门禁 | Accepted | 2026-12-30 · 已落地 |
 
 ## 编写触发规则（防流水账）
 

@@ -7,7 +7,7 @@ Usage: ./update.sh [options]
 
 Safely check and apply fast-forward updates for dev-lead, sync the installed
 sidecar plugin using options saved in .install-meta.json, and refresh the
-SQLite plugin index (`python3 core/cli.py plugin sync`, fail-open).
+SQLite plugin index (`python3 runtime/cli.py plugin sync`, fail-open).
 
 Options:
   --check          Check remote updates and local plugin drift without modifying files

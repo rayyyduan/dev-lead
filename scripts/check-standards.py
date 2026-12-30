@@ -8,7 +8,7 @@ Checks:
   - Release tag SemVer & 4-way version consistency (--tag vX.Y.Z)
   - SSOT sync between skills/dev-lead/SKILL.md and hooks/dev-lead-hook.py (--ssot)
   - Staged file hygiene for pre-commit (--staged / --staged-files)
-  - Source file line-count hard cap (--file-size; <= 1000 lines, zero legacy exemptions)
+  - Source file line-count hard cap (--file-size; <= 500 lines + shrink-only LEGACY_LINE_LIMITS ratchet)
   - AST layer dependency direction (--layer-deps; forbids `core/` importing `plugins|hooks|runtime`)
   - Microkernel business/tool term ban (--core-terms; forbids hardcoded business/tool words in `core/`)
   - All repository checks together (--all: --versions + --ssot + --file-size + --plugin-manifests + --layer-deps + --core-terms + current branch)
@@ -119,7 +119,7 @@ __all__ = [
     "validate_commit_range",
 ]
 
-DEFAULT_MAX_SOURCE_LINES = 1000
+DEFAULT_MAX_SOURCE_LINES = 500
 
 FILE_SIZE_SCAN_GLOBS: tuple[str, ...] = (
     "core/**/*.py",
@@ -150,8 +150,39 @@ FILE_SIZE_EXCLUDED_PARTS: frozenset[str] = frozenset(
     }
 )
 
-# Zero historical exemptions: every scanned source file must stay <= 1000 lines.
-LEGACY_LINE_LIMITS: dict[str, int] = {}
+# Shrink-only ratchet for existing high-cohesion files (501-950 lines).
+# Any new file or unlisted file must stay <= 500 lines; listed files may never grow by even 1 line.
+LEGACY_LINE_LIMITS: dict[str, int] = {
+    "core/context_builder.py": 528,
+    "core/gate.py": 559,
+    "core/layers.py": 529,
+    "core/memory.py": 876,
+    "core/schema.py": 840,
+    "core/store.py": 801,
+    "core/store_decisions.py": 905,
+    "core/store_runs.py": 764,
+    "core/utils.py": 814,
+    "core/verification.py": 661,
+    "hooks/dev-lead-hook.py": 779,
+    "plugins/extensions/recall/transcript_search.py": 632,
+    "plugins/extensions/sync/engine.py": 936,
+    "plugins/extensions/sync/merge.py": 537,
+    "plugins/harnesses/installer.py": 507,
+    "runtime/cli_handlers.py": 760,
+    "runtime/drivers/base.py": 571,
+    "runtime/mcp_server.py": 835,
+    "runtime/message_center/center.py": 702,
+    "runtime/message_center/dispatcher.py": 700,
+    "runtime/message_center/models.py": 713,
+    "runtime/message_center/routing.py": 566,
+    "runtime/message_center/rpc.py": 813,
+    "runtime/message_center/store.py": 785,
+    "runtime/message_center/transports.py": 932,
+    "runtime/plugins/manifest.py": 528,
+    "runtime/plugins/runner.py": 521,
+    "runtime/service.py": 933,
+    "runtime/watchdog.py": 593,
+}
 
 
 def default_repo_root() -> Path:
@@ -195,7 +226,7 @@ def check_file_sizes(
     max_lines: int = DEFAULT_MAX_SOURCE_LINES,
     legacy_limits: dict[str, int] | None = None,
 ) -> CheckResult:
-    """Enforce <= 1000 lines for source files and optional shrink-only legacy ceilings."""
+    """Enforce <= 500 lines for source files and shrink-only legacy ceilings."""
     result = CheckResult(name="file-size")
     effective_legacy = LEGACY_LINE_LIMITS if legacy_limits is None else legacy_limits
     targets = _iter_file_size_targets(repo_root)
@@ -300,7 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--file-size",
         action="store_true",
-        help="Verify source file line counts (<= 1000 lines, zero legacy exemptions)",
+        help="Verify source file line counts (<= 500 lines + shrink-only LEGACY_LINE_LIMITS ratchet)",
     )
     parser.add_argument(
         "--plugin-manifests",

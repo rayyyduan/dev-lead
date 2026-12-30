@@ -1,9 +1,9 @@
-"""Layer 1 hook handler registration (dependency inversion) and standalone PreToolUse fallback.
+"""Layer 2 hook handler registration (dependency inversion) and standalone PreToolUse fallback.
 
-Allows Layer 2 (`hooks/service_runner.py` / `hooks/dev-lead-hook.py`) to inject the full
-hook runtime into `core/service.py` without `core/` ever importing or path-loading `hooks/`.
-When no Layer 2 handler is injected, provides a pure-core fallback for `PreToolUse` gates
-and `PreInvocation` turn-budget resets using only Layer 1 primitives.
+Allows Layer 3 (`hooks/service_runner.py` / `hooks/dev-lead-hook.py`) to inject the full
+hook runtime into `runtime/service.py` without `runtime/` or `core/` ever statically
+importing `hooks/`. When no hook handler is injected, provides a core-backed fallback
+for `PreToolUse` gates and `PreInvocation` turn-budget resets using only `core/` primitives.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -28,7 +28,7 @@ _REGISTERED_HOOK_HANDLER: Any = None
 
 
 def register_hook_handler(handler: Any) -> None:
-    """Register an upper-layer hook handler via dependency inversion (Layer 2 -> Layer 1)."""
+    """Register an upper-layer hook handler via dependency inversion (`hooks/` -> `runtime/`)."""
     global _REGISTERED_HOOK_HANDLER
     with _HOOK_HANDLER_LOCK:
         _REGISTERED_HOOK_HANDLER = handler
@@ -103,7 +103,7 @@ def handle_core_hook_fallback(
     is_pre_tool: bool,
     turn_guard_mode: str | None,
 ) -> dict[str, Any]:
-    """Pure Layer 1 fallback for `op=hook` when no Layer 2 hook runtime has been registered."""
+    """Standalone core-backed fallback for `op=hook` when no `hooks/` runtime has been registered."""
     h, sid, tool_name, tool_input, cwd = _extract_core_hook_fields(payload, harness)
     if not sid or not db_path_for(home).is_file():
         return {}

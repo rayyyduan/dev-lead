@@ -808,7 +808,7 @@ def serve_stdio(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="core/mcp_server.py", description="dev-lead local MCP Server (stdio)")
+    parser = argparse.ArgumentParser(prog="runtime/mcp_server.py", description="dev-lead local MCP Server (stdio)")
     parser.add_argument("--home", default=None, help="Override DEV_LEAD_HOME directory.")
     parser.add_argument("--socket", default=None, help="Override dev-lead-service UDS socket path.")
     parser.add_argument("--no-uds", action="store_true", help="Always access SQLite directly without UDS.")

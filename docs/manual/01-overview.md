@@ -24,11 +24,11 @@
 - **主对话直接做（快、零冷启动、不污染上下文）**：已有结论直接回答；查询当前状态（分支、`HEAD`、工作区是否干净、子代理在线、本地配置）；点状低噪音查询或单步极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 命令如 `git pull`、`sync now`、`plugin doctor`，或更新状态、改配置几行）。
 - **必须委托子代理（守住小上下文、不卡主线程、保独立视角）**：高噪音读取（跨文件检索、全仓摸底、翻大段日志、看视频、根因深挖）、耗时或刷屏操作（跑构建、全量测试套件、打包、模拟器操控与录屏）、正式写码与多任务并行（多文件开发、重构、写测试与文档、并发多线任务），以及独立代码审查与验收复核。
 
-### 2. SQLite WAL 硬内核（Schema v5）+ 四维规则分层 + 结构化 FTS5 记忆
+### 2. SQLite WAL 纯微内核（Schema v8）+ 四维规则分层 + 结构化 FTS5 记忆
 
 所有结构化任务现场都会在事件发生时通过事务落盘到 `~/.local/share/dev-lead/dev-lead.db`（Python 标准库 `sqlite3` WAL 模式，`0600` 权限），不靠模型记忆硬撑：
 
-- **核心表 + 硬内核 5 表 + 长期记忆 FTS5 + 4 张隔离插件表**：集中管理实例（含 `rules_md`）、10 态任务生命周期、证据验收门禁（`task_runs`/`evidences`）、单调递增 `Lease(epoch)`、双态拍板投递（`decision_deliveries`）、增量同步事件箱（`outbox_events`）、带溯源的长期记忆（`memories`/`memories_fts`，单次召回硬控 ≤ 500 Token）与 4 张隔离插件表。
+- **四层物理隔离 + 单库事务账本**：`core/` 只守住纯领域微内核（核心表、硬内核 5 表、结构化长期记忆 `memories`/`memories_fts`、任务显式小标题 `short_title` 与纯扩展点注册表）；协议、常驻 UDS 服务、MCP、通信中心与精简插件宿主位于 `runtime/`；客户端驱动、云同步、跨会话召回与 13 个内置插件位于 `plugins/`；决策工作台位于 `plugins/dev-lead-panel/`。
 - **单向只读投影 `<name>/state.md`**：每次内核提交事务后自动刷新可读的 `<name>/state.md`（附带 `<!-- dev-lead:projection:readonly -->` 标记，包含 `## 专属角色与规则`）并推进单文件变更信号 `.rev`，方便人眼速览和低 Token 恢复。
 - **四维正交规则分层**：把全局长期偏好（`preferences.md`，可云同步）、本机私有规则与受保护设备（`local.md`，永不同步）、项目仓库规范（`.dev-lead.md` 共享 + `.dev-lead.local.md` 个人，git worktree 自动继承主仓）以及单大管家专属角色规则（`instances.rules_md`）彻底解耦，普通轮次按层增量同步，无变更零注入。
 
@@ -38,8 +38,8 @@
 
 `dev-lead` 把「核心不变量」和「可扩展能力」切得清清楚楚：
 
-- **微内核只守底线**：核心 7 表、SQLite 事务、`.rev`、只读 `state.md`、4 条硬闸门、活跃 `UNIQUE(ext_ref)`、5 态 Watchdog 与云同步合并引擎永久留在 `core/`，任何插件无权绕过。
-- **三层发现与天然隔离**：插件固定按 `plugins/builtin/`（内置 12 个官方插件）→ `~/.local/share/dev-lead/plugins/`（用户私有插件）→ `<workspace>/.dev-lead/plugins/`（项目级插件）三层加载。你自己的工单同步、云同步后端、日报脚本或通知插件放在 `$DEV_LEAD_HOME/plugins/`，运行 `./update.sh` 升级主仓库时零冲突。
+- **微内核只守底线**：核心账本、SQLite 事务、`.rev`、只读 `state.md`、4 条硬闸门、活跃 `UNIQUE(ext_ref)`、证据门禁与长期记忆守卫留在 `core/`，任何插件无权绕过；守护进程、MCP、Watchdog、通信中心与插件宿主留在 `runtime/`，云同步、召回与客户端驱动作为独立扩展包放在 `plugins/extensions/`。
+- **三层发现与天然隔离**：插件固定按 `plugins/builtin/`（内置 13 个官方插件）→ `~/.local/share/dev-lead/plugins/`（用户私有插件）→ `<workspace>/.dev-lead/plugins/`（项目级插件）三层加载。你自己的工单同步、云同步后端、日报脚本或通知插件放在 `$DEV_LEAD_HOME/plugins/`，运行 `./update.sh` 升级主仓库时零冲突。
 - **按需启用多机云端状态同步（`sync.v1`）**：默认纯本地运行、零网络请求；需要跨电脑同步核心工作账本时，可直接启用内置的 **GitHub**、**S3 兼容存储（AWS S3 / R2 / MinIO / OSS / COS / B2）** 或 **WebDAV（坚果云 / Nextcloud / 群晖）** 同步插件，或使用离线 `sync export / import`。导出自动剥离本机路径、会话 ID 与运行态，凭据仅走环境变量绝不落盘，合并支持 90 天墓碑防复活、并发 `ext_ref` 去重、`preferences.md` 冲突留档与落盘前 `0600` 热备。
 - **按轻重三态运行**：高频安全检查走 `< 2ms` 纯声明式规则（`declarative`）或只读门面进程内模块（`inproc_python`），外部工单、巡检、Webhook 与云同步走剥离敏感环境变量的隔离短命子进程（`subprocess_stdio`），并在面板 4 个受控槽位安全呈现卡片与按钮。
 
@@ -57,7 +57,7 @@
 | **单一事实源与微内核硬边界** | 压缩恢复规则以 `skills/dev-lead/SKILL.md` 为唯一事实源；结构化活状态以 `dev-lead.db` 为唯一事实源；4 条内核 `PreToolUse` 硬闸门永远先判且插件不可改判 `ALLOW`，`fail_closed` 高敏安全闸门永不自动熔断放行；云同步插件只做纯传输，永不直接写库。 |
 | **双向兼容、零凭据落盘与零残留治理** | 4 轨版本（`kernelVersion`/`schemaVersion`/`pluginApiVersion`/`manifestVersion`）解耦；快照信封内置 `contentSha256` 校验与 `minReaderEnvelopeVersion` Fail-Closed 守卫；`sync configure` 硬拦截敏感键拒绝明文写库；工作区可执行插件默认 `untrusted` 并锁 SHA-256；`plugin uninstall --purge-data` 单事务清空 4 张插件表与私有目录，永不动核心账本。 |
 | **诚实验证，严禁虚报** | 严格区分 `TEST_VERIFIED`（静态检查、单元测试或集成测试通过）与 `RUNTIME_VERIFIED`（真实运行态核验通过）。凡涉及界面、交互或运行态改动，未拿到实际运行证据（如录屏或浏览器实拍）绝不宣称运行态通过。 |
-| **零外部运行时依赖** | 微内核、云同步引擎与 SigV4 签名、插件宿主、内置 12 个插件、Hook 与工程校验器仅使用 Python 3.12+ 标准库；决策面板前后端仅使用 Node.js 20+ 内置模块与浏览器原生 ESM/CSS，无需 `pip install` 或 `npm install`。服务仅监听 `127.0.0.1`，数据库与敏感文件默认 `0600` 权限。 |
+| **零外部运行时依赖** | 微内核、云同步引擎与 SigV4 签名、插件宿主、内置 13 个插件、Hook 与工程校验器仅使用 Python 3.12+ 标准库；决策面板前后端仅使用 Node.js 20+ 内置模块与浏览器原生 ESM/CSS，无需 `pip install` 或 `npm install`。服务仅监听 `127.0.0.1`，数据库与敏感文件默认 `0600` 权限。 |
 | **默认静默，有事再汇报** | 排队中、暂无新 Bug、常规轮询等常态进度保持静默；常识性工程决策由大管家直接拍板，不拿显而易见的问题反问。只在需要产品/架构拍板、出现异常或完成交付时一次性带着根因与建议汇报。 |
 
 ## 能力边界：做什么 vs 明确不做什么
@@ -67,10 +67,10 @@
 ### dev-lead 做什么
 
 - **多客户端一套工作流**：4 个客户端（Antigravity、Claude Code、Codex、Cursor）全部收编为内置插件，共享同一份 `dev-lead.db` 与决策工作台；想接第 5 个客户端只需按清单放一份插件即可全链路生效。
-- **开箱即用的 12 个内置插件 + 私有扩展**：除 4 端客户端外，内置 **3 个零依赖云同步后端**（`sync-github` / `sync-s3` / `sync-webdav`）、Git/敏感文件声明式闸门、受保护真机硬拦截、GitHub Issue 防撞单拉取与滞留 PR 巡检、飞书/Slack/通用 Webhook 异步通知、仓库健康巡检，并附带 `plugins/examples/local-daily-brief/` 私有插件示范模板。
+- **开箱即用的 13 个内置插件 + 私有扩展**：除 4 端客户端外，内置 **3 个零依赖云同步后端**（`sync-github` / `sync-s3` / `sync-webdav`）、Git/敏感文件声明式闸门、受保护真机硬拦截、GitHub Issue 防撞单拉取与滞留 PR 巡检、飞书/Slack/通用 Webhook 异步通知、企微双向通道与异步通知（`wecom-notifier`）、仓库健康巡检，并附带 `plugins/examples/local-daily-brief/` 私有插件示范模板。
 - **多机便携状态同步与离线迁移**：在公司电脑、家用电脑、云端开发机之间按需同步实例、任务、待拍板、收件箱、`preferences.md` 与删除墓碑，自动剥离本机路径与会话归属，双端并发改动自动无损合并，遇远端版本冲突自动拉取合并重试（最多 3 次），离线环境也可通过 `sync export/import` 传递快照。
 - **多实例并行、防撞单与三层分工**：按仓库或专题开多个互不干扰的大管家实例；零 Token 路由自动推荐对口实例；借助活跃 `UNIQUE(ext_ref)` 与 `PreToolUse` 硬闸门防止撞单或越界；多仓库协作可启用总管模式（`--role meta`）跨大管家原子派单。
-- **防丢任务双保险与可视化集中拍板**：唯一的 `core/watchdog.py` 引擎驱动面板 5 态健康雷达与 Hook 三方对账提醒；决策面板提供缩略图、录屏倍速、Markdown 详报热刷新、一键发送、5 秒真撤销与 4 槽位受控插件卡片（含云同步一键「立即同步」）。
+- **防丢任务双保险与可视化集中拍板**：唯一的 `runtime/watchdog.py` 引擎驱动面板 5 态健康雷达与 Hook 三方对账提醒；决策面板提供统一任务状态清单、缩略图、录屏倍速、Markdown 详报热刷新、一键发送、5 秒真撤销与 4 槽位受控插件卡片（含云同步一键「立即同步」）。
 
 ### dev-lead 明确不做什么
 

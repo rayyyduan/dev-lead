@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **四层清爽微内核物理拆分、三道机器门禁、500 行棘轮与旧 `launchd` plist 自愈（`core/`、`runtime/`、`plugins/extensions/`、`scripts/check-standards.py`、`install.sh`、`scripts/dev-lead-service.sh`、`docs/adr/0010-four-layer-clean-microkernel.md`）**：
+  - 将仓库重构为 **Layer 1 `core/`（21 文件纯领域微内核）← Layer 2 `runtime/`（40 文件协议/常驻 UDS 服务/MCP/通信中心/精简插件宿主）← Layer 3 `plugins/` + 薄 `hooks/`（13 个内置插件、3 个可插拔扩展包 `harnesses`/`recall`/`sync`、`hooks/service_runner.py`）← Layer 4 `panel/`** 四层结构；删除零调用的 `core/hub*.py`、`core/outbox_sync.py`、`scripts/dev-lead-hub.sh`、`core/library.py`、`core/read_state.py` 以及插件宿主 5 个重型包管理模块，并将个人工具词与通道入站路径下沉到插件清单。
+  - 建立三道零外依机器门禁：AST 依赖方向检查（`--layer-deps`，零豁免禁止 `core/` 导入 `plugins|hooks|runtime` 及 `runtime/` 静态导入 `hooks|plugins.builtin|plugins.harnesses`）、核心业务词禁令（`--core-terms`，零豁免禁止 15 个业务与个人工具词进入 `core/`），以及单文件红线恢复为 **≤ 500 行**（现存 29 个 507–936 行高内聚文件按精确行数锁入 `LEGACY_LINE_LIMITS` 只减不增棘轮，涨 1 行即拦截）。
+  - `install.sh` 与 `scripts/dev-lead-service.sh start|restart` 新增旧 macOS `launchd` plist 自愈：检测到 `~/Library/LaunchAgents/com.dev-lead.service.plist` 仍指向 `core.service` 时，自动调用 `install-launchd --load` 原地升级到 `hooks.service_runner`；补齐 `core/store.py` `upsert_instance` 透传 `conn=conn` 与 `runtime/` 旧文案清理，并新增 [ADR-0010](./docs/adr/0010-four-layer-clean-microkernel.md) 与全量文档同步。
+
 - **上下文阶梯水位提醒与长任务控耗纪律（`hooks/dev-lead-hook.py`、`core/service.py`、`skills/dev-lead/SKILL.md`、`docs/manual/05-ops-and-standards.md`）**：
   - 将 Hook 上下文水位提醒升级为阶梯式机制：达 `DEV_LEAD_TOKEN_WARN`（默认 `150k`）先发轻提醒；达 `DEV_LEAD_TOKEN_HANDOFF`（默认 `250k`）升级为强提醒并同步向模型注入高水位提示，引导本轮收尾后执行 `/compact` 或 `devlead_sessions(action="handoff")` 换班，之后每再增 `100k` 补提一次，压缩后自动重置，避免单次忽略后在 400k–500k 高水位反复触发缓存失效重算。
   - 更新 `SKILL.md` 与 `FALLBACK_RECOVERY_RULES` 调度规范：明确开发与模拟器/录屏验证分阶段拆短代理、QA 回归按单拆分短代理、`qa-*` 与 `swarm(action="add")` 显式指定合适模型档位，以及长日志命令优先走 `devlead_run_evidence` 或精简输出参数。
