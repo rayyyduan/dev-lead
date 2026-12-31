@@ -25,6 +25,7 @@ from .channel_port import (
     deliver_outbound_via_port, emit_placeholder_frame, finalize_failed_placeholder,
     merge_channel_plugin_config as _merge_channel_plugin_config,
 )
+from .directory_store import resolve_prompt_directory_context
 from .inbound_context import is_passive_inbound
 from .models import (
     DEFAULT_DELIVERY_TTL_MS, ERR_BINDING_REVOKED, ERR_BUDGET_EXCEEDED, ERR_CHANNEL_NOT_FOUND,
@@ -370,11 +371,17 @@ class MessageDispatcher:
 
         origin_ch_id = str((envelope.origin or {}).get("channelId") or "").strip()
         origin_ch = get_channel(conn, origin_ch_id) if origin_ch_id else None
+        dir_ctx = resolve_prompt_directory_context(
+            conn, self.home, origin_ch, envelope, deliverer=self.channel_deliverer, now_ms_val=ts,
+        )
         inv_req = InvocationRequest(
             invocation_id=inv.invocation_id, delivery_id=delivery.delivery_id, message_id=envelope.message_id,
             request_id=envelope.correlation_id, lead_name=lead_name, harness=driver.harness, session_id=inv.session_id,
             prompt=format_agent_prompt(
-                envelope, reply_token=reply_token_plain, channel_config=origin_ch.config if origin_ch is not None else None,
+                envelope,
+                reply_token=reply_token_plain,
+                channel_config=origin_ch.config if origin_ch is not None else None,
+                **dir_ctx,
             ),
             project_id=eff_project, cwd=eff_cwd, runtime_id=runtime_id,
         )

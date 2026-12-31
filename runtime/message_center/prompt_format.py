@@ -5,18 +5,22 @@ Zero external dependencies — Python 3.12 standard library only.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .inbound_context import (
     is_passive_inbound,
     normalize_inbound_quote,
     resolve_conversation_context,
+    sanitize_conversation_label,
     sanitize_conversation_notes,
     sanitize_sender_name,
 )
 from .models import Endpoint, Envelope, extract_is_owner_flag
 
 PASSIVE_WATCH_PROMPT_HINT = "[旁听消息 · 未@机器人，默认静默记录，仅需介入时再回复]"
+_SHORT_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_CHAT_NAME_STRIP_RE = re.compile(r'[\[\]"`]+')
 
 _QUOTE_MEDIA_FALLBACK: dict[str, str] = {
     "image": "[图片]",
@@ -199,19 +203,83 @@ def _format_quote_block(content: dict[str, Any]) -> str:
     return "\n".join([f"[引用消息] {lines[0]}", *(f"> {ln}" for ln in lines[1:])])
 
 
+def _clean_short_id(raw: Any) -> str:
+    val = str(raw or "").strip()
+    return val if _SHORT_ID_SAFE_RE.match(val) else ""
+
+
+def _sanitize_chat_display_text(raw: Any) -> str:
+    base = sanitize_conversation_label(raw)
+    if not base:
+        return ""
+    return re.sub(r"\s+", " ", _CHAT_NAME_STRIP_RE.sub("", base)).strip()
+
+
+def _format_directory_footer(
+    *,
+    req_short_id: str = "",
+    chat_short_id: str = "",
+    chat_name: str = "",
+    chat_manual_label: str = "",
+    user_short_id: str = "",
+    user_name: str = "",
+) -> str:
+    """Format compact injection-safe directory line (`req=r1 chat="[c1] 群名" user="[u1] 昵称"`)."""
+    req_sid = _clean_short_id(req_short_id)
+    chat_sid = _clean_short_id(chat_short_id)
+    user_sid = _clean_short_id(user_short_id)
+    clean_chat = _sanitize_chat_display_text(chat_name)
+    clean_manual = _sanitize_chat_display_text(chat_manual_label)
+    clean_user = sanitize_sender_name(user_name)
+
+    if clean_manual and clean_chat and clean_manual != clean_chat:
+        eff_chat_label = f"{clean_manual} ({clean_chat})"
+    else:
+        eff_chat_label = clean_manual or clean_chat
+
+    if chat_sid and eff_chat_label:
+        chat_val = f"[{chat_sid}] {eff_chat_label}"
+    elif chat_sid:
+        chat_val = f"[{chat_sid}]"
+    else:
+        chat_val = eff_chat_label
+
+    if user_sid and clean_user:
+        user_val = f"[{user_sid}] {clean_user}"
+    elif user_sid:
+        user_val = f"[{user_sid}]"
+    else:
+        user_val = clean_user
+
+    parts: list[str] = []
+    if req_sid:
+        parts.append(f"req={req_sid}")
+    if chat_val:
+        parts.append(_format_kv_attr("chat", chat_val))
+    if user_val:
+        parts.append(_format_kv_attr("user", user_val))
+    return f"[{' '.join(parts)}]" if parts else ""
+
+
 def format_agent_prompt(
     envelope: Envelope,
     *,
     reply_token: str = "",
     channel_config: dict[str, Any] | None = None,
+    chat_short_id: str = "",
+    chat_name: str = "",
+    user_short_id: str = "",
+    user_name: str = "",
+    req_short_id: str = "",
+    chat_manual_label: str = "",
+    chat_manual_notes: str = "",
 ) -> str:
     """Render an agent prompt with optional group notes, structured quote block, body, and compact footer."""
     content = envelope.content if isinstance(envelope.content, dict) else {}
     text = str(content.get("text") or "").strip()
     sender_tag = _format_prompt_sender(envelope, channel_config=channel_config)
     tail_lines = [f"[{sender_tag} requestId: {envelope.correlation_id}]"]
-    if envelope.reply_policy == "reply_expected" and reply_token:
-        tail_lines.append(f"replyToken: {reply_token}")
+    has_directory_hint = any((req_short_id, chat_short_id, chat_name, user_short_id, user_name, chat_manual_label))
 
     sections: list[str] = []
     origin = envelope.origin if isinstance(envelope.origin, dict) else {}
@@ -222,13 +290,31 @@ def format_agent_prompt(
     is_channel_inbound = bool(str(origin.get("channelId") or "").strip()) or (
         ep is not None and ep.kind in ("user", "channel")
     )
+    resolved_manual_label = chat_manual_label
     if is_channel_inbound:
-        is_group, _, _, eff_notes = _resolve_envelope_conv_context(envelope, channel_config=channel_config)
+        is_group, _, eff_label, eff_notes = _resolve_envelope_conv_context(envelope, channel_config=channel_config)
+        if not resolved_manual_label and eff_label:
+            resolved_manual_label = eff_label
+        eff_notes = eff_notes or sanitize_conversation_notes(chat_manual_notes)
         if eff_notes:
             note_prefix = "群备注" if is_group else "会话备注"
             sections.append(f"[{note_prefix}: {eff_notes}]")
         if is_passive_inbound(envelope):
             sections.append(PASSIVE_WATCH_PROMPT_HINT)
+
+    if has_directory_hint:
+        dir_line = _format_directory_footer(
+            req_short_id=req_short_id,
+            chat_short_id=chat_short_id,
+            chat_name=chat_name,
+            chat_manual_label=resolved_manual_label,
+            user_short_id=user_short_id,
+            user_name=user_name,
+        )
+        if dir_line:
+            tail_lines.append(dir_line)
+    if envelope.reply_policy == "reply_expected" and reply_token:
+        tail_lines.append(f"replyToken: {reply_token}")
 
     quote_block = _format_quote_block(content)
     if quote_block and not text.startswith("[引用消息]"):

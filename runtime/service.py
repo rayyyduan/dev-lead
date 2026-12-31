@@ -801,8 +801,8 @@ class DevLeadServiceServer(_BaseUDSServer):  # type: ignore[misc]
                 sup = self.comm_supervisor if eff_home == self.home else None
                 caller_env = req.get("env") if isinstance(req.get("env"), dict) else {}
                 if parsed.subcmd == "comm":
-                    from .message_center.channel_cli_helpers import handle_comm_cli_with_context
-                    result = handle_comm_cli_with_context(eff_home, parsed, supervisor=sup, env=caller_env)
+                    from .message_center.comm_shortcuts import handle_comm_cli_entry
+                    result = handle_comm_cli_entry(eff_home, parsed, supervisor=sup, env=caller_env)
                 else:
                     from .message_center.task_dispatch import handle_task_dispatch_cli
                     result = handle_task_dispatch_cli(eff_home, parsed, supervisor=sup, env=caller_env)

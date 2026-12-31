@@ -159,6 +159,7 @@ def _send_ipc_request(
     payload: dict[str, Any] | None = None,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     max_response_bytes: int = 65536,
+    strict_json: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     safe_url = validate_and_normalize_ipc_url(url)
     headers = {
@@ -174,7 +175,8 @@ def _send_ipc_request(
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(req, timeout=timeout_sec) as resp:
-            status, raw_resp = int(getattr(resp, "status", 200)), resp.read(max_response_bytes)
+            status = int(getattr(resp, "status", 200))
+            raw_resp = resp.read(max_response_bytes + 1) if strict_json else resp.read(max_response_bytes)
     except urllib.error.HTTPError as exc:
         raw_err = ""
         remote_code = ""
@@ -201,11 +203,21 @@ def _send_ipc_request(
 
     if not (200 <= status < 300):
         raise IpcError(f"HTTP_{status}", f"wb-wecom IPC 返回非 2xx 状态码：{status}", status_code=status)
+    if strict_json and len(raw_resp) > max_response_bytes:
+        raise IpcError("RESPONSE_TOO_LARGE", f"wb-wecom IPC 响应超过上限（{max_response_bytes} 字节），已拒绝截断解析")
+    if not raw_resp.strip():
+        return status, {}
     try:
-        parsed = json.loads(raw_resp.decode("utf-8")) if raw_resp.strip() else {}
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        parsed = json.loads(raw_resp.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if strict_json:
+            raise IpcError("INVALID_IPC_RESPONSE", redact_secret(f"wb-wecom IPC 返回非法 JSON：{exc}", ipc_token)) from exc
         parsed = {}
-    return status, parsed if isinstance(parsed, dict) else {}
+    if not isinstance(parsed, dict):
+        if strict_json:
+            raise IpcError("INVALID_IPC_RESPONSE", "wb-wecom IPC 响应必须为 JSON 对象")
+        parsed = {}
+    return status, parsed
 
 
 def post_ipc_json(
@@ -214,10 +226,12 @@ def post_ipc_json(
     token: str,
     payload: dict[str, Any],
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    *,
+    max_bytes: int = 65536,
 ) -> tuple[int, dict[str, Any]]:
-    """POST JSON payload to a loopback `wb-wecom` IPC endpoint."""
+    """POST JSON payload to a loopback `wb-wecom` IPC endpoint (strict JSON & truncation detection)."""
     url = build_ipc_endpoint_url(base_url, path)
-    return _send_ipc_request(url, "POST", token, payload=payload, timeout_sec=timeout_sec)
+    return _send_ipc_request(url, "POST", token, payload=payload, timeout_sec=timeout_sec, max_response_bytes=max(1024, int(max_bytes)), strict_json=True)
 
 
 def get_ipc_json(
@@ -225,10 +239,12 @@ def get_ipc_json(
     path: str,
     token: str,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    *,
+    max_bytes: int = 65536,
 ) -> tuple[int, dict[str, Any]]:
-    """GET JSON response from a loopback `wb-wecom` IPC endpoint."""
+    """GET JSON response from a loopback `wb-wecom` IPC endpoint (strict JSON & truncation detection)."""
     url = build_ipc_endpoint_url(base_url, path)
-    return _send_ipc_request(url, "GET", token, payload=None, timeout_sec=timeout_sec)
+    return _send_ipc_request(url, "GET", token, payload=None, timeout_sec=timeout_sec, max_response_bytes=max(1024, int(max_bytes)), strict_json=True)
 
 
 def post_wecom_report(

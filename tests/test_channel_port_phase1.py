@@ -354,7 +354,8 @@ class TestChannelPortPhase1(unittest.TestCase):
             conn=self.conn,
         )
         self.assertEqual(ing.state, "accepted")
-        self.assertEqual(calls, [])
+        write_calls = [c for c in calls if c[0] not in ("channel.get_chat", "channel.get_user")]
+        self.assertEqual(write_calls, [])
         in_del = get_delivery(self.conn, ing.delivery_id)
         assert in_del is not None
         self.assertNotIn("placeholderMessageId", in_del.route)
@@ -379,12 +380,13 @@ class TestChannelPortPhase1(unittest.TestCase):
             InboundEvent(channel_id="ch-noupd", external_message_id="ext-nu-1", conversation_id="dm-1", sender_id="u1", text="hi"),
             conn=self.conn,
         )
-        self.assertEqual([a for a, _ in no_upd_calls], ["channel.describe"])
+        self.assertEqual([a for a, _ in no_upd_calls if a not in ("channel.get_chat", "channel.get_user")], ["channel.describe"])
         rep2 = center2.reply(ADMIN, ReplyRequest(request_id=ing2.correlation_id, text="hello back"), conn=self.conn)
         self.assertTrue(rep2.ok)
-        self.assertEqual([a for a, _ in no_upd_calls], ["channel.describe", "channel.reply"])
-        self.assertEqual(no_upd_calls[1][1]["inbound_message_id"], "ext-nu-1")
-        self.assertTrue(no_upd_calls[1][1]["done"])
+        no_upd_outbound = [(a, p) for a, p in no_upd_calls if a not in ("channel.get_chat", "channel.get_user")]
+        self.assertEqual([a for a, _ in no_upd_outbound], ["channel.describe", "channel.reply"])
+        self.assertEqual(no_upd_outbound[1][1]["inbound_message_id"], "ext-nu-1")
+        self.assertTrue(no_upd_outbound[1][1]["done"])
 
         # Missing inbound_message_id -> channel.send; legacy UNSUPPORTED_OPERATION falls back to channel.deliver
         legacy_ops: list[str] = []
@@ -441,7 +443,7 @@ class TestChannelPortPhase1(unittest.TestCase):
         self.assertNotIn("placeholderMessageId", in_del_a.route)
         rep_a = center_a.reply(ADMIN, ReplyRequest(request_id=ing_a.correlation_id, text="done a"), conn=self.conn)
         self.assertTrue(rep_a.ok)
-        self.assertEqual(calls_a, ["channel.describe", "channel.reply", "channel.reply"])
+        self.assertEqual([a for a in calls_a if a not in ("channel.get_chat", "channel.get_user")], ["channel.describe", "channel.reply", "channel.reply"])
 
         # 4b: placeholder reply returning proactive_fallback does NOT store placeholderMessageId
         def _proactive_fb(_ch: Channel, action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -486,7 +488,10 @@ class TestChannelPortPhase1(unittest.TestCase):
         )
         rep_r = center_r.reply(ADMIN, ReplyRequest(request_id=ing_r.correlation_id, text="delivered via update fallback"), conn=self.conn)
         self.assertTrue(rep_r.ok)
-        self.assertEqual(calls_restart, [("channel.describe", None), ("channel.reply", False), ("channel.update", True)])
+        self.assertEqual(
+            [c for c in calls_restart if c[0] not in ("channel.get_chat", "channel.get_user")],
+            [("channel.describe", None), ("channel.reply", False), ("channel.update", True)],
+        )
 
         # 4d: channel.update returns unsupported/expired -> degrades once to channel.reply(done=True)
         calls_c: list[tuple[str, Any]] = []
@@ -510,7 +515,10 @@ class TestChannelPortPhase1(unittest.TestCase):
         )
         rep_c = center_c.reply(ADMIN, ReplyRequest(request_id=ing_c.correlation_id, text="recovered reply"), conn=self.conn)
         self.assertTrue(rep_c.ok)
-        self.assertEqual(calls_c, [("channel.describe", None), ("channel.reply", False), ("channel.update", True), ("channel.reply", True)])
+        self.assertEqual(
+            [c for c in calls_c if c[0] not in ("channel.get_chat", "channel.get_user")],
+            [("channel.describe", None), ("channel.reply", False), ("channel.update", True), ("channel.reply", True)],
+        )
         in_del_c = get_delivery(self.conn, ing_c.delivery_id)
         assert in_del_c is not None
         self.assertTrue(in_del_c.route.get("placeholderClosed"))
@@ -597,15 +605,16 @@ class TestChannelPortPhase1(unittest.TestCase):
                 self.assertTrue(rep.ok)
                 self.assertEqual(rep.state, "accepted")
 
-                paths = [(r["method"], r["path"]) for r in srv_v1.requests]
+                outbound_reqs = [r for r in srv_v1.requests if r["path"] not in ("/v1/channels/get_chat", "/v1/channels/get_user")]
+                paths = [(r["method"], r["path"]) for r in outbound_reqs]
                 self.assertEqual(paths, [("GET", "/v1/channels/capabilities"), ("POST", "/v1/channels/reply"), ("POST", "/v1/channels/update")])
-                self.assertEqual(srv_v1.requests[1]["body"]["done"], False)
-                self.assertEqual(srv_v1.requests[1]["body"]["chat_id"], "wrGroupV1")
-                self.assertEqual(srv_v1.requests[1]["body"]["inbound_message_id"], "wx-v1-in-1")
-                self.assertEqual(srv_v1.requests[2]["body"]["done"], True)
-                self.assertEqual(srv_v1.requests[2]["body"]["chat_id"], "wrGroupV1")
-                self.assertEqual(srv_v1.requests[2]["body"]["outbound_message_id"], stream_id)
-                self.assertIn("构建全部通过！", srv_v1.requests[2]["body"]["content"]["text"])
+                self.assertEqual(outbound_reqs[1]["body"]["done"], False)
+                self.assertEqual(outbound_reqs[1]["body"]["chat_id"], "wrGroupV1")
+                self.assertEqual(outbound_reqs[1]["body"]["inbound_message_id"], "wx-v1-in-1")
+                self.assertEqual(outbound_reqs[2]["body"]["done"], True)
+                self.assertEqual(outbound_reqs[2]["body"]["chat_id"], "wrGroupV1")
+                self.assertEqual(outbound_reqs[2]["body"]["outbound_message_id"], stream_id)
+                self.assertIn("构建全部通过！", outbound_reqs[2]["body"]["content"]["text"])
 
             # Direct channel.send + missing chat_id fail-closed + reply missing inbound_message_id degrades to /v1/channels/send
             send_resp = self._invoke_wecom_plugin(

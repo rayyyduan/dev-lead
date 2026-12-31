@@ -26,6 +26,9 @@ if _BIN_DIR not in sys.path:
 from channel_ops import (  # noqa: E402
     CHANNEL_CAPABILITIES,
     handle_channel_describe,
+    handle_channel_get_chat,
+    handle_channel_get_messages,
+    handle_channel_get_user,
     handle_channel_reply,
     handle_channel_send,
     handle_channel_update,
@@ -311,6 +314,12 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return handle_channel_reply(req, config, payload)
     if op == "channel.update":
         return handle_channel_update(req, config, payload)
+    if op == "channel.get_chat":
+        return handle_channel_get_chat(req, config, payload)
+    if op == "channel.get_user":
+        return handle_channel_get_user(req, config, payload)
+    if op == "channel.get_messages":
+        return handle_channel_get_messages(req, config, payload)
     if op == "channel.deliver":
         return _handle_channel_deliver(req, config, payload)
     if op in ("notifier.deliver", "panel.action"):

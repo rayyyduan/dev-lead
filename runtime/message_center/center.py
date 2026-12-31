@@ -391,8 +391,11 @@ class MessageCenter:
         self, actor: ActorContext | None, request: ReplyRequest, *, conn: sqlite3.Connection | None = None, now_ms_val: int | None = None,
     ) -> SendReceipt:
         clean_text = str(request.text or "").strip()
-        if not str(request.request_id or "").strip() or not clean_text:
-            raise KernelError(ERROR_INVALID_ARGS, "ReplyRequest requires non-empty request_id and text.")
+        req_meta = dict(request.metadata or {})
+        raw_atts = req_meta.pop("attachments", None)
+        atts = [a for a in raw_atts if isinstance(a, dict)] if isinstance(raw_atts, list) else []
+        if not str(request.request_id or "").strip() or (not clean_text and not atts):
+            raise KernelError(ERROR_INVALID_ARGS, "ReplyRequest requires non-empty request_id and text or attachments.")
         raw_reply_token = str(request.reply_token or "").strip()
         if not raw_reply_token:
             self._require_authenticated(actor, ("lead_session", "runtime", "admin", "system"))
@@ -409,7 +412,9 @@ class MessageCenter:
                 expected_lead = target_ep.identifier if target_ep.kind == "lead" else ""
                 orig_delivery = (list_deliveries(db, message_id=original.message_id, limit=5) or [None])[0]
                 active_inv = find_active_invocation_for_delivery(db, orig_delivery.delivery_id) if orig_delivery is not None else None
-                reply_content = {"text": clean_text, "metadata": dict(request.metadata or {})}
+                reply_content: dict[str, Any] = {"text": clean_text, "metadata": req_meta}
+                if atts:
+                    reply_content["attachments"] = atts
                 reply_hash = compute_payload_hash(reply_content)
                 existing_reply = find_reply_for_message(db, original.message_id)
 
@@ -457,11 +462,9 @@ class MessageCenter:
                             if authed.session_id != active_inv.session_id:
                                 raise KernelError(ERR_SESSION_MISMATCH, f"Reply session {authed.session_id!r} != active invocation session {active_inv.session_id!r}.")
                             if req_inv_id and req_inv_id != active_inv.invocation_id:
-                                raise KernelError(ERR_SESSION_MISMATCH, f"Reply invocationId {req_inv_id!r} != active invocation {active_inv.invocation_id!r}.")
+                                raise KernelError(ERR_UNAUTHORIZED, f"Reply invocationId {req_inv_id!r} != active invocation {active_inv.invocation_id!r}.")
                         elif req_inv_id:
-                            inv_check = get_invocation(db, req_inv_id)
-                            if inv_check is None or inv_check.session_id != authed.session_id:
-                                raise KernelError(ERR_SESSION_MISMATCH, f"Invalid invocationId {req_inv_id!r} for reply.")
+                            raise KernelError(ERR_UNAUTHORIZED, f"Invocation {req_inv_id!r} is not active for request {original.correlation_id!r} (Fail-Closed).")
                     elif authed.actor_type == "runtime":
                         if active_inv is None or authed.runtime_id != active_inv.runtime_id or authed.runtime_epoch != active_inv.runtime_epoch:
                             raise KernelError(ERR_FORBIDDEN_ACTOR, "Runtime identity or epoch does not match active invocation.")

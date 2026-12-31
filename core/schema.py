@@ -16,14 +16,10 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .schema_extensions import (
-    MESSAGE_CENTER_DDL_STATEMENTS,
-    V6_COLUMN_EXTENSIONS as _V6_COLUMN_EXTENSIONS,
-    V7_CORE_DDL_STATEMENTS,
-    V7_DDL_STATEMENTS,
-    V7_FTS_DDL_STATEMENTS,
-    V8_COLUMN_EXTENSIONS as _V8_COLUMN_EXTENSIONS,
-    V8_DDL_STATEMENTS,
-    apply_v7_ddl,
+    MESSAGE_CENTER_DDL_STATEMENTS, V6_COLUMN_EXTENSIONS as _V6_COLUMN_EXTENSIONS,
+    V7_CORE_DDL_STATEMENTS, V7_DDL_STATEMENTS, V7_FTS_DDL_STATEMENTS,
+    V8_COLUMN_EXTENSIONS as _V8_COLUMN_EXTENSIONS, V8_DDL_STATEMENTS,
+    V9_DDL_STATEMENTS, apply_v7_ddl, apply_v9_ddl,
 )
 from .utils import (
     DB_FILENAME, DEFAULT_HARNESS, KERNEL_VERSION, MIN_READER_SCHEMA_VERSION,
@@ -42,7 +38,7 @@ __all__ = [
     "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
     "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD", "ROLE_META", "SCHEMA_MIGRATIONS",
     "SCHEMA_VERSION", "SchemaVersionError", "V7_CORE_DDL_STATEMENTS", "V7_DDL_STATEMENTS",
-    "V7_FTS_DDL_STATEMENTS", "V8_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
+    "V7_FTS_DDL_STATEMENTS", "V8_DDL_STATEMENTS", "V9_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
     "atomic_write_text", "bump_rev", "chmod_private", "compute_snooze_until_ms",
     "db_path_for", "ext_refs_match", "extract_ext_refs", "format_decision_message",
     "is_valid_conv_id", "is_valid_instance_name", "ms_to_iso", "ms_to_local_minute",
@@ -433,6 +429,7 @@ SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     6: MESSAGE_CENTER_DDL_STATEMENTS,
     7: V7_DDL_STATEMENTS,
     8: V8_DDL_STATEMENTS,
+    9: V9_DDL_STATEMENTS,
 }
 DDL_STATEMENTS: tuple[str, ...] = (
     CORE_DDL_STATEMENTS
@@ -441,7 +438,7 @@ DDL_STATEMENTS: tuple[str, ...] = (
     + MEMORY_DDL_STATEMENTS
     + MESSAGE_CENTER_DDL_STATEMENTS
     + V7_DDL_STATEMENTS
-    + V8_DDL_STATEMENTS
+    + V8_DDL_STATEMENTS + V9_DDL_STATEMENTS
 )
 
 _TX_POST_COMMIT_LOCK = threading.Lock()
@@ -670,6 +667,9 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
                 for tbl, col, alter_sql in _V8_COLUMN_EXTENSIONS:
                     if not _table_has_column(conn, tbl, col):
                         conn.execute(alter_sql)
+                continue
+            if step_ver == 9:
+                apply_v9_ddl(conn)
                 continue
             for stmt in stmts:
                 conn.execute(stmt)

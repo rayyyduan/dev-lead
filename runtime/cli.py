@@ -291,8 +291,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "action",
-        choices=("bind", "unbind", "bindings", "send", "reply", "status", "runtimes", "reconcile", "register-channel"),
+        choices=(
+            "bind", "unbind", "bindings", "send", "reply", "status", "runtimes",
+            "reconcile", "register-channel", "chats", "history", "owners",
+        ),
     )
+    p.add_argument("body", nargs="?", default=None, help="Optional positional message text for reply/send.")
     p.add_argument("--channel-id", default="")
     p.add_argument("--plugin-id", default="")
     p.add_argument("--account-ref", default="default")
@@ -323,6 +327,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--task-id", default="")
     p.add_argument("--decision-id", default="")
     p.add_argument("--request-id", default="")
+    p.add_argument("--req", default="")
+    p.add_argument("--file", action="append", default=None)
+    p.add_argument("--chat", default="")
+    p.add_argument("--cursor", default="")
+    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--add", default="")
+    p.add_argument("--remove", default="")
+    p.add_argument("--list", dest="list_items", action="store_true")
+    p.add_argument("--display-name", default="")
+    p.add_argument("--note", default="")
     p.add_argument("--message-id", default="")
     p.add_argument("--invocation-id", default="")
     p.add_argument("--session-id", default="")

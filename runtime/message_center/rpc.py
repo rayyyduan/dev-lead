@@ -38,7 +38,7 @@ from .models import (
     ActorContext, Channel, Delivery, Envelope, ReplyRequest, SendRequest,
 )
 from .store import (
-    find_active_invocation_for_delivery, find_message_by_correlation, get_channel,
+    find_active_invocation_for_delivery, find_message_by_correlation, get_channel, get_invocation,
     list_bindings, list_channels, list_deliveries, list_runtime_records,
 )
 from .transports import (
@@ -398,15 +398,24 @@ def _actor_from_rpc(
     lead_name = str(raw_actor.get("lead_name") or raw_actor.get("leadName") or "").strip()
     harness = str(raw_actor.get("harness") or "").strip()
     session_id = str(raw_actor.get("session_id") or raw_actor.get("sessionId") or "").strip()
+    inv_id = str(raw_actor.get("invocation_id") or raw_actor.get("invocationId") or "").strip()
     if actor_type == "lead_session" and session_id:
-        bound_lead, bound_harness = _lookup_verified_session_binding(conn, home, session_id, harness=harness)
+        try:
+            bound_lead, bound_harness = _lookup_verified_session_binding(conn, home, session_id, harness=harness)
+        except KernelError as exc:
+            if exc.error_code != ERR_SESSION_MISMATCH:
+                raise
+            inv = get_invocation(conn, inv_id) if inv_id else None
+            if inv is None or inv.session_id != session_id or inv.state not in ("allocated", "submitted", "running", "unknown"):
+                raise
+            bound_lead, bound_harness = inv.lead_name, inv.harness
         if lead_name and lead_name != bound_lead:
             raise KernelError(ERR_SESSION_MISMATCH, f"Session {session_id!r} is bound to {bound_lead!r}, not {lead_name!r}.")
         lead_name, harness = bound_lead, harness or bound_harness
 
     return ActorContext(
         actor_type=actor_type, authenticated=True, lead_name=lead_name, harness=harness, session_id=session_id,
-        invocation_id=str(raw_actor.get("invocation_id") or raw_actor.get("invocationId") or "").strip(),
+        invocation_id=inv_id,
         channel_id=str(raw_actor.get("channel_id") or raw_actor.get("channelId") or "").strip(),
         runtime_id=str(raw_actor.get("runtime_id") or raw_actor.get("runtimeId") or "").strip(),
         runtime_epoch=int(raw_actor.get("runtime_epoch") or raw_actor.get("runtimeEpoch") or 0),
@@ -428,13 +437,17 @@ def _check_reply_epoch(conn: sqlite3.Connection, actor: ActorContext, request_id
 
 
 def _build_reply_request(req: dict[str, Any]) -> ReplyRequest:
+    meta = dict(req.get("metadata")) if isinstance(req.get("metadata"), dict) else {}
+    raw_atts = req.get("attachments")
+    if isinstance(raw_atts, list) and raw_atts:
+        meta["attachments"] = [a for a in raw_atts if isinstance(a, dict)]
     kwargs: dict[str, Any] = {
         "request_id": str(req.get("request_id") or "").strip(),
         "text": str(req.get("text") or ""),
         "kind": normalize_message_kind(req.get("kind"), default="chat.reply"),
         "invocation_id": str(req.get("invocation_id") or "").strip(),
         "idempotency_key": str(req.get("idempotency_key") or "").strip(),
-        "metadata": req.get("metadata") if isinstance(req.get("metadata"), dict) else {},
+        "metadata": meta,
     }
     if "reply_token" in getattr(ReplyRequest, "__dataclass_fields__", {}):
         kwargs["reply_token"] = str(req.get("reply_token") or "").strip()

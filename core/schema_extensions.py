@@ -1,11 +1,13 @@
-"""Schema v6 (Message Center), v7 (Memory Guard, Transcript Recall, Read States), and v8 (Task Short Titles) DDL extensions.
+"""Schema v6 (Message Center), v7 (Memory Guard, Transcript Recall, Read States), v8 (Task Short Titles), and v9 (Channel Directory & Short IDs) DDL extensions.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import time
 
 __all__ = [
     "MESSAGE_CENTER_DDL_STATEMENTS",
@@ -15,7 +17,9 @@ __all__ = [
     "V7_FTS_DDL_STATEMENTS",
     "V8_COLUMN_EXTENSIONS",
     "V8_DDL_STATEMENTS",
+    "V9_DDL_STATEMENTS",
     "apply_v7_ddl",
+    "apply_v9_ddl",
 ]
 
 # Schema v6: Message Center tables (`mc_channels`, `mc_bindings`, `mc_threads`, `mc_messages`,
@@ -308,6 +312,117 @@ V8_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
     ("tasks", "short_title", "ALTER TABLE tasks ADD COLUMN short_title TEXT NOT NULL DEFAULT ''"),
 )
 V8_DDL_STATEMENTS: tuple[str, ...] = ()
+
+# Schema v9: channel-agnostic directory caches (`mc_owners`, `mc_chats`, `mc_users`) and monotonic short IDs (`mc_short_ids`).
+V9_DDL_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS mc_owners (
+        channel_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, sender_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS mc_chats (
+        channel_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        member_count INTEGER,
+        manual_label TEXT NOT NULL DEFAULT '',
+        manual_notes TEXT NOT NULL DEFAULT '',
+        fetched_at_ms INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, chat_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_mc_chats_updated ON mc_chats(channel_id, updated_at_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS mc_users (
+        channel_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        fetched_at_ms INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, sender_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_mc_users_updated ON mc_users(channel_id, updated_at_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS mc_short_ids (
+        kind TEXT NOT NULL CHECK(kind IN ('chat','user','req')),
+        seq INTEGER NOT NULL,
+        short_id TEXT NOT NULL UNIQUE,
+        channel_id TEXT NOT NULL DEFAULT '',
+        target_id TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (kind, seq),
+        UNIQUE (kind, channel_id, target_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_mc_short_ids_lookup ON mc_short_ids(kind, channel_id, target_id)",
+)
+
+
+def _backfill_v9_chats_from_channels(conn: sqlite3.Connection) -> int:
+    """Idempotently backfill legacy `mc_channels.config_json['conversations']` manual labels/notes into `mc_chats`."""
+    try:
+        rows = conn.execute("SELECT channel_id, config_json FROM mc_channels").fetchall()
+    except sqlite3.OperationalError:
+        return 0
+    ts = int(time.time() * 1000)
+    touched = 0
+    for row in rows:
+        channel_id = str(row["channel_id"] or "").strip()
+        if not channel_id:
+            continue
+        try:
+            cfg = json.loads(row["config_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        convs = cfg.get("conversations") if isinstance(cfg, dict) else None
+        if not isinstance(convs, dict):
+            continue
+        for raw_cid, raw_meta in convs.items():
+            chat_id = str(raw_cid or "").strip()
+            if not chat_id or not isinstance(raw_meta, dict):
+                continue
+            label = str(raw_meta.get("label") or "").strip()
+            notes = str(raw_meta.get("notes") or "").strip()
+            if not label and not notes:
+                continue
+            existing = conn.execute(
+                "SELECT manual_label, manual_notes FROM mc_chats WHERE channel_id = ? AND chat_id = ?",
+                (channel_id, chat_id),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO mc_chats(channel_id, chat_id, name, member_count, manual_label, manual_notes, fetched_at_ms, updated_at_ms) "
+                    "VALUES (?, ?, '', NULL, ?, ?, 0, ?)",
+                    (channel_id, chat_id, label, notes, ts),
+                )
+                touched += 1
+            else:
+                new_label = str(existing["manual_label"] or "").strip() or label
+                new_notes = str(existing["manual_notes"] or "").strip() or notes
+                if new_label != str(existing["manual_label"] or "") or new_notes != str(existing["manual_notes"] or ""):
+                    conn.execute(
+                        "UPDATE mc_chats SET manual_label = ?, manual_notes = ?, updated_at_ms = ? "
+                        "WHERE channel_id = ? AND chat_id = ?",
+                        (new_label, new_notes, ts, channel_id, chat_id),
+                    )
+                    touched += 1
+    return touched
+
+
+def apply_v9_ddl(conn: sqlite3.Connection) -> int:
+    """Apply Schema v9 DDL idempotently and backfill legacy channel conversation metadata into `mc_chats`."""
+    for stmt in V9_DDL_STATEMENTS:
+        conn.execute(stmt)
+    return _backfill_v9_chats_from_channels(conn)
 
 
 def _is_fts5_unavailable_error(exc: sqlite3.OperationalError) -> bool:
