@@ -11,7 +11,8 @@ Multi-harness Dev Lead workflow (Antigravity, Claude Code, Codex, Cursor, and cu
 - **原生客户端扩展全景打通（本地零外依 MCP Server + 专职 Subagents + 会话 PA）**：
   - **本地 stdio MCP Server（`runtime/mcp_server.py` + `scripts/dev-lead-mcp.sh`）**：纯 Python 标准库实现 JSON-RPC 2.0 over stdio（同时兼容 NDJSON 与 `Content-Length` 帧，支持 `2024-11-05` / `2025-03-26` / `2025-06-18` 协议协商），优先复用常驻 UDS `dev-lead-service`，停服无缝直连 `core/`；暴露强 Schema 核心工具（任务、拍板、存证、记忆、会话、通信中心与跨会话召回）与 **2 个原生资源**（`devlead://overview`、`devlead://lead/{lead}/context`）；
   - **统一会话全景 PA（`plugins/harnesses/antigravity_sessions.py` + `runtime/cli.py session`）**：直连 Antigravity `ConversationService` 与 SQLite `session_bindings` 交叉对齐，按 `running`/`waiting_decision`/`stalled`/`archivable`/`orphan` 5 类归档，支持 ≤2,500 Token 交接胶囊一键 `handoff` 与默认 `dry_run=true` 的 `archive-done`；无 `ANTIGRAVITY_LS_ADDRESS` 时自动降级纯 SQLite 视图并标注 `hostApiAvailable: false`；
-  - **2 个开箱即用原生专职 Subagents**：`plugins/dev-lead-panel/agents/devlead_scout.md`（只读检索与根因排查）与 `devlead_reviewer.md`（独立清白视角代码审查与验收复核），内置双文件交付协议与验证级别红线，Antigravity 与 Claude Code（软链至 `~/.claude/agents/`）双端生效。
+  - **3 个开箱即用原生专职 Subagents**：`plugins/dev-lead-panel/agents/devlead_scout.md`（只读检索与根因排查）、`devlead_worker.md`（写码重构实现，固化 `WHERE`/`DON'T` 与改动审查三问）与 `devlead_reviewer.md`（独立清白视角代码审查，内置实证 Blocker 铁律、`APPROVE_WITH_NITS` 与 1–2 轮收敛封顶），Antigravity 与 Claude Code（软链至 `~/.claude/agents/`）双端生效。
+  - **超薄 `SKILL.md` + 按需 `references/` 卡片与 `doctor` 启动 Context Bill**：常驻主技能压薄至 ~1.9K tokens（较原先省 ~79%），低频细则按阶段拆入 `skills/dev-lead/references/{setup-guide,worker-rules,review-and-routing,advanced-ops}.md`（按需加载、不计入启动常驻账单），`core/cli.py doctor` 新增 `contextBill` 启动 Token 账单体检。
 - **结构化长期记忆与中英文 FTS5 检索（`core/memory.py` + `core/memory_guard.py`）**：
   - 维护 `memories` 表、`memories_fts` 虚拟表与 `memory_tombstones` 遗忘墓碑防火墙，强制每条记忆携带非空 `source_ref` 溯源，限制单条 ≤ 240 Token 并拦截敏感凭据入库，支持 `global`/`project`/`lead` 作用域、有效期过滤与单事务 `supersede_memory` 新旧替代；
   - 通过 `search_tokens` 列实现英文标识符拆分 + 中文 CJK bigram 切词与单字回退，配合 BM25 排序与 **≤ 500 Token** 硬预算控制，接入 `context.build` 按需召回与 `runtime/cli.py memory add|search|supersede|list|distill|forget|audit`；10 万任务与 5 万记忆压测 P95 均低于 100 ms。
@@ -59,6 +60,12 @@ cd dev-lead
 ./install.sh
 ```
 
+### 对话式零废话初始化（推荐）
+
+装完 `./install.sh` 后，打开你的 AI 客户端直接发一句 `/dev-lead`（或把本仓库路径丢给 Agent 说「帮我初始化 dev-lead」）：
+- Agent 会自动按需读取 `skills/dev-lead/references/setup-guide.md`，静默探测当前 Git 仓库、分支、已装四端客户端与 `doctor` 运行态（本机能查出的绝不反问）；
+- 输出 **1 屏带推荐默认值的确认单**（首实例名、回复风格、常驻 UDS / 原生 Hook、决策面板入口），回复 `OK` 一键落盘即可开工。
+
 常用安装选项：
 - `./install.sh --harness auto`（默认）：基于插件清单动态发现，始终安装 Antigravity + `~/.agents/skills/dev-lead`，并自动检测已存在的 `~/.claude`、`~/.cursor`、`~/.codex`（以及已装用户层自定义客户端插件）无损注册 Hook 与 Skill 软链
 - `./install.sh --harness antigravity,claude,cursor,codex`（或 `--harness all`）：显式指定要安装的 Harness 列表
@@ -71,10 +78,10 @@ cd dev-lead
 |---|---|
 | 规范 Skill | `~/.agents/skills/dev-lead`（软链至仓库 `skills/dev-lead`，并按需软链至已选客户端） |
 | Antigravity Hook & MCP | `~/.gemini/config/hooks.json`（仅 `"dev-lead"` 键）+ `~/.gemini/config/mcp_config.json`（无损仅管理 `mcpServers["dev-lead"]`） |
-| Claude Code Hook、MCP & Agents | `~/.claude/settings.json` + `~/.claude.json`（无损仅管理 `mcpServers["dev-lead"]`）+ `~/.claude/agents/devlead_{scout,reviewer}.md` |
+| Claude Code Hook、MCP & Agents | `~/.claude/settings.json` + `~/.claude.json`（无损仅管理 `mcpServers["dev-lead"]`）+ `~/.claude/agents/devlead_{scout,worker,reviewer}.md` |
 | Cursor Hook & MCP | `~/.cursor/hooks.json` + `~/.cursor/mcp.json`（无损仅管理 `mcpServers["dev-lead"]`） |
 | Codex Hook | `~/.codex/hooks.json`（无损追加 `hooks` 数组；MCP 可按需 `codex mcp add dev-lead -- <repo>/scripts/dev-lead-mcp.sh`） |
-| Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/`（含 `agents/devlead_{scout,reviewer}.md`，选择 Antigravity 时安装） |
+| Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/`（含 `agents/devlead_{scout,worker,reviewer}.md`，选择 Antigravity 时安装） |
 | 安装元信息 | `~/.local/share/dev-lead/.install-meta.json`（`0600`，供 `./update.sh` 与面板热更新使用） |
 
 ## 命令速查
@@ -100,7 +107,7 @@ cd dev-lead
 ./scripts/build-native-hook.sh                       # 单独编译 Go 原生 Hook（或直接 ./install.sh --native-hook）
 
 # 系统体检、硬预算上下文、结构化记忆、会话 PA 与本地 MCP
-python3 core/cli.py doctor                           # 一键体检：四端能力台账、SQLite WAL、UDS 服务与插件健康
+python3 core/cli.py doctor                           # 一键体检：四端能力台账、SQLite WAL、UDS 服务、启动 Context Bill 与插件健康
 python3 core/cli.py context build --lead frontend --budget 2500
 python3 core/cli.py session list                     # 全景会话分类（running/waiting_decision/stalled/archivable/orphan）
 python3 core/cli.py session handoff --lead frontend --dry-run   # 预览 ≤2,500 Token 换班胶囊（去 --dry-run 真正建新窗并归档旧窗）

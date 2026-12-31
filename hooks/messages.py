@@ -461,7 +461,10 @@ def build_picker_message(conn: sqlite3.Connection, home: Path, ev: NormalizedEve
             "确认选定前请勿读取任何实例完整 `state.md`。"
         )
     else:
+        setup_guide = (REPO_ROOT / "skills" / "dev-lead" / "references" / "setup-guide.md").as_posix()
         lines.append(
-            "当前尚无任何大管家实例。请询问用户为第一个大管家起个短名字（推荐英文短名如 `/dev-lead daily-bugs`，或中文名 `/dev-lead --name 支付重构`）。"
+            f"当前尚无任何大管家实例。请先按需读取 `{setup_guide}`，"
+            "静默探测当前仓库、分支与已装客户端后给出 1 屏默认确认单完成首次建档"
+            "（推荐英文短名如 `/dev-lead daily-bugs`，或中文名 `/dev-lead --name 支付重构`）。"
         )
     return "\n".join(lines)

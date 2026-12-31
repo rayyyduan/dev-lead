@@ -168,6 +168,7 @@ class DevLeadMCPServer:
             result["doctor"] = {
                 "healthy": doc.get("healthy"),
                 "summary": doc.get("summary"),
+                "contextBill": doc.get("contextBill"),
                 "database": doc.get("database"),
                 "service": doc.get("service"),
                 "comm": doc.get("comm"),

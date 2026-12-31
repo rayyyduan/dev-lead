@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **P0 工作流瘦身三件套与 `doctor` 启动 Context Bill 体检（`skills/dev-lead/SKILL.md`、`skills/dev-lead/references/*.md`、`plugins/dev-lead-panel/agents/devlead_{worker,reviewer}.md`、`hooks/dev-lead-hook.py`、`hooks/messages.py`、`runtime/context_bill.py`、`runtime/cli_handlers.py`、`runtime/mcp_server.py`）**：
+  - **主技能瘦身与按需卡片拆分**：将常驻 `skills/dev-lead/SKILL.md` 从 150 行 / 30,064 B / ~9,310 tokens 压薄至 54 行 / 6,191 B / ~1,890 tokens（节省 79.7% 常驻上下文），同步精炼 4 条 Hook SSOT 恢复锚点（~984 → ~504 tokens，省 48.8%）；将低频细则按阶段拆入 `skills/dev-lead/references/{setup-guide,worker-rules,review-and-routing,advanced-ops}.md`（按需加载、不计入启动常驻）。
+  - **新增专职写码代理 `devlead_worker.md` 并升级 `devlead_reviewer.md`**：`devlead_worker.md` 固化 `WHERE`/`DON'T` 白名单、先查复用、「改动审查三问」、禁提交/禁嵌套常驻监听与双文件交付，Claude Code 安装器（`devlead_*.md`）与 Antigravity 插件自动生效；`devlead_reviewer.md` 新增「实证 Blocker 铁律」（`P0/P1` 必附 `file:line` + 复现/探针证据，禁凭 `P3 Nit` 或范围外旧债打回，禁盲跑无关全仓慢测）与「1 轮收敛与分级收口」（新增 `APPROVE_WITH_NITS` 轻修直收，2 轮硬封顶转 `P#` 拍板）。
+  - **对话式零废话初始化引导**：在 `references/setup-guide.md` 落地「静默探测 → 1 屏默认确认单 → 一键落盘」流程；`hooks/messages.py` 仅在零实例且未绑定引导时追加指向 `setup-guide.md` 的极简提示，对已有实例零额外 Token 开销。
+  - **新增 `runtime/context_bill.py` 并接入 `doctor` 与 MCP `devlead_overview`**：复用 `core.context_builder.estimate_tokens` 零外依统计 `SKILL.md`、SSOT 恢复锚点、`preferences.md`、`local.md` 启动常驻开销与 `references/*.md` 按需开销（明确标注 `onDemand: true` 不计入 `totalStartupTokens`），超出 4,500 tok 预算时输出 `warn` 与瘦身建议。
+
 - **白名单群免 `@` 旁听消息接收、提示区分、通用 `sender_name` 清洗与静默消费终态处理（`runtime/message_center/inbound_context.py`、`prompt_format.py`、`transports.py`、`center.py`、`dispatcher.py`、`routing.py`、`models.py`）**：
   - 在 `inbound_context.py` 新增通道无关规范化工具 `parse_inbound_trigger` / `extract_inbound_trigger` / `is_passive_inbound` / `is_passive_event` 与 `sanitize_sender_name`：支持可选 `is_mention`（严格布尔 `False`）、`trigger`（`passive_watch`/`mention`/`direct`）与发信人展示名 `sender_name`（剥离控制字符/bidi/方括号与引号防注入并限长），经 HTTP Bridge 与 `channel.sock` 透传写入 `origin`（仅显式旁听、有合法 `trigger` 或非空 `sender_name` 时写入，老载荷零噪音、SQLite Schema v8 零迁移）。
   - 在 `prompt_format.py` 清晰区分旁听消息与真 `@`：旁听消息在群备注之后、引用块/正文之前渲染 `[旁听消息 · 未@机器人，默认静默记录，仅需介入时再回复]`，底部元数据行自然追加 `trigger=passive_watch is_mention=false`（非空且异于 ID 时附加 `sender=...`），非旁听消息与既有 T30 输出保持 100% 逐字一致。

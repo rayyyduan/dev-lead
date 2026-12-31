@@ -69,10 +69,10 @@ _LAZY_HM_EXPORTS: frozenset[str] = frozenset({
 })
 
 FALLBACK_RECOVERY_RULES: list[str] = [
-    "2. 主对话按上下文噪音与耗时分流：已有结论直接回答，查状态（分支/HEAD/工作区是否干净/代理在线/本地配置）及点状低噪音极轻操作（已知精确路径的 1–2 个小文件速查、输出极短的单条 CLI 如 `git pull`/`sync now`/`plugin doctor`、更新状态或改配置几行）主对话直接做；高噪音读取（跨文件检索/全仓摸底/翻大段日志/看视频/根因深挖）、耗时刷屏操作（构建/全量测试/打包/模拟器操控与录屏）、正式写码与多任务并行（多文件开发/重构/写测试与文档/并发多线）及独立审查与验收复核必须委托子代理，仍走 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 双文件交付并仅回传简报。",
-    '3. 同一调查常规追问原因、证据与风险，优先 `send_message` 续问原代理；一旦进入新阶段（如写码/单测完成后转模拟器装包与 UI 录屏验证）、独立新任务、独立复核、原代理不可用或上下文明显偏长，基于已落盘 `reports/<id>.md` 新建干净短代理接力，避免把大量源码与截图堆进同一超长会话。恢复后首次续问前用 `manage_subagents(list)` 确认。派发边界明确的轻量活（查状态/搜代码与日志/按定稿小改/跑构建验证/模拟器回归自测 `qa-*`/代调 CLI 发 MR）显式传 `Model: "flash"`（或常规 `High`），QA 回归严格按「一单（或一端一单）一短代理」拆分，`swarm(action="add")` 必显式指定 `model`；其余深根因、核心业务改码或复杂架构走 `inherit`（拿不准不降档）；每次派发独立定档，不沿用惯性，`[flash]` 代理不承接升级后的深度追问（遇深另起 `inherit`），`inherit` 代理改完若上下文仍轻可直接 `send_message` 顺手收尾（如发 MR）。',
-    "4. 主对话只读 ≤8 行简报；派写码/重构子代理必带 `WHERE`（可写文件白名单）与 `DON'T`（明确禁区），写码详报附「改动审查三问」（对外接口与调用方是否已查 / 空值与边界是否覆盖 / 根治还是临时绕过，范围外技术债只记不改），且严禁子代理嵌套拉起常驻后台监听；子代理写 `reports/<id>.md` + ≤8 行 `reports/<id>.summary.md` 并只回简短结论；状态变更立即更新 `state.md`，派发时记录 `agent=<ID>`（降档代理标 `agent=<ID> [flash]`）与可选 `started:YYYY-MM-DD HH:MM`，任务清理时删除；恢复/接管/长时间静默唤醒时先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）再派新活。",
-    "5. 需要用户拍板时严禁在普通解答或异步汇报末尾顺嘴夹带二选一；必须按「一事一条」优先调 MCP `devlead_decision_open`（无 MCP 时回退 `core/cli.py decision create`，可用 `--opt` 且可省 `--decision-id` 自动分 `P#`）落盘拿到真实 `P#` 编号，再在回复中带 `P#` 编号列出选项（没带 `P#` 即视为漏记违规）；收到 `[拍板 ...]` 消息时精准执行并调 `devlead_decision_resolve`（或 `decision resolve`）结单。",
+    "2. 主对话轻重分流：已有结论直答，查状态与低噪音极轻活（1–2 个已知小文件、极短单条 CLI、改几行配置/状态）直做；高噪音读取、耗时刷屏构建测试/录屏、正式写码并行与独立复核一律委派子代理，走 `reports/<id>.md` + ≤8 行 `.summary.md` 双文件交付并只回简报。",
+    '3. 续问与定档：同查追问优先 `send_message` 续问原代理；换阶段（查因转写码/转录屏）、新任务、复核、失联或偏长则基于详报换短代理；恢复后先 `manage_subagents(list)`。轻量活（查状态/搜日志/小改/验证/`qa-*`/发 MR）显式 `Model: "flash"`，QA 一单一短代理，`swarm(action="add")` 必指定 `model`；深根因/核心改码/架构/复核走 `inherit`（拿不准不降档）；每次独立定档，`[flash]` 不接升级深追问。',
+    "4. 主对话只读 ≤8 行简报；写码/重构派单必带 `WHERE` 与 `DON'T`，详报附「改动审查三问」（接口与调用方 / 空值与边界 / 根治或绕过，范围外旧债只记不改），严禁子代理嵌套拉起常驻后台监听；变更即落盘，派发记 `agent=<ID>`（降档标 `[flash]`）；恢复/接管/久默先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）。",
+    "5. 拍板禁顺嘴夹带二选一；一事一条优先 MCP `devlead_decision_open`（回退 `core/cli.py decision create --opt ...`，省 `--decision-id` 自动分 `P#`）拿真实 `P#` 后再带 `P#` 列选项（无 `P#` 违规）；收 `[拍板 ...]` 精准执行并 `devlead_decision_resolve` 结单。",
 ]
 
 

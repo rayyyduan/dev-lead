@@ -65,7 +65,7 @@ python3 core/cli.py decision create \
 
 - **派单边界与禁嵌套监听**：派发写码或重构子代理时，prompt 必带 `WHERE`（可写文件/目录白名单）与 `DON'T`（明确禁区，范围外技术债只记不改）；严禁子代理嵌套拉起常驻后台监听（CI/定时监听统一由主对话异步登记）。
 - **双文件交付与改动审查三问**：每次派单约定子代理把完整分析、改动列表、**「改动审查三问」**（对外接口与调用方是否已查 / 空值与边界是否覆盖 / 根治还是临时绕过）与验证证据写入 `~/.local/share/dev-lead/<name>/reports/<id>.md`，收尾前写入 **≤ 8 行**的 `reports/<id>.summary.md`（结论、根因/改动、影响、验证级别、详报路径），并且**只向主对话回传这份简报**。
-- **独立审校**：`devlead_reviewer` 默认按「改动审查三问」进行清白视角审校，并支持指定异构模型交叉复核。
+- **独立审校与 1 轮收敛**：`devlead_reviewer` 默认按「改动审查三问」与「实证 Blocker 铁律」（`P0/P1` 必附 `file:line` 与复现/探针实证，禁凭 `P3 Nit` 或范围外旧债打回）进行清白视角审校，支持 `APPROVE` / `APPROVE_WITH_NITS`（1–3 处微调原代理补修后主控直验 Diff 收口，不强开 R2）/ `CHANGES_REQUESTED` / `BLOCKED`，2 轮封顶防拉锯，并支持指定异构模型交叉复核。
 - **诚实验证**：`TEST_VERIFIED` 表示静态检查、单测或集成测试通过；`RUNTIME_VERIFIED` 表示已在真实运行态核验通过（涉及界面与交互改动必须提供录屏或浏览器实拍等真实运行证据）。
 
 ### 5. 交付清理与活状态瘦身
@@ -167,7 +167,7 @@ python3 core/cli.py session handoff --lead work --dry-run   # 确认后去掉 --
 python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 --apply 真正归档
 ```
 
-同时，`plugins/dev-lead-panel/agents/` 内置了两份原生专职子代理定义（安装 Claude Code 时同步软链至 `~/.claude/agents/`）：`devlead_scout` 专职只读检索、日志排查与根因定位；`devlead_reviewer` 专职独立代码审查（默认核查「改动审查三问」，支持异构模型复核）、测试缺口核查与诚实验证复核，均已固化 `reports/<id>.md` + ≤ 8 行 `reports/<id>.summary.md` 双文件交付协议。
+同时，`plugins/dev-lead-panel/agents/` 内置了三份原生专职子代理定义（安装 Claude Code 时同步软链至 `~/.claude/agents/`）：`devlead_scout` 专职只读检索、日志排查与根因定位；`devlead_worker` 专职代码实现与重构（固化 `WHERE`/`DON'T`、先查复用、「改动审查三问」与安全禁区）；`devlead_reviewer` 专职独立代码审查（内置实证 Blocker 铁律、`APPROVE_WITH_NITS`、1–2 轮收敛封顶与异构模型复核），均已固化 `reports/<id>.md` + ≤ 8 行 `reports/<id>.summary.md` 双文件交付协议。规范文档同步拆分为极薄常驻 `skills/dev-lead/SKILL.md` 与 4 份按需 `references/*.md` 卡片，并可通过 `core/cli.py doctor` 查看启动 `contextBill` Token 账单。
 
 ## 微内核插件体系与内置 13 个插件
 

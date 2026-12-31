@@ -575,19 +575,17 @@ def _cmd_policy(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    from .context_bill import build_context_bill
     from .plugins.doctor import doctor_plugins
     from .service import query_service_status
     from core.utils import (
-        KERNEL_VERSION,
-        MIN_READER_SCHEMA_VERSION,
-        SCHEMA_VERSION,
-        collect_harness_specs,
-        db_path_for,
-        now_ms,
+        KERNEL_VERSION, MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION,
+        collect_harness_specs, db_path_for, now_ms,
     )
 
     plugin_report = doctor_plugins(home)
     svc_status = query_service_status(home, socket_path=getattr(args, "socket", None))
+    context_bill = build_context_bill(home)
 
     install_meta: dict[str, Any] = {}
     meta_path = home / ".install-meta.json"
@@ -635,13 +633,14 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         f"UDS 服务{svc_label}，"
         f"通信中心（{comm_status['onlineRuntimes']} 在线 runtime / {comm_status['channels']} 通道 / {comm_status['bindings']} 绑定 / "
         f"{comm_status['pendingDeliveries']} 待投递 / {comm_status['unknownDeliveries']} unknown / {bridge_name} {bridge_label}），"
-        f"已识别 {len(harnesses)} 端能力台账，{plugin_report.get('summary', '')}"
+        f"已识别 {len(harnesses)} 端能力台账，{context_bill['summary']}，{plugin_report.get('summary', '')}"
     )
     return {
         "ok": True,
         "healthy": overall_healthy,
         "summary": summary,
         "harnesses": harnesses,
+        "contextBill": context_bill,
         "database": {
             "path": str(db_path),
             "exists": db_path.is_file(),

@@ -60,7 +60,7 @@ cd dev-lead
 |---|---|---|
 | 规范 Skill | `~/.agents/skills/dev-lead`（并按选定/检测结果软链至 `~/.claude`、`~/.cursor`、`~/.codex`、`~/.codebuddy` 的 `skills/dev-lead`） | 软链至仓库 `skills/dev-lead` |
 | Antigravity Hook & MCP | `~/.gemini/config/hooks.json` + `~/.gemini/config/mcp_config.json` | 仅写入 `"dev-lead"` 键（Hook + `mcpServers["dev-lead"]`），原有机型与其他 MCP 服务器原封不动 |
-| Claude Code Hook、MCP & Agents | `~/.claude/settings.json` + `~/.claude.json` + `~/.claude/agents/devlead_*.md` | 无损追加 Hook、仅管理 `mcpServers["dev-lead"]` 并软链 `devlead_scout.md`/`devlead_reviewer.md`（卸载仅删 `devlead_*`） |
+| Claude Code Hook、MCP & Agents | `~/.claude/settings.json` + `~/.claude.json` + `~/.claude/agents/devlead_*.md` | 无损追加 Hook、仅管理 `mcpServers["dev-lead"]` 并软链 `devlead_{scout,worker,reviewer}.md`（卸载仅删 `devlead_*`） |
 | Cursor Hook & MCP | `~/.cursor/hooks.json` + `~/.cursor/mcp.json` | 无损追加 Hook 并仅管理 `mcpServers["dev-lead"]` |
 | Codex Hook | `~/.codex/hooks.json`（支持 `CODEX_HOME` 覆写） | 无损追加 `hooks` 数组（`UserPromptSubmit` / `SessionStart[compact]` / 仅匹配写/Shell/子代理工具的 `PreToolUse`，附 `--harness codex`；自动清理旧版 `"dev-lead"` 遗留键；交互端首次触发需确认信任 Hook，无头自动化 `codex exec` 可按需传 `--dangerously-bypass-hook-trust`） |
 | Antigravity Sidecar 插件 | `~/.gemini/config/plugins/dev-lead-panel/` | 选择 Antigravity 时复制（或 `--link-plugin` 软链） |
@@ -70,9 +70,10 @@ cd dev-lead
 
 安装完成后，打开你常用的 AI 客户端，按下面四步就能跑通第一个完整闭环。
 
-### 第 1 步：启动你的第一个大管家
+### 第 1 步：对话式初始化或带短名启动首个大管家
 
-在新对话里发送带短名的启动指令：
+- **零废话对话式建档（推荐）**：本机尚无实例时直接发 `/dev-lead`，Hook 会引导 Agent 按需读取 `skills/dev-lead/references/setup-guide.md`，静默探测当前 Git 仓库、分支、已装客户端与 `doctor` 状态，输出 **1 屏默认确认单**，回复 `OK` 一键完成建档。
+- **直接带短名启动**：也可以在新对话里直接发送带短名的启动指令：
 
 ```text
 /dev-lead daily-bugs
