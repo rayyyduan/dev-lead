@@ -1659,7 +1659,7 @@ class TestReviewFixRegressions(unittest.TestCase):
                 )
                 self.assertTrue(ing.ok)
 
-                # Reply via MessageCenter -> PluginChannelDeliverer -> builtin.wecom-notifier subprocess -> /v1/send/report
+                # Reply via MessageCenter -> PluginChannelDeliverer -> builtin.wecom-notifier subprocess -> /v1/channels/reply
                 rep = center.reply(
                     ADMIN,
                     ReplyRequest(request_id=ing.correlation_id, text="插件链路已把回复发回原群"),
@@ -1668,9 +1668,11 @@ class TestReviewFixRegressions(unittest.TestCase):
                 self.assertTrue(rep.ok)
                 self.assertEqual(rep.state, "accepted")
                 self.assertEqual(len(received), 1)
-                self.assertEqual(received[0]["path"], "/v1/send/report")
-                self.assertEqual(received[0]["body"]["chatid"], "wrGroupPlugin001")
-                self.assertIn("插件链路已把回复发回原群", received[0]["body"]["markdown"])
+                self.assertEqual(received[0]["path"], "/v1/channels/reply")
+                self.assertEqual(received[0]["body"]["chat_id"], "wrGroupPlugin001")
+                self.assertEqual(received[0]["body"]["inbound_message_id"], "wx-grp-e2e-in-1")
+                self.assertTrue(received[0]["body"]["done"])
+                self.assertIn("插件链路已把回复发回原群", received[0]["body"]["content"]["text"])
         finally:
             stub.shutdown()
             stub.server_close()

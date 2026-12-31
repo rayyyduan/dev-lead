@@ -20,6 +20,7 @@ from core.store import get_instance
 from core.store_comms import append_event, get_session_binding
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
+from .channel_port import enrich_reply_outbound_route
 from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDeliverer
 from .inbound_context import build_inbound_envelope_docs, is_passive_inbound, prepare_inbound_event
 from .models import (
@@ -504,7 +505,7 @@ class MessageCenter:
                         payload_hash=reply_hash, reply_policy="no_reply", hop=original.hop, created_at_ms=ts,
                     ),
                 )
-                out_route = {**reply_route, "fromLead": expected_lead}
+                out_route = enrich_reply_outbound_route({**reply_route, "fromLead": expected_lead}, original, orig_delivery)
                 if not str(out_route.get("destination") or "").strip():
                     fallback_dest = str(out_route.get("conversationId") or "").strip()
                     if fallback_dest:

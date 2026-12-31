@@ -23,6 +23,13 @@ _BIN_DIR = str(Path(__file__).resolve().parent)
 if _BIN_DIR not in sys.path:
     sys.path.insert(0, _BIN_DIR)
 
+from channel_ops import (  # noqa: E402
+    CHANNEL_CAPABILITIES,
+    handle_channel_describe,
+    handle_channel_reply,
+    handle_channel_send,
+    handle_channel_update,
+)
 from formatting import (  # noqa: E402
     DEFAULT_MAX_BYTES,
     HARD_MAX_BYTES,
@@ -35,17 +42,11 @@ from ipc import (  # noqa: E402
     is_wecom_disabled_by_env,
     load_wecom_config,
     post_wecom_report,
-    probe_wecom_ipc_config,
     redact_secret,
     resolve_config_path,
     resolve_ipc_url,
 )
 
-CHANNEL_CAPABILITIES: tuple[str, ...] = (
-    "inbound.text",
-    "outbound.markdown",
-    "outbound.owner",
-)
 _MAX_CHATID_LEN = 256
 
 
@@ -146,29 +147,7 @@ def _build_notifier_dedupe_key(op: str, payload: dict[str, Any], events: list[di
 
 
 def _handle_channel_describe(config: dict[str, Any]) -> dict[str, Any]:
-    probe = probe_wecom_ipc_config(config)
-    return {
-        "protocolVersion": "1.0",
-        "ok": True,
-        "result": {
-            "provider": "wecom",
-            "channelType": "wecom",
-            "protocol": "channel.v1",
-            "ingress": "external_gateway",
-            "egress": "subprocess_stdio",
-            "ready": bool(probe["ready"]),
-            "reason": str(probe["reason"]),
-            "capabilities": list(CHANNEL_CAPABILITIES),
-            "limits": {
-                "maxBytes": HARD_MAX_BYTES,
-                "defaultMaxBytes": DEFAULT_MAX_BYTES,
-            },
-            "transport": {
-                "kind": "wecom_ipc",
-                "loopbackOnly": True,
-            },
-        },
-    }
+    return handle_channel_describe(config)
 
 
 def _handle_channel_deliver(req: dict[str, Any], config: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -326,6 +305,12 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
     if op == "channel.describe":
         return _handle_channel_describe(config)
+    if op == "channel.send":
+        return handle_channel_send(req, config, payload)
+    if op == "channel.reply":
+        return handle_channel_reply(req, config, payload)
+    if op == "channel.update":
+        return handle_channel_update(req, config, payload)
     if op == "channel.deliver":
         return _handle_channel_deliver(req, config, payload)
     if op in ("notifier.deliver", "panel.action"):

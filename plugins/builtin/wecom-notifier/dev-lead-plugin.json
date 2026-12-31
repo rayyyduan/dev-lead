@@ -42,6 +42,11 @@
           "outbound.markdown",
           "outbound.owner"
         ],
+        "portCapabilities": {
+          "update": true,
+          "get_messages": true,
+          "card": true
+        },
         "inboundDir": "wecom-inbound",
         "httpBridge": {
           "bridgeFilename": "wecom-bridge.json",

@@ -31,9 +31,11 @@ _BEARER_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"',;]+")
 class IpcError(RuntimeError):
     """Structured IPC transport/config error with machine-readable error code."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, status_code: int | None = None, remote_code: str = "") -> None:
         super().__init__(message)
         self.code = code
+        self.status_code = status_code
+        self.remote_code = str(remote_code or "").strip()
 
 
 def redact_secret(text: str, secret: str = "") -> str:
@@ -133,45 +135,62 @@ def probe_wecom_ipc_config(config: dict[str, Any]) -> dict[str, Any]:
     return {"ready": True, "reason": ""}
 
 
-def post_wecom_report(
+def derive_ipc_base_url(raw_url: str) -> str:
+    """Derive validated loopback origin (`scheme://host[:port]`) from any IPC URL."""
+    safe_url = validate_and_normalize_ipc_url(raw_url)
+    parsed = urllib.parse.urlparse(safe_url)
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def build_ipc_endpoint_url(base_or_ipc_url: str, path: str) -> str:
+    """Combine a validated loopback origin with an API path (e.g. `/v1/channels/send`)."""
+    clean_path = str(path or "").strip()
+    if not clean_path.startswith("/"):
+        raise IpcError("INVALID_IPC_URL", f"企微 IPC 路径必须以 '/' 开头：{path!r}")
+    origin = derive_ipc_base_url(base_or_ipc_url)
+    return validate_and_normalize_ipc_url(f"{origin}{clean_path}")
+
+
+def _send_ipc_request(
     url: str,
+    method: str,
     ipc_token: str,
-    body: dict[str, Any],
     *,
-    chatid: str | None = None,
+    payload: dict[str, Any] | None = None,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    max_response_bytes: int = 65536,
 ) -> tuple[int, dict[str, Any]]:
     safe_url = validate_and_normalize_ipc_url(url)
-    payload = dict(body)
-    effective_chatid = chatid if chatid is not None else payload.get("chatid")
-    if effective_chatid is not None:
-        clean_cid = str(effective_chatid).strip()
-        if clean_cid:
-            payload["chatid"] = clean_cid
-        else:
-            payload.pop("chatid", None)
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
-        "Content-Type": "application/json; charset=utf-8",
         "Authorization": f"Bearer {ipc_token}",
         "User-Agent": "dev-lead-wecom-notifier/1.1",
     }
-    req = urllib.request.Request(safe_url, data=data, headers=headers, method="POST")
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(safe_url, data=data, headers=headers, method=method)
     # Bypass system HTTP(S) proxy so local loopback IPC traffic is never hijacked.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(req, timeout=timeout_sec) as resp:
-            status, raw_resp = int(getattr(resp, "status", 200)), resp.read(4096)
+            status, raw_resp = int(getattr(resp, "status", 200)), resp.read(max_response_bytes)
     except urllib.error.HTTPError as exc:
+        raw_err = ""
+        remote_code = ""
         try:
-            err_body = exc.read(256).decode("utf-8", errors="replace").strip()
+            raw_err = exc.read(1024).decode("utf-8", errors="replace").strip()
+            parsed_err = json.loads(raw_err) if raw_err.startswith("{") else None
+            if isinstance(parsed_err, dict):
+                remote_code = str(parsed_err.get("code") or parsed_err.get("error_code") or "").strip()
         except Exception:
-            err_body = ""
+            pass
+        err_body = raw_err[:256]
         detail = redact_secret(
             f"wb-wecom IPC 返回 HTTP {exc.code}" + (f"：{err_body}" if err_body else ""),
             ipc_token,
         )
-        raise IpcError(f"HTTP_{exc.code}", detail) from exc
+        raise IpcError(f"HTTP_{exc.code}", detail, status_code=int(exc.code), remote_code=remote_code) from exc
     except (TimeoutError, socket.timeout) as exc:
         raise IpcError("IPC_TIMEOUT", redact_secret(f"连接 wb-wecom IPC 超时（{timeout_sec}s）", ipc_token)) from exc
     except (urllib.error.URLError, OSError) as exc:
@@ -181,9 +200,51 @@ def post_wecom_report(
         raise IpcError("IPC_UNREACHABLE", redact_secret(f"无法连接 wb-wecom IPC：{reason}", ipc_token)) from exc
 
     if not (200 <= status < 300):
-        raise IpcError(f"HTTP_{status}", f"wb-wecom IPC 返回非 2xx 状态码：{status}")
+        raise IpcError(f"HTTP_{status}", f"wb-wecom IPC 返回非 2xx 状态码：{status}", status_code=status)
     try:
         parsed = json.loads(raw_resp.decode("utf-8")) if raw_resp.strip() else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         parsed = {}
     return status, parsed if isinstance(parsed, dict) else {}
+
+
+def post_ipc_json(
+    base_url: str,
+    path: str,
+    token: str,
+    payload: dict[str, Any],
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+) -> tuple[int, dict[str, Any]]:
+    """POST JSON payload to a loopback `wb-wecom` IPC endpoint."""
+    url = build_ipc_endpoint_url(base_url, path)
+    return _send_ipc_request(url, "POST", token, payload=payload, timeout_sec=timeout_sec)
+
+
+def get_ipc_json(
+    base_url: str,
+    path: str,
+    token: str,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+) -> tuple[int, dict[str, Any]]:
+    """GET JSON response from a loopback `wb-wecom` IPC endpoint."""
+    url = build_ipc_endpoint_url(base_url, path)
+    return _send_ipc_request(url, "GET", token, payload=None, timeout_sec=timeout_sec)
+
+
+def post_wecom_report(
+    url: str,
+    ipc_token: str,
+    body: dict[str, Any],
+    *,
+    chatid: str | None = None,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+) -> tuple[int, dict[str, Any]]:
+    payload = dict(body)
+    effective_chatid = chatid if chatid is not None else payload.get("chatid")
+    if effective_chatid is not None:
+        clean_cid = str(effective_chatid).strip()
+        if clean_cid:
+            payload["chatid"] = clean_cid
+        else:
+            payload.pop("chatid", None)
+    return _send_ipc_request(url, "POST", ipc_token, payload=payload, timeout_sec=timeout_sec, max_response_bytes=4096)

@@ -20,6 +20,11 @@ from core.schema import tx
 from core.store import get_instance
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
+from .channel_port import (
+    ChannelDeliveryReceipt, ChannelPortActionHandler, build_channel_destination,
+    deliver_outbound_via_port, emit_placeholder_frame, finalize_failed_placeholder,
+    merge_channel_plugin_config as _merge_channel_plugin_config,
+)
 from .inbound_context import is_passive_inbound
 from .models import (
     DEFAULT_DELIVERY_TTL_MS, ERR_BINDING_REVOKED, ERR_BUDGET_EXCEEDED, ERR_CHANNEL_NOT_FOUND,
@@ -41,16 +46,6 @@ DEFAULT_INVOCATION_TTL_MS = 10 * 60 * 1000
 DEFAULT_IDLE_GRACE_MS = 30_000
 
 
-@dataclass(frozen=True)
-class ChannelDeliveryReceipt:
-    ok: bool
-    state: str = "completed"  # completed | accepted | retry_wait | unknown | failed
-    provider_message_id: str | None = None
-    error_code: str = ""
-    error: str = ""
-    retry_after_ms: int | None = None
-
-
 @runtime_checkable
 class ChannelDeliverer(Protocol):
     """Pluggable outbound channel adapter (`channel.v1` / notifier / custom)."""
@@ -64,52 +59,6 @@ class ChannelDeliverer(Protocol):
 CustomChannelHandler = Callable[[Channel, Delivery, Envelope, dict[str, Any]], ChannelDeliveryReceipt]
 StructuredCompletionCallback = Callable[[sqlite3.Connection, Invocation, Delivery, Envelope, SubmissionReceipt], None]
 
-_INTERNAL_CHANNEL_CONFIG_KEYS = frozenset({"dedicated", "botId", "selfSenderIds", "allowedBotIds", "conversations"})
-
-
-def _merge_channel_plugin_config(record: dict[str, Any], channel_config: Any) -> dict[str, Any]:
-    """Safely overlay schema-allowed non-empty channel config keys onto plugin record config."""
-    if not isinstance(channel_config, dict) or not channel_config:
-        return record
-    base_cfg = dict(record.get("config") or {}) if isinstance(record.get("config"), dict) else {}
-    manifest = record.get("manifest") if isinstance(record.get("manifest"), dict) else {}
-    schema = manifest.get("configSchema") if isinstance(manifest.get("configSchema"), dict) else {}
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    allowed_keys = set(props.keys()) if props else None
-
-    merged = dict(base_cfg)
-    changed = False
-    for key, val in channel_config.items():
-        if allowed_keys is not None:
-            if key not in allowed_keys:
-                continue
-        elif key in _INTERNAL_CHANNEL_CONFIG_KEYS:
-            continue
-        if val is None or (isinstance(val, str) and not val.strip()):
-            continue
-        merged[key] = val
-        changed = True
-    return {**record, "config": merged} if changed else record
-
-
-def build_channel_destination(route: dict[str, Any]) -> dict[str, Any]:
-    """Build canonical `channel.deliver` destination preserving group/single chat routing."""
-    conv_id = str(route.get("destination") or "").strip() or str(route.get("conversationId") or "").strip()
-    recipient_id = str(route.get("recipientId") or "").strip()
-    dest: dict[str, Any] = {
-        "conversationId": conv_id,
-        "recipientId": recipient_id,
-        "replyToExternalId": route.get("replyToExternalId"),
-    }
-    if conv_id:
-        dest["chatId"] = conv_id
-    chat_type = str(route.get("chatType") or route.get("chattype") or "").strip().lower()
-    conv_type = str(route.get("conversationType") or "").strip().lower()
-    eff_type = chat_type or (conv_type if conv_type in ("group", "single") else "")
-    if eff_type:
-        dest["chatType"] = eff_type
-    return dest
-
 
 class PluginChannelDeliverer:
     """Default outbound deliverer delegating to registered handlers or `channel.v1`/notifier plugins."""
@@ -117,6 +66,7 @@ class PluginChannelDeliverer:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._handlers: dict[str, CustomChannelHandler] = {}
+        self._port_handlers: dict[str, ChannelPortActionHandler] = {}
 
     def register_handler(self, channel_or_plugin_id: str, handler: CustomChannelHandler) -> None:
         with self._lock:
@@ -125,6 +75,22 @@ class PluginChannelDeliverer:
     def unregister_handler(self, channel_or_plugin_id: str) -> None:
         with self._lock:
             self._handlers.pop(str(channel_or_plugin_id).strip(), None)
+
+    def register_port_handler(self, channel_or_plugin_id: str, handler: ChannelPortActionHandler) -> None:
+        with self._lock:
+            self._port_handlers[str(channel_or_plugin_id).strip()] = handler
+
+    def unregister_port_handler(self, channel_or_plugin_id: str) -> None:
+        with self._lock:
+            self._port_handlers.pop(str(channel_or_plugin_id).strip(), None)
+
+    def get_port_handler(self, channel: Channel) -> ChannelPortActionHandler | None:
+        with self._lock:
+            return self._port_handlers.get(channel.channel_id) or self._port_handlers.get(channel.plugin_id)
+
+    def has_legacy_handler(self, channel: Channel) -> bool:
+        with self._lock:
+            return bool(self._handlers.get(channel.channel_id) or self._handlers.get(channel.plugin_id))
 
     def _deliver_with_plugin_record(
         self, conn: sqlite3.Connection, home: Path, record: dict[str, Any], channel: Channel,
@@ -136,38 +102,32 @@ class PluginChannelDeliverer:
         compat = manifest.get("compatibility") or {}
         all_caps = set(compat.get("requiredCapabilities") or ()) | set(compat.get("optionalCapabilities") or ())
         supports_channel_v1 = bool((manifest.get("contributes") or {}).get("channels")) or ("channel.v1" in all_caps)
-        text = str((envelope.content or {}).get("text") or "").strip()
-        title = str((envelope.content or {}).get("title") or "").strip()
         eff_record = _merge_channel_plugin_config(record, channel.config)
 
+        if supports_channel_v1:
+            return deliver_outbound_via_port(
+                conn, home, eff_record, channel, delivery, envelope, route,
+                action_handler=self.get_port_handler(channel),
+            )
+
+        text = str((envelope.content or {}).get("text") or "").strip()
+        title = str((envelope.content or {}).get("title") or "").strip()
         try:
-            if supports_channel_v1:
-                out = run_subprocess_stdio(
-                    conn, home, eff_record, operation="channel.deliver", apply_effects=False,
-                    payload={
-                        "channelId": channel.channel_id, "accountRef": channel.account_ref,
-                        "deliveryId": delivery.delivery_id, "idempotencyKey": delivery.delivery_id,
-                        "source": str(route.get("source") or "dev-lead-channel"),
-                        "destination": build_channel_destination(route),
-                        "content": {"type": "markdown", "text": text, "title": title},
-                    },
-                )
-            else:
-                out = run_subprocess_stdio(
-                    conn, home, eff_record, operation="notifier.deliver", apply_effects=False,
-                    payload={
-                        "batchId": delivery.delivery_id,
-                        "events": [{
-                            "id": delivery.delivery_id,
-                            "leadName": str(route.get("fromLead") or envelope.sender_endpoint.removeprefix("lead:")),
-                            "eventType": envelope.kind,
-                            "payload": {
-                                "title": title or f"回复（{envelope.correlation_id}）",
-                                "message": text, "requestId": envelope.correlation_id,
-                            },
-                        }],
-                    },
-                )
+            out = run_subprocess_stdio(
+                conn, home, eff_record, operation="notifier.deliver", apply_effects=False,
+                payload={
+                    "batchId": delivery.delivery_id,
+                    "events": [{
+                        "id": delivery.delivery_id,
+                        "leadName": str(route.get("fromLead") or envelope.sender_endpoint.removeprefix("lead:")),
+                        "eventType": envelope.kind,
+                        "payload": {
+                            "title": title or f"回复（{envelope.correlation_id}）",
+                            "message": text, "requestId": envelope.correlation_id,
+                        },
+                    }],
+                },
+            )
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
             return ChannelDeliveryReceipt(ok=False, state="unknown", error_code="CHANNEL_TIMEOUT", error=str(exc))
         except Exception as exc:
@@ -196,8 +156,13 @@ class PluginChannelDeliverer:
     ) -> ChannelDeliveryReceipt:
         with self._lock:
             handler = self._handlers.get(channel.channel_id) or self._handlers.get(channel.plugin_id)
+            port_handler = self._port_handlers.get(channel.channel_id) or self._port_handlers.get(channel.plugin_id)
         if handler is not None:
             return handler(channel, delivery, envelope, route)
+        if port_handler is not None:
+            return deliver_outbound_via_port(
+                conn, home, None, channel, delivery, envelope, route, action_handler=port_handler,
+            )
 
         from runtime.plugins.store import get_plugin_record
 
@@ -444,6 +409,7 @@ class MessageDispatcher:
                     conn, delivery.delivery_id, expected_states=("submitted",), target_state="accepted",
                     claimed_by=worker_id, claim_epoch=delivery.claim_epoch, now_ms_val=ts,
                 )
+            emit_placeholder_frame(conn, self.home, delivery, envelope, deliverer=self.channel_deliverer, now_ms_val=ts)
             return {"deliveryId": delivery.delivery_id, "invocationId": inv.invocation_id, "dispatched": True, "state": "accepted"}
 
         if receipt.state == "unknown":
@@ -553,6 +519,7 @@ class MessageDispatcher:
             revoke_worker_session(conn, inv.invocation_id)
             if delivery.state in ("unknown", "submitted", "accepted"):
                 transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="failed", last_error_code=err_code, now_ms_val=ts)
+        finalize_failed_placeholder(conn, self.home, delivery, err_code=err_code, deliverer=self.channel_deliverer, now_ms_val=ts)
 
     def _reconcile_passive_hook_inv(self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int) -> int:
         env = get_message(conn, delivery.message_id)
