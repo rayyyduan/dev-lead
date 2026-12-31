@@ -19,18 +19,73 @@ from .models import (
 )
 
 MAX_QUOTE_TEXT_LEN, MAX_LABEL_LEN, MAX_NOTES_LEN = 500, 80, 240
-MAX_QUOTE_ATTACHMENTS, MAX_QUOTE_SENDER_LEN = 8, 64
+MAX_QUOTE_ATTACHMENTS, MAX_QUOTE_SENDER_LEN, MAX_SENDER_NAME_LEN = 8, 64, 64
 
 _QUOTE_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 _LINE_SEP_RE = re.compile(r"\r\n|[\r\n\u2028\u2029\x85]")
 _UNSAFE_SINGLE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _UNSAFE_MULTI_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_SENDER_NAME_STRIP_RE = re.compile(r'[\[\]"`]+')
 _MATCH_CONV_TYPE_ALIASES: dict[str, str] = {
     "direct": "direct", "single": "direct", "group": "group", "channel": "channel", "thread": "thread", "*": "*",
 }
 _QUOTE_MEDIA_LABELS: dict[str, str] = {
     "image": "[图片]", "file": "[文件]", "video": "[视频]", "voice": "[语音]", "location": "[位置]", "link": "[链接]",
 }
+VALID_INBOUND_TRIGGERS: frozenset[str] = frozenset({"passive_watch", "mention", "direct"})
+
+
+def parse_inbound_trigger(raw_trigger: Any = None, raw_is_mention: Any = None) -> tuple[str, bool]:
+    """Normalize optional inbound `(trigger, is_mention)` with strict bool typing and backward-compatible defaults."""
+    norm_trigger = raw_trigger.strip().lower() if isinstance(raw_trigger, str) else ""
+    if norm_trigger not in VALID_INBOUND_TRIGGERS:
+        norm_trigger = ""
+    if raw_is_mention is False or norm_trigger == "passive_watch":
+        return "passive_watch", False
+    return norm_trigger, True
+
+
+def extract_inbound_trigger(primary: dict[str, Any] | None, fallback: dict[str, Any] | None = None) -> tuple[str, bool]:
+    """Extract and normalize `(trigger, is_mention)` from primary payload and optional fallback metadata."""
+    raw_is_mention: Any = None
+    raw_trigger: str = ""
+    for src in (primary, fallback):
+        if not isinstance(src, dict):
+            continue
+        for mk in ("is_mention", "isMention"):
+            if mk in src:
+                val = src.get(mk)
+                if val is False:
+                    raw_is_mention = False
+                elif raw_is_mention is None:
+                    raw_is_mention = val
+        if "trigger" in src:
+            tv = src.get("trigger")
+            cand = tv.strip().lower() if isinstance(tv, str) else ""
+            if cand in VALID_INBOUND_TRIGGERS and (not raw_trigger or cand == "passive_watch"):
+                raw_trigger = cand
+    return parse_inbound_trigger(raw_trigger, raw_is_mention)
+
+
+def is_passive_event(event: InboundEvent) -> bool:
+    """Return True when an `InboundEvent` represents a passive-watch (non-mention) inbound message."""
+    top: dict[str, Any] = {}
+    if event.is_mention is not None:
+        top["is_mention"] = event.is_mention
+    if isinstance(event.trigger, str) and event.trigger.strip():
+        top["trigger"] = event.trigger
+    meta = event.metadata if isinstance(event.metadata, dict) else None
+    _, is_mention = extract_inbound_trigger(top, meta)
+    return not is_mention
+
+
+def is_passive_inbound(envelope: Any) -> bool:
+    """Return True when an `Envelope` represents a passive-watch inbound message (checks origin then metadata)."""
+    origin = getattr(envelope, "origin", None)
+    content = getattr(envelope, "content", None)
+    meta = content.get("metadata") if isinstance(content, dict) and isinstance(content.get("metadata"), dict) else None
+    _, is_mention = extract_inbound_trigger(origin if isinstance(origin, dict) else None, meta)
+    return not is_mention
 
 
 def _strip_ctrl_single_line(raw: Any, *, max_len: int) -> str:
@@ -63,6 +118,11 @@ def sanitize_conversation_label(raw: Any) -> str:
 def sanitize_conversation_notes(raw: Any) -> str:
     """Fail-Safe sanitize optional conversation notes/instructions (single-line, bounded)."""
     return _strip_ctrl_single_line(raw, max_len=MAX_NOTES_LEN)
+
+
+def sanitize_sender_name(raw: Any) -> str:
+    """Fail-Safe sanitize an optional sender display name (single-line, bounded, no bracket/quote injection)."""
+    return _strip_ctrl_single_line(_SENDER_NAME_STRIP_RE.sub("", raw), max_len=MAX_SENDER_NAME_LEN) if isinstance(raw, str) else ""
 
 
 def normalize_conversation_type_token(raw: Any) -> str:
@@ -324,9 +384,25 @@ def prepare_inbound_event(event: InboundEvent) -> tuple[InboundEvent, str]:
     top_q_atts = [a for a in attachments if a.get("from_quote") is True]
     norm_quote = normalize_inbound_quote(event.quote if event.quote is not None else meta.get("quote"), fallback_attachments=top_q_atts or None)
     norm_label = sanitize_conversation_label(event.conversation_label or meta.get("conversationLabel") or meta.get("conversation_label"))
+    norm_sender_name = sanitize_sender_name(event.sender_name or meta.get("senderName") or meta.get("sender_name"))
+    top_trigger_src: dict[str, Any] = {}
+    if event.is_mention is not None:
+        top_trigger_src["is_mention"] = event.is_mention
+    if isinstance(event.trigger, str) and event.trigger.strip():
+        top_trigger_src["trigger"] = event.trigger
+    norm_trigger, norm_is_mention = extract_inbound_trigger(top_trigger_src, meta)
     meta["is_owner"], meta["from_userid"] = is_owner, sender_id
-    meta.pop("isOwner", None)
-    meta.pop("quote", None)
+    for stale_k in ("isOwner", "isMention", "senderName", "quote"):
+        meta.pop(stale_k, None)
+    if norm_sender_name:
+        meta["sender_name"] = norm_sender_name
+    else:
+        meta.pop("sender_name", None)
+    if not norm_is_mention or norm_trigger:
+        meta["is_mention"], meta["trigger"] = norm_is_mention, norm_trigger
+    else:
+        meta.pop("is_mention", None)
+        meta.pop("trigger", None)
     if attachments:
         meta["attachments"] = attachments
     else:
@@ -338,7 +414,8 @@ def prepare_inbound_event(event: InboundEvent) -> tuple[InboundEvent, str]:
         reply_to_external_id=sanitize_inbound_id(event.reply_to_external_id, field="reply_to_external_id") or None,
         event_type=event.event_type, account_id=event.account_id, explicit_lead=event.explicit_lead,
         timestamp_ms=event.timestamp_ms, metadata=meta, is_owner=is_owner, attachments=tuple(attachments),
-        quote=norm_quote, conversation_label=norm_label,
+        quote=norm_quote, conversation_label=norm_label, is_mention=norm_is_mention, trigger=norm_trigger,
+        sender_name=norm_sender_name,
     ), chat_type
 
 
@@ -374,13 +451,21 @@ def build_inbound_envelope_docs(
         origin_doc["conversationLabel"] = eff_label
     if eff_notes:
         origin_doc["conversationNotes"] = eff_notes
+    if norm_event.sender_name:
+        origin_doc["senderName"] = norm_event.sender_name
+    norm_trigger, norm_is_mention = parse_inbound_trigger(norm_event.trigger, norm_event.is_mention)
+    if not norm_is_mention or norm_trigger:
+        origin_doc["isMention"] = norm_is_mention
+        origin_doc["trigger"] = norm_trigger
     return content, origin_doc, reply_route
 
 
 __all__ = [
-    "MAX_LABEL_LEN", "MAX_NOTES_LEN", "MAX_QUOTE_TEXT_LEN",
-    "binding_matches_inbound", "build_inbound_envelope_docs", "has_explicit_conversation_id",
+    "MAX_LABEL_LEN", "MAX_NOTES_LEN", "MAX_QUOTE_TEXT_LEN", "MAX_SENDER_NAME_LEN", "VALID_INBOUND_TRIGGERS",
+    "binding_matches_inbound", "build_inbound_envelope_docs", "extract_inbound_trigger",
+    "has_explicit_conversation_id", "is_passive_event", "is_passive_inbound",
     "lookup_channel_conversation_meta", "merge_channel_conversation_meta", "normalize_conversation_type_token",
-    "normalize_inbound_quote", "prepare_inbound_event", "resolve_conversation_context",
-    "sanitize_conversation_label", "sanitize_conversation_notes", "set_channel_conversation_meta",
+    "normalize_inbound_quote", "parse_inbound_trigger", "prepare_inbound_event", "resolve_conversation_context",
+    "sanitize_conversation_label", "sanitize_conversation_notes", "sanitize_sender_name",
+    "set_channel_conversation_meta",
 ]

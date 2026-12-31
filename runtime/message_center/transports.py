@@ -37,7 +37,7 @@ from .http_bridge import (
     is_safe_bridge_filename,
     resolve_default_http_bridge,
 )
-from .inbound_context import normalize_inbound_quote, sanitize_conversation_label
+from .inbound_context import extract_inbound_trigger, normalize_inbound_quote, sanitize_conversation_label, sanitize_sender_name
 from .models import (
     ERR_FORBIDDEN_ACTOR, ERR_INVALID_MESSAGE, ERR_PAYLOAD_TOO_LARGE, ERR_UNAUTHORIZED, MAX_FRAME_BYTES,
     ActorContext, InboundEvent, extract_is_owner_flag, normalize_chat_type, normalize_inbound_attachments,
@@ -679,6 +679,8 @@ class MessageCenterTransportServer:
                             ev_meta.pop("attachments", None)
                         raw_quote = ev.get("quote") if "quote" in ev else (content.get("quote") if "quote" in content else ev_meta.get("quote"))
                         raw_label = ev.get("conversationLabel") if "conversationLabel" in ev else (ev.get("conversation_label") if "conversation_label" in ev else (ev_meta.get("conversationLabel") or ev_meta.get("conversation_label")))
+                        raw_sender_name = ev.get("senderName") if "senderName" in ev else (ev.get("sender_name") if "sender_name" in ev else (ev_meta.get("senderName") or ev_meta.get("sender_name")))
+                        ev_trigger, ev_is_mention = extract_inbound_trigger(ev, ev_meta)
                         top_q_atts = [a for a in ev_attachments if a.get("from_quote") is True]
                         inbound = InboundEvent(
                             channel_id=authed_channel_id, external_message_id=sanitize_inbound_id(ev.get("externalMessageId"), field="externalMessageId"),
@@ -692,6 +694,7 @@ class MessageCenterTransportServer:
                             metadata=ev_meta, is_owner=ev_is_owner, attachments=tuple(ev_attachments),
                             quote=normalize_inbound_quote(raw_quote, fallback_attachments=top_q_atts or None),
                             conversation_label=sanitize_conversation_label(raw_label),
+                            is_mention=ev_is_mention, trigger=ev_trigger, sender_name=sanitize_sender_name(raw_sender_name),
                         )
                         actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=authed_channel_id)
                         receipt = await self._run_blocking(self.center.ingest, actor, inbound)
@@ -845,6 +848,8 @@ class MessageCenterTransportServer:
                 if attachments:
                     meta["attachments"] = attachments
                 raw_label = payload.get("conversation_label") if "conversation_label" in payload else payload.get("conversationLabel")
+                raw_sender_name = payload.get("sender_name") if "sender_name" in payload else payload.get("senderName")
+                ev_trigger, ev_is_mention = extract_inbound_trigger(payload)
                 top_q_atts = [a for a in attachments if a.get("from_quote") is True]
                 event = InboundEvent(
                     channel_id=channel_id, external_message_id=external_msg_id,
@@ -856,6 +861,7 @@ class MessageCenterTransportServer:
                     metadata=meta, is_owner=is_owner, attachments=tuple(attachments),
                     quote=normalize_inbound_quote(payload.get("quote"), fallback_attachments=top_q_atts or None),
                     conversation_label=sanitize_conversation_label(raw_label),
+                    is_mention=ev_is_mention, trigger=ev_trigger, sender_name=sanitize_sender_name(raw_sender_name),
                 )
                 actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
                 receipt = await self._run_blocking(self.center.ingest, actor, event)

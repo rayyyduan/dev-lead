@@ -21,7 +21,7 @@ from core.store_comms import append_event, get_session_binding
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
 from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDeliverer
-from .inbound_context import build_inbound_envelope_docs, prepare_inbound_event
+from .inbound_context import build_inbound_envelope_docs, is_passive_inbound, prepare_inbound_event
 from .models import (
     DEFAULT_CHAT_TTL_MS, DEFAULT_CONSULT_TTL_MS, DEFAULT_NO_REPLY_KINDS,
     ERR_BINDING_REVOKED, ERR_CHANNEL_NOT_FOUND, ERR_CYCLE_DETECTED, ERR_DUPLICATE_TERMINAL,
@@ -257,6 +257,7 @@ class MessageCenter:
                         "messageId": saved_env.message_id, "deliveryId": saved_del.delivery_id,
                         "channelId": channel.channel_id, "routeReason": resolved.reason,
                         "senderId": sender_id, "isOwner": is_owner,
+                        **({"isMention": False, "trigger": norm_event.trigger} if norm_event.is_mention is False else ({"trigger": norm_event.trigger} if norm_event.trigger else {})),
                     },
                     ts_ms=ts, bump=False,
                 )
@@ -570,7 +571,7 @@ class MessageCenter:
                     state="completed", result_message_id=inv.result_message_id, deduplicated=True,
                 )
 
-            if result.ok and str(result.text or "").strip() and envelope.reply_policy == "reply_expected":
+            if result.ok and str(result.text or "").strip() and envelope.reply_policy == "reply_expected" and not is_passive_inbound(envelope):
                 rep = self.reply(
                     actor,
                     ReplyRequest(

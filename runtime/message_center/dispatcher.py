@@ -20,6 +20,7 @@ from core.schema import tx
 from core.store import get_instance
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
+from .inbound_context import is_passive_inbound
 from .models import (
     DEFAULT_DELIVERY_TTL_MS, ERR_BINDING_REVOKED, ERR_BUDGET_EXCEEDED, ERR_CHANNEL_NOT_FOUND,
     NON_WAKE_KINDS, Channel, Delivery, Endpoint, Envelope, Invocation, generate_reply_token,
@@ -553,16 +554,20 @@ class MessageDispatcher:
             if delivery.state in ("unknown", "submitted", "accepted"):
                 transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="failed", last_error_code=err_code, now_ms_val=ts)
 
-    def _reconcile_passive_hook_inv(self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int) -> None:
+    def _reconcile_passive_hook_inv(self, conn: sqlite3.Connection, inv: Invocation, delivery: Delivery, ts: int) -> int:
         env = get_message(conn, delivery.message_id)
         if env is not None and env.expires_at_ms is not None and int(env.expires_at_ms) <= ts:
             try:
+                if is_passive_inbound(env):
+                    self._mark_reconciled_completed(conn, inv, delivery, ts)
+                    return 1
                 with tx(conn):
                     update_invocation_state(conn, inv.invocation_id, expected_states=(inv.state,), target_state="cancelled", now_ms_val=ts)
                     if delivery.state in ("unknown", "submitted", "accepted"):
                         transition_delivery(conn, delivery.delivery_id, expected_states=(delivery.state,), target_state="expired", last_error_code="EXPIRED", now_ms_val=ts)
             except KernelError:
                 pass
+        return 0
 
     def reconcile_stale(self, conn: sqlite3.Connection, *, now_ms_val: int | None = None) -> dict[str, int]:
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
@@ -589,7 +594,7 @@ class MessageDispatcher:
             if delivery is None:
                 continue
             if str(inv.runtime_id or "").startswith("hook.passive") or "#passive:" in str(inv.harness or ""):
-                self._reconcile_passive_hook_inv(conn, inv, delivery, ts)
+                reconciled_completed += self._reconcile_passive_hook_inv(conn, inv, delivery, ts)
                 continue
             ref_ts = int(inv.heartbeat_at_ms or inv.started_at_ms)
             age_ms = max(0, ts - ref_ts)
@@ -621,7 +626,7 @@ class MessageDispatcher:
                     reconciled_completed += 1
                 elif st.state == "idle" and age_ms >= self.idle_grace_ms:
                     env = get_message(conn, delivery.message_id)
-                    if env is not None and env.reply_policy == "no_reply":
+                    if env is not None and (env.reply_policy == "no_reply" or is_passive_inbound(env)):
                         self._mark_reconciled_completed(conn, inv, delivery, ts)
                         reconciled_completed += 1
                     else:

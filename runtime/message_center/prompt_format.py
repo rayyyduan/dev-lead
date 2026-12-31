@@ -8,11 +8,15 @@ from __future__ import annotations
 from typing import Any
 
 from .inbound_context import (
+    is_passive_inbound,
     normalize_inbound_quote,
     resolve_conversation_context,
     sanitize_conversation_notes,
+    sanitize_sender_name,
 )
 from .models import Endpoint, Envelope, extract_is_owner_flag
+
+PASSIVE_WATCH_PROMPT_HINT = "[旁听消息 · 未@机器人，默认静默记录，仅需介入时再回复]"
 
 _QUOTE_MEDIA_FALLBACK: dict[str, str] = {
     "image": "[图片]",
@@ -24,13 +28,13 @@ _QUOTE_MEDIA_FALLBACK: dict[str, str] = {
 }
 
 
-def _format_label_attr(label: str) -> str:
-    if not label:
+def _format_kv_attr(key: str, value: str) -> str:
+    if not value:
         return ""
-    if any(ch.isspace() or ch in ('"', "]", "[") for ch in label):
-        escaped = label.replace("\\", "\\\\").replace('"', '\\"')
-        return f'label="{escaped}"'
-    return f"label={label}"
+    if any(ch.isspace() or ch in ('"', "]", "[", "=") for ch in value):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'{key}="{escaped}"'
+    return f"{key}={value}"
 
 
 def _resolve_envelope_conv_context(
@@ -106,10 +110,17 @@ def _format_prompt_sender(
         base = f"from=channel:{ch_label}/{role_tag}:{uid_label} is_owner=false (非owner)"
 
     extras: list[str] = []
+    sender_name = sanitize_sender_name(
+        origin.get("senderName") or origin.get("sender_name") or meta.get("sender_name") or meta.get("senderName")
+    )
+    if sender_name and sender_name != uid_label:
+        extras.append(_format_kv_attr("sender", sender_name))
     if conv_id and (is_group or bool(eff_label)):
         extras.append(f"conv={conv_id}")
     if eff_label:
-        extras.append(_format_label_attr(eff_label))
+        extras.append(_format_kv_attr("label", eff_label))
+    if is_passive_inbound(envelope):
+        extras.append("trigger=passive_watch is_mention=false")
     if extras:
         return f"{base} {' '.join(extras)}"
     return base
@@ -216,6 +227,8 @@ def format_agent_prompt(
         if eff_notes:
             note_prefix = "群备注" if is_group else "会话备注"
             sections.append(f"[{note_prefix}: {eff_notes}]")
+        if is_passive_inbound(envelope):
+            sections.append(PASSIVE_WATCH_PROMPT_HINT)
 
     quote_block = _format_quote_block(content)
     if quote_block and not text.startswith("[引用消息]"):
@@ -227,6 +240,7 @@ def format_agent_prompt(
 
 
 __all__ = [
+    "PASSIVE_WATCH_PROMPT_HINT",
     "_format_prompt_sender",
     "format_agent_prompt",
 ]

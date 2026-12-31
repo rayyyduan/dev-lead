@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **白名单群免 `@` 旁听消息接收、提示区分、通用 `sender_name` 清洗与静默消费终态处理（`runtime/message_center/inbound_context.py`、`prompt_format.py`、`transports.py`、`center.py`、`dispatcher.py`、`routing.py`、`models.py`）**：
+  - 在 `inbound_context.py` 新增通道无关规范化工具 `parse_inbound_trigger` / `extract_inbound_trigger` / `is_passive_inbound` / `is_passive_event` 与 `sanitize_sender_name`：支持可选 `is_mention`（严格布尔 `False`）、`trigger`（`passive_watch`/`mention`/`direct`）与发信人展示名 `sender_name`（剥离控制字符/bidi/方括号与引号防注入并限长），经 HTTP Bridge 与 `channel.sock` 透传写入 `origin`（仅显式旁听、有合法 `trigger` 或非空 `sender_name` 时写入，老载荷零噪音、SQLite Schema v8 零迁移）。
+  - 在 `prompt_format.py` 清晰区分旁听消息与真 `@`：旁听消息在群备注之后、引用块/正文之前渲染 `[旁听消息 · 未@机器人，默认静默记录，仅需介入时再回复]`，底部元数据行自然追加 `trigger=passive_watch is_mention=false`（非空且异于 ID 时附加 `sender=...`），非旁听消息与既有 T30 输出保持 100% 逐字一致。
+  - 在 `routing.py` 为旁听消息关闭正文 `@prefix` 跨群/错误匹配，防止群成员互相 `@` 触发 `NO_ROUTE` 或跨群劫持并完整保留原文；同时保留 `reply_policy="reply_expected"` 与 `reply_route`，目标管家确需介入时仍可凭 `replyToken` 调用 `comm reply` 回群。
+  - 在 `dispatcher.py` `reconcile_stale()`（含 `hook.passive` 过期收尾）中对旁听消息静默转 `idle` 超过 `idle_grace_ms` 后按 `completed` 正常完结，绝不误报 `INVOCATION_ORPHANED` 失败。
+
 - **`dispatch` / `handoff` 统一接入消息中心唤醒、新增 MCP `devlead_task_dispatch` 与 Hook 原子消费 `mc_deliveries`（`runtime/message_center/task_dispatch.py`、`hooks/mc_passive_drain.py`、`runtime/cli.py`、`runtime/cli_handlers.py`、`runtime/message_center/rpc.py`、`runtime/service.py`、`runtime/mcp_server.py`、`hooks/dev-lead-hook.py`）**：
   - 新增 `runtime/message_center/task_dispatch.py` 统一封装 `dispatch` 与 `handoff`：保留 `tasks` 建单/转单、`ext_ref` 活跃防撞单、`events` 审计与 `state.md` 投影，不再双写旧 `inbox` 避免重复投递；存在宿主会话 env / `--session-id` 时按 `session_bindings` Fail-Closed 校验发送者身份，纯人工 CLI 无 session env 保持兼容。
   - 默认优先经 UDS `dev-lead.sock`（新增 `comm_task_dispatch` / `comm_task_handoff` RPC，`service.py` `_op_cli` 与本地 CLI 行为完全一致）触发常驻 `dev-lead-service` 立即主动唤醒在线 Antigravity / Claude Code / Codex 目标会话并返回 `messageId` / `requestId` / `deliveryState` / `wokeTarget`；常驻服务离线或显式 `--no-wake` 时原子降级本地落入 `mc_deliveries(state='queued')`。

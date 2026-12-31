@@ -509,6 +509,9 @@ class InboundEvent:
     attachments: tuple[dict[str, Any], ...] = ()
     quote: Any = None
     conversation_label: str = ""
+    is_mention: bool | None = None
+    trigger: str = ""
+    sender_name: str = ""
 
 
 @dataclass(frozen=True)

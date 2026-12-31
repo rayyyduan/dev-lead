@@ -20,7 +20,7 @@ from core.store import get_instance
 from core.store_comms import get_meta, set_meta
 from core.utils import ROLE_META, jdumps, jloads, now_ms
 
-from .inbound_context import binding_matches_inbound, has_explicit_conversation_id
+from .inbound_context import binding_matches_inbound, has_explicit_conversation_id, is_passive_event
 from .models import (
     DEFAULT_MAX_HOP,
     DEFAULT_MAX_PAIR_PER_MIN,
@@ -186,7 +186,7 @@ class BindingRouter:
                 details={"channelId": channel.channel_id},
             )
 
-        mention_token, stripped_text = extract_mention_prefix(event.text)
+        mention_token, stripped_text = (None, "") if is_passive_event(event) else extract_mention_prefix(event.text)
         clean_raw = str(event.text or "").strip()
 
         # Tier 1: Dedicated / Exclusive Bot Binding (highest priority — beats stickiness & @prefix).
