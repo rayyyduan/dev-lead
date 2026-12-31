@@ -14,7 +14,7 @@ from core.schema import tx
 from core.store_comms import append_event
 from core.utils import jdumps, jloads, now_ms
 
-from .inbound_context import is_passive_inbound
+from .inbound_context import _strip_ctrl_single_line, is_passive_inbound
 from .models import Channel, Delivery, Envelope
 from .store import get_channel, get_delivery, get_message
 
@@ -26,6 +26,7 @@ _CAPABILITY_ALIASES: dict[str, str] = {
     "card": "card", "outbound.card": "card",
 }
 DEFAULT_CAPABILITIES_TTL_SEC = 30.0
+MAX_FALLBACK_QUOTE_LEN = 120
 PLACEHOLDER_TEXT = "收到，正在处理…"
 PLACEHOLDER_FAILED_TEXT = "处理中断或超时，请重试。"
 _INTERNAL_CHANNEL_CONFIG_KEYS = frozenset({"dedicated", "botId", "selfSenderIds", "allowedBotIds", "conversations"})
@@ -251,11 +252,29 @@ def _resolve_inbound_message_id(envelope: Envelope, route: dict[str, Any]) -> st
     return ""
 
 
+def _extract_quote_text(src: Any, *, max_len: int = MAX_FALLBACK_QUOTE_LEN) -> str:
+    raw = src.get("text") if isinstance(src, dict) else (src if isinstance(src, str) else "")
+    return _strip_ctrl_single_line(raw, max_len=max_len)
+
+
+def _extract_reply_quote_summary(route: dict[str, Any], raw_content: dict[str, Any]) -> str:
+    meta = raw_content.get("metadata") if isinstance(raw_content.get("metadata"), dict) else {}
+    for src in (route, raw_content, meta):
+        for k in ("replyTo", "reply_to", "replyToText", "reply_to_text", "quoteSummary", "quoteText", "quote"):
+            if (summary := _extract_quote_text(src.get(k))):
+                return summary
+    return ""
+
+
 def enrich_reply_outbound_route(out_route: dict[str, Any], original: Envelope, orig_delivery: Delivery | None) -> dict[str, Any]:
-    """Attach external `inboundMessageId`/`replyToMessageId` and any active inbound `placeholderMessageId`."""
+    """Attach external `inboundMessageId`/`replyToMessageId`, fallback quote summary, and any active placeholder."""
     if (inbound_id := _resolve_inbound_message_id(original, out_route)):
         out_route["inboundMessageId"] = inbound_id
         out_route["replyToMessageId"] = inbound_id
+    elif not str(out_route.get("replyToText") or "").strip():
+        orig_c = original.content if isinstance(original.content, dict) else {}
+        if (q_sum := _extract_quote_text(orig_c.get("quote")) or _extract_quote_text(orig_c.get("reply_to")) or _extract_quote_text(orig_c.get("text"))):
+            out_route["replyToText"] = q_sum
     if orig_delivery is not None and orig_delivery.state not in ("failed", "expired", "cancelled") and isinstance(orig_delivery.route, dict):
         ph_id = str(orig_delivery.route.get("placeholderMessageId") or "").strip()
         if ph_id and orig_delivery.route.get("placeholderClosed") is not True:
@@ -427,7 +446,8 @@ def deliver_outbound_via_port(
     }
     placeholder_id = str(route.get("placeholderMessageId") or "").strip()
     origin_delivery_id = str(route.get("placeholderOriginDeliveryId") or "").strip()
-    inbound_id = str(route.get("inboundMessageId") or route.get("replyToMessageId") or route.get("replyToExternalId") or "").strip()
+    reply_to_obj = route.get("replyTo") if isinstance(route.get("replyTo"), dict) else (route.get("reply_to") if isinstance(route.get("reply_to"), dict) else {})
+    inbound_id = str(route.get("inboundMessageId") or route.get("replyToMessageId") or route.get("replyToExternalId") or reply_to_obj.get("message_id") or "").strip()
 
     if placeholder_id and chat_id and resolve_channel_capabilities(conn, home, channel, record=record, action_handler=action_handler, allow_builtin_fallback=allow_builtin_fallback).get("update") is True:
         try:
@@ -448,6 +468,10 @@ def deliver_outbound_via_port(
 
     action = "channel.reply" if inbound_id else "channel.send"
     send_payload = {**base_payload, "inbound_message_id": inbound_id, "inboundMessageId": inbound_id, "done": True} if inbound_id else base_payload
+    if not inbound_id and (q_sum := _extract_reply_quote_summary(route, raw_content)):
+        body_text = str(base_payload["content"].get("text") or "")
+        if not body_text.startswith(f"> {q_sum}"):
+            send_payload = {**base_payload, "content": {**base_payload["content"], "text": f"> {q_sum}\n\n{body_text}" if body_text else f"> {q_sum}"}}
     try:
         out = dispatch_channel_action(conn, home, channel, action, send_payload, record=record, fallback_deliver=True, action_handler=action_handler, allow_builtin_fallback=allow_builtin_fallback)
     except Exception as exc:

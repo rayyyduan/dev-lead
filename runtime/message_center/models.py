@@ -35,6 +35,7 @@ ERR_INVALID_MESSAGE = "INVALID_MESSAGE"
 MESSAGE_KINDS: tuple[str, ...] = (
     "chat.request",
     "chat.reply",
+    "card.action",
     "lead.consult",
     "lead.report",
     "task.dispatch",
@@ -512,6 +513,19 @@ class InboundEvent:
     is_mention: bool | None = None
     trigger: str = ""
     sender_name: str = ""
+    schema_version: str = ""
+
+    @property
+    def providerMessageId(self) -> str:
+        return str((self.metadata or {}).get("providerMessageId") or self.external_message_id or "")
+
+    @property
+    def isMention(self) -> bool | None:
+        return self.is_mention
+
+    @property
+    def schemaVersion(self) -> str:
+        return str(self.schema_version or (self.metadata or {}).get("schemaVersion") or "")
 
 
 @dataclass(frozen=True)

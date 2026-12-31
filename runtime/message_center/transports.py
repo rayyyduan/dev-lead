@@ -35,9 +35,12 @@ from .http_bridge import (
     HttpChannelBridgeConfig,
     discover_http_channel_bridges,
     is_safe_bridge_filename,
+    match_http_bridge_route,
     resolve_default_http_bridge,
 )
 from .inbound_context import extract_inbound_trigger, normalize_inbound_quote, sanitize_conversation_label, sanitize_sender_name
+from .inbound_legacy_compat import parse_legacy_inbound_payload
+from .inbound_v1 import is_v1_inbound_payload, parse_card_action_payload, parse_v1_inbound_payload
 from .models import (
     ERR_FORBIDDEN_ACTOR, ERR_INVALID_MESSAGE, ERR_PAYLOAD_TOO_LARGE, ERR_UNAUTHORIZED, MAX_FRAME_BYTES,
     ActorContext, InboundEvent, extract_is_owner_flag, normalize_chat_type, normalize_inbound_attachments,
@@ -782,9 +785,11 @@ class MessageCenterTransportServer:
                     k, v = text_line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
-            if raw_path != cfg.inbound_path:
+            route_match = match_http_bridge_route(raw_path, cfg)
+            if route_match is None:
                 await self._send_http_json(writer, 404, "Not Found", {"ok": False, "errorCode": "NOT_FOUND"})
                 return
+            route_kind, path_channel_id = route_match
             if method != "POST":
                 await self._send_http_json(writer, 405, "Method Not Allowed", {"ok": False, "errorCode": "METHOD_NOT_ALLOWED"})
                 return
@@ -819,50 +824,20 @@ class MessageCenterTransportServer:
                 await self._send_http_json(writer, 400, "Bad Request", {"ok": False, "errorCode": "INVALID_JSON"})
                 return
 
-            channel_id = str(payload.get("channel_id") or self.http_bridge_channel_id).strip()
+            channel_id = path_channel_id or str(payload.get("channel_id") or self.http_bridge_channel_id).strip()
             allowed_ch = await self._run_blocking(self._check_http_bridge_channel_sync, channel_id)
             if not allowed_ch:
                 await self._send_http_json(writer, 403, "Forbidden", {"ok": False, "errorCode": ERR_FORBIDDEN_ACTOR, "error": "Channel is not permitted on HTTP channel bridge inbound."})
                 return
             try:
-                external_msg_id = sanitize_inbound_id(payload.get("msg_id"), field="msg_id")
-                sender_id = sanitize_inbound_id(payload.get("from_userid"), field="from_userid")
-                explicit_conv_id = sanitize_inbound_id(payload.get("conversation_id"), field="conversation_id")
-                explicit_chatid = sanitize_inbound_id(payload.get("chatid"), field="chatid")
-                raw_chattype = normalize_chat_type(payload.get("chattype"), field="chattype", allowed=cfg.allowed_chat_types)
-                raw_conv_type = normalize_chat_type(payload.get("conversation_type"), field="conversation_type", allowed=cfg.allowed_chat_types)
-                if raw_chattype and raw_conv_type and (raw_chattype == "group") != (raw_conv_type == "group"):
-                    raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chattype and conversation_type.")
-                eff_chat_type = raw_chattype or raw_conv_type
-                if not eff_chat_type and explicit_chatid and explicit_chatid != sender_id:
-                    eff_chat_type = "group"
-                is_owner = extract_is_owner_flag(payload)
-                attachments = normalize_inbound_attachments(payload.get("attachments"))
-                meta: dict[str, Any] = {"source": str(payload.get("source") or cfg.default_source).strip() or cfg.default_source, "is_owner": is_owner}
-                if sender_id:
-                    meta["from_userid"] = sender_id
-                if eff_chat_type:
-                    meta["chattype"] = "single" if eff_chat_type == "direct" else eff_chat_type
-                if explicit_chatid:
-                    meta["chatid"] = explicit_chatid
-                if attachments:
-                    meta["attachments"] = attachments
-                raw_label = payload.get("conversation_label") if "conversation_label" in payload else payload.get("conversationLabel")
-                raw_sender_name = payload.get("sender_name") if "sender_name" in payload else payload.get("senderName")
-                ev_trigger, ev_is_mention = extract_inbound_trigger(payload)
-                top_q_atts = [a for a in attachments if a.get("from_quote") is True]
-                event = InboundEvent(
-                    channel_id=channel_id, external_message_id=external_msg_id,
-                    conversation_id=explicit_conv_id or explicit_chatid or sender_id, sender_id=sender_id,
-                    text=str(payload.get("text") or ""), conversation_type=eff_chat_type or "direct",
-                    external_thread_id=sanitize_inbound_id(payload.get("external_thread_id"), field="external_thread_id") or None,
-                    reply_to_external_id=sanitize_inbound_id(payload.get("reply_to_external_id"), field="reply_to_external_id") or None,
-                    explicit_lead=str(payload.get("lead") or "").strip(), timestamp_ms=payload.get("timestamp_ms"),
-                    metadata=meta, is_owner=is_owner, attachments=tuple(attachments),
-                    quote=normalize_inbound_quote(payload.get("quote"), fallback_attachments=top_q_atts or None),
-                    conversation_label=sanitize_conversation_label(raw_label),
-                    is_mention=ev_is_mention, trigger=ev_trigger, sender_name=sanitize_sender_name(raw_sender_name),
-                )
+                if route_kind == "card_action":
+                    event = parse_card_action_payload(payload, channel_id)
+                elif is_v1_inbound_payload(payload):
+                    event = parse_v1_inbound_payload(payload, channel_id)
+                else:
+                    event = parse_legacy_inbound_payload(
+                        payload, channel_id, allowed_chat_types=cfg.allowed_chat_types, default_source=cfg.default_source,
+                    )
                 actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
                 receipt = await self._run_blocking(self.center.ingest, actor, event)
             except KernelError as exc:

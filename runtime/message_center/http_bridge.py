@@ -17,6 +17,8 @@ from .models import VALID_HTTP_BRIDGE_CHAT_TYPES
 
 _SAFE_BRIDGE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$")
 _SAFE_INBOUND_PATH_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9/_-]{0,127}$")
+_SAFE_CHANNEL_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_STANDARD_CHANNEL_ROUTE_RE = re.compile(r"^/v1/channels/([^/]+)/(inbound|card_action)$")
 _ENABLED_PLUGIN_STATUSES = frozenset({"enabled", "enabled_degraded"})
 
 
@@ -34,6 +36,34 @@ def is_safe_inbound_path(path: str) -> bool:
     if not clean or ".." in clean or "\\" in clean:
         return False
     return bool(_SAFE_INBOUND_PATH_RE.match(clean))
+
+
+def is_safe_channel_segment(segment: str) -> bool:
+    """Return True iff `segment` is a safe single channel path segment without traversal or encoding."""
+    clean = str(segment or "").strip()
+    if not clean or ".." in clean or "/" in clean or "\\" in clean or "%" in clean:
+        return False
+    return bool(_SAFE_CHANNEL_SEGMENT_RE.match(clean))
+
+
+def match_http_bridge_route(raw_path: str, cfg: "HttpChannelBridgeConfig") -> tuple[str, str] | None:
+    """Match configured bridge alias or standard `/v1/channels/<channel_id>/(inbound|card_action)`.
+
+    Returns `(route_kind, path_channel_id)` where `route_kind` is `'inbound'` or `'card_action'`
+    and `path_channel_id` is `''` for configured alias paths or `<channel_id>` for standard paths.
+    """
+    path = str(raw_path or "")
+    if not path or ".." in path or "\\" in path or "%" in path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return None
+    if path == cfg.inbound_path:
+        return ("inbound", "")
+    if cfg.inbound_path.endswith("/inbound") and path == f"{cfg.inbound_path[:-8]}/card_action":
+        return ("card_action", "")
+    m = _STANDARD_CHANNEL_ROUTE_RE.match(path)
+    if not m:
+        return None
+    seg, action = m.group(1), m.group(2)
+    return (action, seg) if is_safe_channel_segment(seg) else None
 
 
 @dataclass(frozen=True)
@@ -178,6 +208,8 @@ __all__ = [
     "HttpChannelBridgeConfig",
     "discover_http_channel_bridges",
     "is_safe_bridge_filename",
+    "is_safe_channel_segment",
     "is_safe_inbound_path",
+    "match_http_bridge_route",
     "resolve_default_http_bridge",
 ]

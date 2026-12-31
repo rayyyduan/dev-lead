@@ -108,6 +108,23 @@ def is_channel_owner(conn: sqlite3.Connection, channel_id: str, sender_id: str) 
     return conn.execute("SELECT 1 FROM mc_owners WHERE channel_id = ? AND sender_id = ? LIMIT 1", (ch, sid)).fetchone() is not None
 
 
+def has_channel_owners(conn: sqlite3.Connection, channel_id: str) -> bool:
+    """Return True iff `mc_owners` has at least one configured owner row for `channel_id`."""
+    ch = _s(channel_id)
+    if not ch:
+        return False
+    return conn.execute("SELECT 1 FROM mc_owners WHERE channel_id = ? LIMIT 1", (ch,)).fetchone() is not None
+
+
+def resolve_channel_is_owner(
+    conn: sqlite3.Connection, channel_id: str, sender_id: str, *, is_v1: bool, legacy_is_owner: bool = False,
+) -> bool:
+    """Fail-Closed ownership decision using `mc_owners(channel_id, sender_id)` as authoritative source."""
+    if is_v1 or has_channel_owners(conn, channel_id):
+        return is_channel_owner(conn, channel_id, sender_id)
+    return bool(legacy_is_owner)
+
+
 # --- Chat & User Caches (`mc_chats`, `mc_users`) ---
 
 
@@ -462,7 +479,7 @@ def resolve_prompt_directory_context(
 __all__ = [
     "DEFAULT_DIRECTORY_TTL_MS", "allocate_short_id", "backfill_chats_from_channel_config",
     "ensure_chat_cached", "ensure_user_cached", "fetch_channel_messages", "get_chat_record",
-    "get_user_record", "is_channel_owner", "list_chats", "list_owners", "lookup_short_id",
-    "remove_owner", "resolve_prompt_directory_context", "resolve_short_id", "upsert_chat",
+    "get_user_record", "has_channel_owners", "is_channel_owner", "list_chats", "list_owners", "lookup_short_id",
+    "remove_owner", "resolve_channel_is_owner", "resolve_prompt_directory_context", "resolve_short_id", "upsert_chat",
     "upsert_owner", "upsert_user",
 ]

@@ -9,6 +9,7 @@ import hmac
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -21,8 +22,10 @@ from core.store_comms import append_event, get_session_binding
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
 from .channel_port import enrich_reply_outbound_route
+from .directory_store import resolve_channel_is_owner
 from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDeliverer
 from .inbound_context import build_inbound_envelope_docs, is_passive_inbound, prepare_inbound_event
+from .inbound_v1 import CHANNEL_PORT_V1_SCHEMA
 from .models import (
     DEFAULT_CHAT_TTL_MS, DEFAULT_CONSULT_TTL_MS, DEFAULT_NO_REPLY_KINDS,
     ERR_BINDING_REVOKED, ERR_CHANNEL_NOT_FOUND, ERR_CYCLE_DETECTED, ERR_DUPLICATE_TERMINAL,
@@ -185,6 +188,7 @@ class MessageCenter:
         if actor.actor_type == "channel_gateway" and actor.channel_id != event.channel_id:
             raise KernelError(ERR_FORBIDDEN_ACTOR, f"Channel gateway {actor.channel_id!r} cannot ingest for {event.channel_id!r}.")
         norm_event, chat_type = prepare_inbound_event(event)
+        is_v1 = (event.schemaVersion == CHANNEL_PORT_V1_SCHEMA) or (norm_event.schemaVersion == CHANNEL_PORT_V1_SCHEMA)
         sender_id = norm_event.sender_id
         conv_id = norm_event.conversation_id
         ext_thread_id = norm_event.external_thread_id
@@ -196,6 +200,15 @@ class MessageCenter:
                 channel = get_channel(db, norm_event.channel_id)
                 if channel is None or not channel.enabled:
                     raise KernelError(ERR_CHANNEL_NOT_FOUND, f"Channel {norm_event.channel_id!r} is missing or disabled.")
+                is_owner = resolve_channel_is_owner(
+                    db, channel.channel_id, sender_id, is_v1=is_v1, legacy_is_owner=bool(norm_event.is_owner),
+                )
+                norm_meta = dict(norm_event.metadata)
+                norm_meta["is_owner"] = is_owner
+                norm_event = replace(
+                    norm_event, is_owner=is_owner, metadata=norm_meta,
+                    schema_version=CHANNEL_PORT_V1_SCHEMA if is_v1 else norm_event.schema_version,
+                )
                 check_echo_loop(db, channel, norm_event)
 
                 source_ns, idem_key = build_inbound_idempotency_key(channel, norm_event)
@@ -226,15 +239,33 @@ class MessageCenter:
                 content, origin_doc, reply_route = build_inbound_envelope_docs(
                     channel, norm_event, resolved, origin_ep=origin_ep, chat_type=chat_type,
                 )
+                origin_doc["isOwner"] = is_owner
+                if isinstance(content.get("metadata"), dict):
+                    content["metadata"]["is_owner"] = is_owner
+                is_card_action = norm_event.event_type == "card.action"
+                envelope_kind = "card.action" if is_card_action else "chat.request"
+                if is_v1:
+                    origin_doc["schemaVersion"] = CHANNEL_PORT_V1_SCHEMA
+                if is_card_action:
+                    origin_doc["eventType"] = "card.action"
+                    if isinstance(norm_event.metadata.get("cardAction"), dict):
+                        content["cardAction"] = dict(norm_event.metadata["cardAction"])
+                    if norm_event.metadata.get("syntheticMessageId") is True:
+                        reply_route.pop("replyToExternalId", None)
+                        origin_doc.pop("externalMessageId", None)
+                    else:
+                        origin_doc["providerMessageId"] = norm_event.external_message_id
+                else:
+                    origin_doc["providerMessageId"] = norm_event.external_message_id
                 policy = load_comm_policy(db, override=self.policy_override)
                 enforce_causal_budget(
                     db, root_id=msg_id, hop=0, sender_endpoint=origin_ep, target_endpoint=target_ep,
-                    kind="chat.request", policy=policy, now_ms_val=ts,
+                    kind=envelope_kind, policy=policy, now_ms_val=ts,
                 )
                 saved_env, _ = insert_message_idempotent(
                     db, Envelope(
                         message_id=msg_id, thread_id=thread_id, root_id=msg_id, correlation_id=corr_id,
-                        causation_id=None, in_reply_to=None, kind="chat.request", sender_endpoint=origin_ep,
+                        causation_id=None, in_reply_to=None, kind=envelope_kind, sender_endpoint=origin_ep,
                         target_endpoint=target_ep, content=content,
                         origin=origin_doc,
                         reply_route=reply_route, source_namespace=source_ns, idempotency_key=idem_key,
