@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **GitHub Pages 官网首页与在线说明书全量同步（`site/src/**`、`docs/manual/**`）**：
+  - 全面刷新 `site/src/landing.{html,css,js}` 与 `site/src/docs.js`，清理过时的 Schema v5、五层控制面、已砍废的私有 Hub / Outbox / `dev-lead-hub.sh` 与 12 插件描述，同步为 `ADR-0010` 四层清爽微内核（SQLite WAL v8、21 文件 `core/`、18 个本地 MCP 工具、13 个内置插件 + 3 扩展包、≤ 500 行棘轮与三道机器门禁）、54 行极薄 `SKILL.md` 与 `doctor` Context Bill（~2,884 tok）、对话式 1 屏建档、专职三代理（`scout`/`worker`/`reviewer`）1 轮收敛审校、Message Center 统一派单唤醒与 `mc_passive_drain`、企微群聊上下文治理（`conv`/`label`/`quote`/`is_owner`/`passive_watch`/`comm bind`）、恢复保底置顶 `instance.rules_md` 以及面板统一任务状态清单。
+  - 查漏补缺 `docs/manual/{02,03,04,05,README}.md`：修正 `03-workflows.md` 遗留 `core/plugins/` → `runtime/plugins/`、补齐 18 个 MCP 工具表与内置 13 插件表缺失的 `builtin.wecom-notifier`，并同步 `02-quickstart.md`、`04-panel.md`、`05-ops-and-standards.md` 中 `dispatch` 唤醒、统一任务清单、恢复置顶 `rules_md` 与企微群直绑/引用防伪造/`is_owner` 说明。
+
 - **四层清爽微内核物理拆分、三道机器门禁、500 行棘轮与旧 `launchd` plist 自愈（`core/`、`runtime/`、`plugins/extensions/`、`scripts/check-standards.py`、`install.sh`、`scripts/dev-lead-service.sh`、`docs/adr/0010-four-layer-clean-microkernel.md`）**：
   - 将仓库重构为 **Layer 1 `core/`（21 文件纯领域微内核）← Layer 2 `runtime/`（40 文件协议/常驻 UDS 服务/MCP/通信中心/精简插件宿主）← Layer 3 `plugins/` + 薄 `hooks/`（13 个内置插件、3 个可插拔扩展包 `harnesses`/`recall`/`sync`、`hooks/service_runner.py`）← Layer 4 `panel/`** 四层结构；删除零调用的 `core/hub*.py`、`core/outbox_sync.py`、`scripts/dev-lead-hub.sh`、`core/library.py`、`core/read_state.py` 以及插件宿主 5 个重型包管理模块，并将个人工具词与通道入站路径下沉到插件清单。
   - 建立三道零外依机器门禁：AST 依赖方向检查（`--layer-deps`，零豁免禁止 `core/` 导入 `plugins|hooks|runtime` 及 `runtime/` 静态导入 `hooks|plugins.builtin|plugins.harnesses`）、核心业务词禁令（`--core-terms`，零豁免禁止 15 个业务与个人工具词进入 `core/`），以及单文件红线恢复为 **≤ 500 行**（现存 29 个 507–936 行高内聚文件按精确行数锁入 `LEGACY_LINE_LIMITS` 只减不增棘轮，涨 1 行即拦截）。

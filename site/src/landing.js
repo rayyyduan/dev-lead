@@ -134,22 +134,22 @@
     antigravity: {
       label: 'bash · Antigravity',
       cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness antigravity --link-plugin --native-hook\n./scripts/dev-lead-service.sh start',
-      note: '软链安装 Skill、侧边栏插件与 Go 原生 Hook（停服自动回退 Python），启动常驻 UDS 服务后输入 /dev-lead 即可启程。'
+      note: '软链安装极薄 Skill（54 行）、侧边栏插件、18 个本地 MCP 工具与 Go 原生 Hook；启动常驻 UDS 服务后发 /dev-lead 即可 1 屏对话式建档。'
     },
     claude: {
       label: 'bash · Claude Code',
       cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness claude --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.claude/settings.json 白名单 Hook（仅拦写/Shell/派发）；搭配常驻 UDS 服务与桌面/手机 PWA 工作台集中拍板。'
+      note: '无损追加 ~/.claude/settings.json 白名单 Hook，自动注册 18 个本地 MCP 工具并软链 devlead_{scout,worker,reviewer} 三专职代理，支持 UDS 唤醒与桌面/手机 PWA。'
     },
     codex: {
       label: 'bash · Codex',
       cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness codex --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
-      note: '仅在 ~/.codex/hooks.json 写入 "dev-lead" 键与 Skill 软链；Go 原生 Hook 实现 P95 4.6–5.0ms 热路径，独立工作台支持手机 4 区模式。'
+      note: '无损追加 ~/.codex/hooks.json 白名单 Hook 与 Skill 软链；Go 原生 Hook 实现 P95 4.6–5.0ms 热路径，并支持 Message Center 唤醒与独立 PWA 决策台。'
     },
     cursor: {
       label: 'bash · Cursor',
       cmd: 'git clone ' + cloneUrl + ' && cd dev-lead\n./install.sh --harness cursor --native-hook\n./scripts/dev-lead-service.sh start\n./scripts/dev-lead-panel.sh --open',
-      note: '无损追加 ~/.cursor/hooks.json 的 Prompt / Tool Hook；四端共享同一份 ~/.local/share/dev-lead/ SQLite WAL Schema v5 控制面与长期记忆。'
+      note: '无损追加 ~/.cursor/hooks.json 与 MCP 配置，离线或派单经 Hook mc_passive_drain 原子拾取；四端共享同一份 SQLite WAL Schema v8 控制面与长期记忆。'
     }
   };
 
@@ -297,11 +297,11 @@
       chromeViewEl.textContent = '待拍板队列';
       statusPillEl.textContent = queue.length > 0 ? ('待拍板 ' + queue.length) : '已全部清空';
     } else if (activeDemoTab === 'overview') {
-      chromeViewEl.textContent = '在途总览 · Watchdog';
+      chromeViewEl.textContent = '在途总览 · 统一任务清单';
       statusPillEl.textContent = '4 实例 · 2 待验收 · 1 停滞';
     } else {
-      chromeViewEl.textContent = 'L1 总管拆单与防撞单';
-      statusPillEl.textContent = 'SQLite L1 名录 · 零 Token 路由';
+      chromeViewEl.textContent = 'L1 总管拆单与统一唤醒';
+      statusPillEl.textContent = 'Message Center 唤醒 · 硬闸门防撞单';
     }
   }
 
@@ -553,9 +553,9 @@
         { id: 'D-01', title: '统筹 3 个领域大管家 · 今日派单 4 项（0 撞单）', badgeCls: 'w-active', badgeText: '运行中' }
       ],
       audits: [
-        '14:32 · dispatch -> frontend (T5-3 after:T5-2)',
-        '14:18 · dispatch -> backend (T8-2)',
-        '13:55 · SQLite L1 实例名录自动刷新（4 实例）'
+        '14:32 · devlead_task_dispatch -> frontend (Message Center 立即唤醒)',
+        '14:18 · devlead_task_dispatch -> backend (T8-2)',
+        '13:55 · SQLite WAL v8 L1 实例名录自动刷新（4 实例）'
       ]
     },
     {
@@ -575,8 +575,8 @@
       ],
       audits: [
         '14:33 · decide #1042 方案 A 已发送并核销',
-        '14:19 · watchdog 检测到 T5-1 简报落盘（待验收）',
-        '14:02 · 子代理启动 T5-2（超 25m 阈值自动告警）'
+        '14:19 · devlead_reviewer 1 轮收敛（APPROVE_WITH_NITS）· T5-1 待验收',
+        '14:02 · devlead_worker 启动 T5-2（超 25m 阈值自动告警）'
       ]
     },
     {
@@ -588,7 +588,7 @@
         { id: 'T8-2', title: 'T8-2 刷新令牌宽限窗口灰度开关', badgeCls: 'w-next', badgeText: '前置已清 · 可启动' }
       ],
       audits: [
-        '14:26 · SQLite inbox 消费来自独立工作台的拍板 #2091',
+        '14:26 · Message Center 投递并核销工作台拍板 #2091',
         '14:10 · 内核归属锁更新（Claude Code 接管）'
       ]
     },
@@ -693,7 +693,7 @@
           inst: 'frontend',
           harness: '',
           task: 'T21 · 接入 Apple Pay 按钮、可用性检测与降级提示',
-          guard: '可写边界：src/checkout/** · 写入 frontend SQLite inbox'
+          guard: '可写边界：src/checkout/** · Message Center 立即唤醒'
         },
         {
           inst: 'backend',
@@ -708,18 +708,18 @@
           guard: '可写边界：.github/workflows/** · 依赖 after:T22'
         }
       ],
-      antiCollision: '三道防撞单护栏：① Go 原生 Hook 白名单（P95 4.6–5.0ms）+ 数据库活跃 UNIQUE(ext_ref) 与 Lease(epoch) 拦截重复接单和旧机双写；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ policy.evaluate 语义硬权限合并，任何项目规则无法放宽本机 local.md 设备禁区。'
+      antiCollision: '三道防撞单护栏：① Go 原生 Hook 白名单（P95 4.6–5.0ms）+ 活跃 UNIQUE(ext_ref) 与 Lease(epoch) 拦截重复接单和旧窗越权写入；② after:T21 / after:T22 依赖链由 Watchdog 自动标灰阻塞，前置未清绝不抢跑；③ policy.evaluate 语义硬权限合并，任何项目规则无法放宽本机 local.md 设备禁区。'
     },
     {
       id: 'auth-401',
       prompt: '「排查登录 401 偶发掉线，同步修前端续期弹窗和灰度监控告警」',
-      routingNote: '通过 core/router.py 匹配关键词「401」「登录」「告警」，拆成 3 条互不干扰的子工单并记入 SQLite 审计表',
+      routingNote: '通过 core/router.py 匹配关键词「401」「登录」「告警」，拆成 3 条互不干扰的子工单并经 Message Center 统一派发唤醒',
       targets: [
         {
           inst: 'backend',
           harness: 'Claude',
           task: 'T31 · 定位刷新令牌并发竞争并上线 5s 宽限窗口',
-          guard: '可写边界：services/auth/** · 写入 backend SQLite inbox'
+          guard: '可写边界：services/auth/** · Message Center 唤醒 Claude'
         },
         {
           inst: 'frontend',
@@ -731,10 +731,10 @@
           inst: 'infra',
           harness: 'Codex',
           task: 'T33 · 补齐 401 突发率 Prometheus 规则与回归校验',
-          guard: '可写边界：monitoring/** · 独立并行推进'
+          guard: '可写边界：monitoring/** · 离线由 mc_passive_drain 拾取'
         }
       ],
-      antiCollision: '三道防撞单机制：① 总管只下发任务和验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 python3 core/cli.py dispatch 事务写入目标 SQLite inbox，并通过 Outbox 增量事件（P95 3.26ms）同步跨机协作态；③ L2 收完活只回传 ≤ 8 行简报与 SHA-256 evidence_id 给总管汇总。'
+      antiCollision: '三道防撞单机制：① 总管只下发任务与验收标准，PreToolUse 硬闸门仅允许总管只读他人简报；② 派单经 MCP devlead_task_dispatch / core/cli.py dispatch 走 Message Center 立即唤醒在线端，离线或 Cursor 由 Hook mc_passive_drain 条件 CAS 原子拾取，不再双写旧 inbox；③ L2 收完活由 devlead_reviewer 1 轮收敛验收，只回传 ≤ 8 行简报与 SHA-256 evidence_id。'
     }
   ];
 
@@ -772,7 +772,7 @@
         '<div class="meta-tier meta-tier-l1">' +
           '<div class="meta-tier-head">' +
             '<span class="meta-tier-title">L1 总管 · director <span class="h-badge h-meta">[总管]</span></span>' +
-            '<span class="meta-tier-note">core/cli.py dispatch</span>' +
+            '<span class="meta-tier-note">devlead_task_dispatch / core/cli.py dispatch</span>' +
           '</div>' +
           '<p class="meta-tier-desc">' + escapeHtml(cur.routingNote) + '</p>' +
         '</div>' +

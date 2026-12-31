@@ -1144,7 +1144,7 @@
 }
 
 /* ==========================================================================
-   Five-Layer Architecture Panorama & Six Core Pillars (#architecture)
+   Four-Layer Clean Microkernel Panorama & Six Core Pillars (#architecture)
    ========================================================================== */
 
 .arch-layers {
@@ -1158,7 +1158,7 @@
 
 .arch-layer {
   display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
+  grid-template-columns: 188px minmax(0, 1fr);
   align-items: center;
   gap: 16px;
   padding: 14px 18px;

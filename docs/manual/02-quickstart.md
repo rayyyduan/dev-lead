@@ -106,7 +106,7 @@ cd dev-lead
 
 大管家会调用 `core/cli.py instance upsert` 将职责范围、适用仓库与关键词写入 `dev-lead.db`，并自动刷新只读 `state.md`。以后新开空白窗口，即使记不清实例名字，直接发 `/dev-lead 排查退款回调超时`，Hook 也能零 Token 精准推荐回到 `daily-bugs`。
 
-如果你想顺手看看内置 13 个插件的就绪状态，或查看可用的云端状态同步后端，在终端跑几行即可（纯本地只读，零网络请求）：
+如果你想顺手看看启动 `contextBill` Token 账单（~2,884 tok）、内置 13 个插件的就绪状态，或查看可用的云端状态同步后端，在终端跑几行即可（纯本地只读，零网络请求）：
 
 ```bash
 python3 core/cli.py plugin sync
@@ -164,5 +164,5 @@ python3 core/cli.py sync backends
 | `python3 core/cli.py instance list` | 查看全部已注册大管家的职责、仓库、当前归属会话与 Harness（JSON 输出） |
 | `python3 core/cli.py intake --ext-ref "<单号>" --title "<标题>" --cwd <路径>` | 外部工单/CI 幂等入库并自动路由防撞单 |
 | `python3 core/cli.py handoff --ext-ref "<单号>" --from <原管家> --to <目标管家>` | 将活跃外部单号从原大管家显式事务移交至目标大管家 |
-| `python3 core/cli.py dispatch --from <总管> --to <目标管家> --title "<任务>"` | 总管向目标领域大管家的 SQLite `inbox` 原子派单（支持 `--task-id`、`--depends-on`、`--ext-ref`） |
+| `python3 core/cli.py dispatch --from <总管> --to <目标管家> --title "<任务>"` | 总管经消息中心向目标领域大管家原子派单并立即唤醒在线端（离线或 Cursor 由 `mc_passive_drain` 拾取；支持 `--task-id`、`--depends-on`、`--ext-ref`） |
 | `./uninstall.sh` | 清单驱动干净移除全端 Hook、Skill 软链与侧栏插件，完整保留 `~/.local/share/dev-lead/` 历史数据与私有插件 |

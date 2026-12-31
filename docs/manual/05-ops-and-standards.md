@@ -4,7 +4,7 @@
 
 ## 四维正交规则分层与环境变量
 
-`dev-lead` 把规则按生效范围与同步边界拆为四层，**后层覆盖前层**，每层按行安全截断（可通过 `DEV_LEAD_MAX_LAYER_CHARS` 调整预算）。Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复贴出实例规则；普通轮次按 4 个独立指纹键增量同步，无变化零输出、改单层只推该层、跨仓切换目录自动刷新仓库层：
+`dev-lead` 把规则按生效范围与同步边界拆为四层，**后层覆盖前层**，每层按行安全截断（可通过 `DEV_LEAD_MAX_LAYER_CHARS` 调整预算）。压缩或换窗恢复（硬控 `≤ 2,500 Token`）时，`core/context_builder.py` 会保底置顶 `instances.rules_md`（`## 专属角色与规则`），避免预算收紧时把实例专属规则裁掉；Hook 恢复锚点在 `state.md` 已含 `## 专属角色与规则` 时不重复贴出实例规则；普通轮次按 4 个独立指纹键增量同步，无变化零输出、改单层只推该层、跨仓切换目录自动刷新仓库层：
 
 | 层级 | 位置 | 同步与安全边界 | 典型用途 |
 |---|---|---|---|
@@ -74,7 +74,7 @@
 
 ### 通信中心（Message Center）、3-Socket 隔离与 `channel.v1` 双向企微
 
-`dev-lead` 将跨客户端消息投递、跨管家协同与多 IM 通道统一收敛到 **Message Center（Schema v6）**，彻底移除早期寄生在面板 Sidecar 中的过渡企微桥接与猜测式对话抓取，让四端执行器处于平等地位，且无需把任何外部通道密钥写入 `dev-lead` 数据库：
+`dev-lead` 将跨客户端消息投递、跨管家协同与多 IM 通道统一收敛到 **Message Center（自 Schema v6 引入，当前 Schema v8）**，彻底移除早期寄生在面板 Sidecar 中的过渡企微桥接与猜测式对话抓取，让四端执行器处于平等地位，且无需把任何外部通道密钥写入 `dev-lead` 数据库：
 
 - **Center 驻留 `dev-lead-service` 与 3-Socket 隔离**：
   - `dev-lead.sock`：继续专职 Hook、`PreToolUse` 硬闸门、CLI 与短期查询 RPC，保障热路径低延迟；
@@ -95,7 +95,7 @@
   - 回复归因统一走带可信 `ActorContext` 的 MCP 工具（`devlead_message_send`、`devlead_message_reply`、`devlead_message_status`、`devlead_channel_bind`、`devlead_channel_list`）：严禁调用方自报 `from_lead` 或跨会话冒名提交，`devlead_message_reply` 自动沿原请求保存的 `reply_route_json` 精准回路由并强制一次性终态写入；
   - 日常排查与绑定维护可通过 `python3 core/cli.py comm ...` 查看通道/绑定与在线 `RuntimeDriver`、维护 M:N 绑定、查询或发送消息，以及对 `unknown`/滞留投递执行核对。
 - **企微兼容入站与 `builtin.wecom-notifier`（`channel.v1`）**：
-  - **入站兼容（`dev-lead-service` 回环 HTTP `POST /v1/channels/wecom/inbound`）**：启用后在 `127.0.0.1:0` 监听并原子写入 `0600` 权限 `~/.local/share/dev-lead/wecom-bridge.json`（含独立随机 Bearer Token，退出时校验 `pid + token` 后才删除防误删）；`wb-wecom` 携带 Bearer Token 转发入站后立即返回 `202 Accepted` 并进入 Message Center 路由分发；群聊入站优先解析 `conversation_id` / `chatid` 与 `chattype` 并写入 `reply_route.destination`（保留 `from_userid` 发送者身份、隔离群聊与单聊粘性线程），单聊缺少 `chatid` 时继续兼容回落 `from_userid`；
+  - **入站兼容（`dev-lead-service` 回环 HTTP `POST /v1/channels/wecom/inbound`）与群聊上下文治理**：启用后在 `127.0.0.1:0` 监听并原子写入 `0600` 权限 `~/.local/share/dev-lead/wecom-bridge.json`（含独立随机 Bearer Token，退出时校验 `pid + token` 后才删除防误删）；`wb-wecom` 携带 Bearer Token 转发入站后立即返回 `202 Accepted` 并进入 Message Center 路由分发。群聊入站优先解析 `conversation_id` / `chatid`（透传为 `conv=<chatid>`）与 `chattype` 并写入 `reply_route.destination`，同时透传群备注 `label`、结构化 `quote`（防文本伪造引用）与 `is_owner` 身份区分（保留 `from_userid` 发送者身份、隔离群聊与单聊粘性线程），支持用 `python3 core/cli.py comm bind --channel wecom --lead <实例> --conversation-id <chatid> --label "<群备注>"` 按群直绑路由；单聊缺少 `chatid` 时继续兼容回落 `from_userid`；
   - **白名单群免 `@` 旁听消息（通道无关 `is_mention` / `trigger` / `sender_name`）**：入站支持可选 `is_mention: false`、`trigger: "passive_watch"` 与发信人展示名 `sender_name`（去控制字符/bidi/方括号引号清洗）；旁听消息不解析正文 `@prefix`（防止群友互 `@` 触发 `NO_ROUTE` 或误跳其他管家），Prompt 自动附 `[旁听消息 · 未@机器人，默认静默记录，仅需介入时再回复]` 与 `trigger=passive_watch is_mention=false`；目标管家静默不回转 `idle` 超过 `idle_grace_ms` 后 `reconcile_stale()` 按 `completed` 正常完结（绝不误报 `INVOCATION_ORPHANED`），同时保留 `reply_expected` 与 `replyToken` 以便确需介入时直接回原群；
   - **双向出站与异步通知（`builtin.wecom-notifier` v1.1.0）**：完整保留原 `notifier.deliver`（订阅 `decision_created` / `task_completed` / `task_stalled` / `patrol_alert`，缺失配置礼貌返回 `skipped` 不触发熔断）与面板「在途总览」`wecom-notifier-health` 状态卡及 `test_ping`，同时新增 `channel.describe` 与 Fail-Closed 的 `channel.deliver`；运行时按需读取 `~/.config/workbuddy-app-tools/wecom.json`，仅放行回环地址（`127.0.0.1`、`localhost`、`::1`），使用标准库 `urllib.request.ProxyHandler({})` 绕过系统代理直连 `/v1/send/report`（`format: "markdown"`），`channel.deliver` 会把群聊或单聊 `destination` 透传为 `chatid`（发回原群或原会话，`destination` 为空时省略 `chatid` 回落 `owner_userid`；`notifier.deliver` 不受影响），自动清洗 KaTeX 并按 UTF-8 字节安全截断至 ≤ 4000 字节，全路径异常文案自动脱敏抹除 `ipc_token`。
 

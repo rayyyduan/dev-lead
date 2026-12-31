@@ -79,7 +79,7 @@ python3 core/cli.py decision create \
 ```text
 ~/.local/share/dev-lead/
 ├── dev-lead.db                 # SQLite WAL Schema v8（核心表 + 硬内核 5 表 + memories/FTS5 + mc_* + 4 张隔离插件表，0600）
-├── dev-lead.db.bak-v4          # 从 Schema v4 升级到 v5 时自动通过 conn.backup() 生成的热备（0600）
+├── dev-lead.db.bak-v<old>      # 触发 Schema 自动顺序迁移（如 v7→v8）时通过 conn.backup() 生成的热备（0600）
 ├── dev-lead.sock               # 本地常驻 UDS 控制面套接字（0600，配合 Go 原生 Hook 消除热路径冷启动）
 ├── bin/dev-lead-hook           # Go 原生 Hook 二进制（./install.sh --native-hook 自动编译）
 ├── dev-lead.db.bak-pre-sync    # 每次云同步拉取/离线导入落盘前自动生成的滚动热备（0600）
@@ -105,7 +105,7 @@ python3 core/cli.py decision create \
 
 ## 硬内核命令：证据门禁、`run` 存证、`lease` 租约与可靠投递
 
-为杜绝任务虚假完成、跨会话覆写和拍板丢单，Schema v4 新增了四组常用内核命令：
+为杜绝任务虚假完成、跨会话覆写和拍板丢单，内核提供六组常用命令：
 
 ```bash
 # 1. 创建带类型的任务（general / code / ui / investigation / docs / ops）
@@ -147,17 +147,19 @@ python3 core/cli.py memory list --lead work
 
 ## 原生 MCP Server、专职 Subagents 与统一会话 PA
 
-安装 `./install.sh` 后（除非传 `--no-mcp`），Antigravity（`~/.gemini/config/mcp_config.json`）、Cursor（`~/.cursor/mcp.json`）与 Claude Code（`~/.claude.json`）会自动注册本地零外依 `dev-lead` stdio MCP Server（`scripts/dev-lead-mcp.sh`），高频结构化读写可直接调用强类型原生工具：
+安装 `./install.sh` 后（除非传 `--no-mcp`），Antigravity（`~/.gemini/config/mcp_config.json`）、Cursor（`~/.cursor/mcp.json`）与 Claude Code（`~/.claude.json`）会自动注册本地零外依 `dev-lead` stdio MCP Server（`scripts/dev-lead-mcp.sh`，共 18 个强类型原生工具与 2 个资源），高频结构化读写可直接调用：
 
 | MCP 工具 / 资源 | 对应能力与约束 |
 |---|---|
-| `devlead_overview` / `devlead://overview` | 查看全局或指定大管家的实例、活跃任务、待拍板、Watchdog 告警与 `doctor` 体检 |
-| `devlead://lead/{lead}/context` | 调用 `context.build()` 返回硬控 ≤ 2,500 Token 的精准恢复上下文 |
+| `devlead_overview` / `devlead://overview` | 查看全局或指定大管家的实例、活跃任务、待拍板、Watchdog 告警与 `doctor` 体检（含启动 `contextBill`） |
+| `devlead://lead/{lead}/context` | 调用 `context.build()` 返回硬控 ≤ 2,500 Token 的精准恢复上下文（保底置顶 `instance.rules_md`） |
 | `devlead_task_capture` / `devlead_task_update` / `devlead_task_dispatch` / `devlead_task_complete` | 建单、走状态机更新（禁直接改 `done`）、跨管家派单（防撞单 + 经通信中心主动唤醒目标）、过 `verification.py` 证据门禁结单并返 `receipt`（自动释放任务租约并提示遗留 `device`/`worktree` 租约） |
 | `devlead_decision_open` / `devlead_decision_resolve` | 强类型发起待拍板（省 `decision_id` 自动递增 `P#`）与结案 |
 | `devlead_run_evidence` | 确定性执行命令，全量日志 SHA-256 落盘 `0600`，仅返 ≤ 10 行摘要 + `evidence_id` |
 | `devlead_memory_add` / `devlead_memory_search` | 沉淀带 `source_ref` 溯源记忆（支持 `supersede_id` 与可选 `candidate: true`）与 ≤ 500 Token FTS5 召回 |
 | `devlead_sessions` | 统一会话全景 PA（`list` / `handoff` / `archive_done`，默认 `dry_run: true`） |
+| `devlead_message_send` / `devlead_message_reply` / `devlead_message_status` / `devlead_channel_bind` / `devlead_channel_list` | 通道无关通信中心 5 件套：带可信 `ActorContext` 确定归因收发/回复消息、查投递状态与维护 M:N 通道绑定 |
+| `devlead_transcript_search` / `devlead_transcript_read` | 零模型跨会话转录检索与两段式按需读取原文片段 |
 
 CLI 侧等价会话 PA 命令：
 
@@ -171,7 +173,7 @@ python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 
 
 ## 微内核插件体系与内置 13 个插件
 
-`dev-lead` 将客户端适配、云端状态同步、安全规则、外部工单同步、异步通知与健康巡检统一收编到微内核插件底座（`core/plugins/`）。
+`dev-lead` 将客户端适配、云端状态同步、安全规则、外部工单同步、异步通知与健康巡检统一收编到微内核插件底座（`runtime/plugins/`）。
 
 ### 三层发现与安全信任墙
 
@@ -196,6 +198,7 @@ python3 core/cli.py session archive-done --idle-minutes 30 # 默认预览，传 
 | `builtin.protected-device-guard` | 安全闸门 | `inproc_python` / `fail_closed` | 优先读取 `local.md` 并叠加 `preferences.md` 与插件配置中的受保护设备，硬拦截未经同意的 `adb`/`hdc`/`idevice*`/`fastboot`/`ssh`/`scp` 操作（放行只读列举） |
 | `builtin.github-intake` | 工单 + 巡检 | `subprocess_stdio` / `fail_open` | 调本机 `gh` 拉取指派 Issue 经 `effects.intake` 防撞单入库、巡检滞留 PR 写总览卡；命令 `core/cli.py x github-sync`，面板按钮 `refresh_now` |
 | `builtin.webhook-notifier` | 异步通知 | `subprocess_stdio` / `fail_open` | 经游标异步事件泵订阅 `decision_created`/`decision_sent`/`task_stalled`/`patrol_alert`，纯 `urllib.request` 推飞书/Slack/通用 Webhook；面板按钮 `test_ping` |
+| `builtin.wecom-notifier` | 异步通知 + 双向通道 | `subprocess_stdio` / `fail_open` | 基于 `channel.v1` 与 `notifier.v1` 对接本机回环企微网关，支持事件通知、群聊原群回复与白名单群免 `@` 旁听；面板按钮 `test_ping` |
 | `builtin.repo-health-patrol` | 仓库巡检 | `subprocess_stdio` / `fail_open` | 巡检 > 450 行源码预警、文档 AI 套话回潮、已合入孤儿分支与多余 worktree 并写总览卡；命令 `core/cli.py x health-patrol`，面板按钮 `run_now` |
 
 > 想写自己的私有插件（包括接入第 4 种自定义云同步后端），可参考仓库自带示范模板 `plugins/examples/local-daily-brief/` 与内置 `plugins/builtin/sync-*/`（第 5 章有一步步安装与开发说明）。
