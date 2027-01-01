@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.gate import evaluate_pre_tool_use
+from .cli_views import compact_decisions_view, compact_tasks_view
 from .router import intake
 from core.schema import open_db
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
@@ -342,7 +343,9 @@ def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     try:
         act = args.action
         if act == "list":
-            return {"ok": True, "tasks": list_tasks(conn, args.lead or None, status=args.status or None)}
+            eff_status = (args.status or "").strip() or (None if getattr(args, "all", False) else "active")
+            tasks = list_tasks(conn, args.lead or None, status=eff_status)
+            return {"ok": True, "tasks": tasks if getattr(args, "full", False) else compact_tasks_view(tasks, include_lead=not bool((args.lead or "").strip()))}
         if act == "get":
             task = get_task(conn, args.task_id)
             return {"ok": task is not None, "task": task}
@@ -476,7 +479,8 @@ def _cmd_decision(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     try:
         act = args.action
         if act == "list":
-            return {"ok": True, "decisions": list_decisions(conn, args.lead or None, status=args.status or None)}
+            decs = list_decisions(conn, args.lead or None, status=args.status or None)
+            return {"ok": True, "decisions": decs if getattr(args, "full", False) else compact_decisions_view(decs, include_lead=not bool((args.lead or "").strip()))}
         if act == "delete":
             return {"ok": True, "deleted": delete_decision(conn, home, args.decision_id, lead_name=args.lead or None)}
         if act == "resolve":

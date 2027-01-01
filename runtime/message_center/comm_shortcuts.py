@@ -19,6 +19,7 @@ from core.schema import open_db
 from core.store import get_instance
 from core.utils import now_ms
 
+from ..cli_views import compact_comm_chats_result, compact_comm_history_result
 from .channel_cli_helpers import _require_admin_actor, handle_comm_cli_with_context
 from .channel_port import dispatch_channel_action
 from .directory_store import (
@@ -378,7 +379,8 @@ def _handle_comm_chats(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 "name": row["name"], "manualLabel": row["manual_label"], "manualNotes": row["manual_notes"],
                 "memberCount": row["member_count"], "fetchedAtMs": row["fetched_at_ms"], "updatedAtMs": row["updated_at_ms"],
             })
-        return {"ok": True, "count": len(items), "chats": items}
+        res = {"ok": True, "count": len(items), "chats": items}
+        return res if getattr(args, "full", False) else compact_comm_chats_result(res)
     finally:
         conn.close()
 
@@ -430,12 +432,13 @@ def _handle_comm_history(home: Path, args: argparse.Namespace, *, supervisor: Me
         seq = allocate_short_seq(conn, "chat", channel.channel_id, eff_chat)
         is_grp = infer_chat_is_group(conn, channel.channel_id, eff_chat)
         fmt_cid = format_chat_short_id(seq, is_group=is_grp)
-        return {
+        out = {
             "ok": True, "channelId": channel.channel_id, "chatId": eff_chat,
             "chat_id": fmt_cid, "chatShortId": f"c{seq}",
             "messages": res["messages"], "next_cursor": res["next_cursor"], "nextCursor": res["next_cursor"],
             "is_end": res["is_end"], "isEnd": res["is_end"], "count": len(res["messages"]),
         }
+        return out if getattr(args, "full", False) else compact_comm_history_result(out)
     finally:
         conn.close()
 

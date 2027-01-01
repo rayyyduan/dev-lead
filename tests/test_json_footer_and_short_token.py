@@ -565,13 +565,18 @@ class TestT42JsonFooterAndShortToken(unittest.TestCase):
         self.assertTrue(rep_res["ok"])
         self.assertEqual(get_delivery(self.conn, ing.delivery_id).state, "completed")
 
-        # 4b. `comm chats` outputs canonical `chat_id` (`group_1`, `dm_2`)
+        # 4b. `comm chats` outputs canonical `chat_id` (`group_1`, `dm_2`); `--full` keeps raw `chatId`
         chats_res = handle_comm_cli_entry(self.home, parser.parse_args(["comm", "chats"]), supervisor=sup)
-        by_raw = {c["chatId"]: c for c in chats_res["chats"]}
+        self.assertEqual({c["chat_id"] for c in chats_res["chats"]}, {"group_1", "dm_2"})
+        for c in chats_res["chats"]:
+            self.assertNotIn("chatId", c)
+            self.assertNotIn("shortId", c)
+        chats_full = handle_comm_cli_entry(self.home, parser.parse_args(["comm", "chats", "--full"]), supervisor=sup)
+        by_raw = {c["chatId"]: c for c in chats_full["chats"]}
         self.assertEqual(by_raw["wr_core_dev"]["chat_id"], "group_1")
         self.assertEqual(by_raw["u_dm_boss"]["chat_id"], "dm_2")
 
-        # 4c. `comm history --chat-id group_1` (and legacy `--chat c1`)
+        # 4c. `comm history --chat-id group_1` (and legacy `--chat c1`, plus `--full`)
         hist_res = handle_comm_cli_entry(
             self.home,
             parser.parse_args(["comm", "history", "--chat-id", "group_1", "--limit", "10"]),
@@ -579,8 +584,14 @@ class TestT42JsonFooterAndShortToken(unittest.TestCase):
         )
         self.assertTrue(hist_res["ok"])
         self.assertEqual(hist_res["chat_id"], "group_1")
-        self.assertEqual(hist_res["chatId"], "wr_core_dev")
+        self.assertNotIn("chatId", hist_res)
         self.assertEqual(hist_res["count"], 1)
+        hist_full = handle_comm_cli_entry(
+            self.home,
+            parser.parse_args(["comm", "history", "--chat-id", "group_1", "--limit", "10", "--full"]),
+            supervisor=sup,
+        )
+        self.assertEqual(hist_full["chatId"], "wr_core_dev")
 
         hist_legacy = handle_comm_cli_entry(
             self.home,

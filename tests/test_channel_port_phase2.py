@@ -578,14 +578,21 @@ class TestChannelPortPhase2(unittest.TestCase):
         t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         t.start()
         try:
-            # UDS: comm chats
+            # UDS: comm chats (default compact view + --full)
             r_chats = send_service_request(self.home, {"op": "cli", "args": ["comm", "chats"]}, socket_path=sock_path)
             self.assertTrue(r_chats["ok"], r_chats)
             chats = r_chats["result"]["chats"]
             self.assertEqual(len(chats), 1)
-            self.assertEqual(chats[0]["displayId"], "[c1]")
+            self.assertEqual(chats[0]["chat_id"], "group_1")
+            self.assertEqual(chats[0]["channel_id"], "ch-wecom")
             self.assertEqual(chats[0]["name"], "UDS测试群")
-            self.assertEqual(chats[0]["memberCount"], 5)
+            self.assertEqual(chats[0]["member_count"], 5)
+            self.assertEqual(chats[0]["notes"], "回归测试")
+            self.assertNotIn("displayId", chats[0])
+            r_chats_full = send_service_request(self.home, {"op": "cli", "args": ["comm", "chats", "--full"]}, socket_path=sock_path)
+            self.assertTrue(r_chats_full["ok"], r_chats_full)
+            self.assertEqual(r_chats_full["result"]["chats"][0]["displayId"], "[c1]")
+            self.assertEqual(r_chats_full["result"]["chats"][0]["memberCount"], 5)
 
             # UDS: comm history --chat c1 --cursor ...
             r_hist = send_service_request(

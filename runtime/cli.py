@@ -156,6 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subline", action="append", default=None)
     p.add_argument("--started-at", default=None)
     p.add_argument("--queued", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--all", action="store_true", help="Include all task statuses in `task list` (default: active only).")
+    p.add_argument("--full", action="store_true", help="Return full task objects in `task list`.")
 
     p = sub.add_parser("run", parents=[home_parent])
     p.add_argument("--lead", required=True)
@@ -194,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--status", default=None)
     p.add_argument("--option", default="")
     p.add_argument("--note", default="")
+    p.add_argument("--full", action="store_true", help="Return full decision objects in `decision list`.")
 
     p = sub.add_parser("intake", parents=[home_parent])
     p.add_argument("--ext-ref", required=True)
@@ -346,6 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--idempotency-key", default="")
     p.add_argument("--state", default="")
     p.add_argument("--dispatch", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--full", action="store_true", help="Return full payloads for `comm chats` / `comm history`.")
     p.add_argument("--socket", default=None)
     return parser
 
