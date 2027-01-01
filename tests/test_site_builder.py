@@ -359,12 +359,15 @@ plain fenced code
                 self.assertLess(asset_path.stat().st_size, 1024 * 1024, f"Asset exceeds 1 MiB: {asset_name}")
 
             # Landing page plain-language red-lines (no internal jargon or historical comparisons)
+            self.assertIn('class="phone-card"', index_html)
+            self.assertIn('class="collab-card"', index_html)
             body_match = re.search(r"<body[^>]*>(.*?)</body>", index_html, re.DOTALL | re.I)
             assert body_match is not None
             visible_landing = re.sub(r"<script[^>]*>.*?</script>", "", body_match.group(1), flags=re.DOTALL | re.I)
             for forbidden_term in (
                 "Schema", "ADR", "WAL", "SQLite", "UDS", "MCP", "Hook", "Sidecar",
                 "devlead_worker", "devlead_reviewer", "棘轮", "省了", "提速", "瘦身",
+                "ChannelPort", "chat_id", "lead_", "reply_token", "passive_watch", "HTalk",
             ):
                 self.assertNotIn(forbidden_term, visible_landing, f"Forbidden term in landing page: {forbidden_term}")
 
@@ -378,6 +381,7 @@ plain fenced code
             self.assertIn("white-space: nowrap;", docs_html)
             self.assertNotIn('id="hero-shot-img"', docs_html)
             self.assertNotIn('class="phone-card"', docs_html)
+            self.assertNotIn('class="collab-card"', docs_html)
 
             site_data = _extract_site_data_json(docs_html)
             self.assertEqual(site_data["version"], live_version)

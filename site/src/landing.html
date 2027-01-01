@@ -82,7 +82,7 @@
       <div class="wrap">
         <div class="hero-head">
           <h1 id="hero-title" class="hero-title">给你的 AI 编程工具配个大管家</h1>
-          <p class="hero-sub">搜代码、跑测试、做复核放后台推进，主窗口只看简报和待拍板。<br>离开电脑用手机企微也能做决定，换新窗口照样接上进度。</p>
+          <p class="hero-sub">搜代码、跑测试、做复核放后台推进，主窗口只看简报和待拍板。<br>企微里随时双向派活收汇报，不同项目的大管家还能自己互通协作。</p>
           <div class="hero-actions">
             <a class="btn-primary" href="#install">30 秒安装</a>
             <a class="btn-quiet" href="docs.html">阅读说明书 →</a>
@@ -107,7 +107,7 @@
     <section class="section" id="scenarios" aria-labelledby="scenarios-title">
       <div class="wrap">
         <div class="section-head">
-          <h2 id="scenarios-title" class="section-title">日常开发，省下这三件事</h2>
+          <h2 id="scenarios-title" class="section-title">日常开发，省下这四件事</h2>
         </div>
 
         <div class="scenario-list">
@@ -125,20 +125,21 @@
           <article class="scenario-row scenario-row-flip">
             <div class="scenario-copy">
               <span class="scenario-num">02</span>
-              <h3 class="scenario-title">离开电脑，手机企微照样拍板</h3>
-              <p class="scenario-desc">起身倒水、开会或下班路上遇到关键取舍，大管家会把背景和选项发到企微。手机回一个数字，桌面端立刻按你的选择往下推。</p>
+              <h3 class="scenario-title">企微里随时双向沟通</h3>
+              <p class="scenario-desc">在企微私聊或群里随时问进度、直接派需求，也能实时收到待拍板选项和验收简报。离开电脑照样把整件事从头推到尾。</p>
             </div>
             <div class="scenario-media">
-              <div class="phone-card" aria-label="企业微信审批对话示意">
+              <div class="phone-card" aria-label="企业微信双向协作对话示意">
                 <div class="phone-top"><span>企业微信 · dev-lead 大管家</span><span class="phone-dot">在线</span></div>
                 <div class="phone-chat">
+                  <div class="bubble bubble-out"><p>@payments-api 退款防重进度怎样？顺便把对账导出安排上</p></div>
                   <div class="bubble bubble-in">
-                    <div class="bubble-tag">payments-api · 待拍板</div>
-                    <p>退款接口防重用哪种方案？</p>
+                    <div class="bubble-tag">payments-api · 进度与待拍板</div>
+                    <p>对账导出已排进后台。退款防重需要你拍板：</p>
                     <p class="bubble-opts">1. 客户端传 refund_key（推荐）<br>2. 服务端组合键无感上线</p>
                   </div>
                   <div class="bubble bubble-out"><p>1，客户端补传更稳</p></div>
-                  <div class="bubble bubble-in"><p>收到，桌面端已按方案 1 继续推进，验证通过后发你简报。</p></div>
+                  <div class="bubble bubble-in"><p>已按方案 1 改完并测通，简报和改动清单已发你。</p></div>
                 </div>
               </div>
             </div>
@@ -147,6 +148,34 @@
           <article class="scenario-row">
             <div class="scenario-copy">
               <span class="scenario-num">03</span>
+              <h3 class="scenario-title">多个管家直接对话协作</h3>
+              <p class="scenario-desc">遇到跨项目改动，总管直接把活派给对应仓库的管家；前后端管家之间还能互相发消息、对齐字段和同步进度，不用你来回复制当传话筒。</p>
+            </div>
+            <div class="scenario-media">
+              <div class="collab-card" aria-label="多管家直接对话协作示意">
+                <div class="collab-top">
+                  <div class="handoff-meta"><span>总管 · 跨项目统筹</span><span class="handoff-pill handoff-pill-live">已派发 2 个仓库</span></div>
+                  <p class="handoff-main">退款防重上线：后端补校验接口，前端同步补请求头并一起联调</p>
+                </div>
+                <div class="handoff-arrow" aria-hidden="true">↓ 自动派单 · 管家间直接同步</div>
+                <div class="collab-peers">
+                  <div class="collab-peer">
+                    <div class="collab-peer-head"><span class="h-dot h-dot-claude"></span><strong>payments-api 管家</strong></div>
+                    <p>已补齐 refund_key 校验，已把请求头和错误码发给 web-console 对齐。</p>
+                  </div>
+                  <div class="collab-peer">
+                    <div class="collab-peer-head"><span class="h-dot h-dot-agy"></span><strong>web-console 管家</strong></div>
+                    <p>已收到字段约定，补完请求头并跑通联调，结果已回报总管。</p>
+                  </div>
+                </div>
+                <div class="collab-sync">payments-api ⇄ web-console · 接口已对齐 · 联调验证通过</div>
+              </div>
+            </div>
+          </article>
+
+          <article class="scenario-row scenario-row-flip">
+            <div class="scenario-copy">
+              <span class="scenario-num">04</span>
               <h3 class="scenario-title">换新窗口不失忆</h3>
               <p class="scenario-desc">在途进度、项目约定和拍过的板都会自动留在本机。哪怕会话变长重开，或者隔天换个新窗口继续干，开口就能直接接上。</p>
             </div>
