@@ -5,6 +5,7 @@ Zero external dependencies — Python 3.12 standard library only.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -20,7 +21,12 @@ from .task_titles import normalize_short_title
 from .utils import TASK_TYPES, jdumps, jloads, normalize_ext_ref, now_ms
 from .verification import enforce_completion_gate
 
-__all__ = ["archive_done_tasks", "archive_task", "complete_task", "create_task", "row_to_task", "update_task"]
+__all__ = [
+    "RECENT_TITLE_DEDUP_WINDOW_MS", "apply_evidence_to_task", "archive_done_tasks",
+    "archive_task", "complete_task", "create_task", "row_to_task", "update_task",
+]
+
+RECENT_TITLE_DEDUP_WINDOW_MS = 10 * 60 * 1000
 
 _UPDATABLE_COLS: dict[str, str] = {
     "code": "code", "title": "title", "short_title": "short_title", "agent_id": "agent_id",
@@ -82,6 +88,79 @@ def _emit_task_mutation(
     if project: schedule_projection(conn, home, lead_name)
 
 
+def _normalize_dedup_title(title: str) -> str:
+    return re.sub(r"\s+", " ", str(title or "").strip()).lower()
+
+
+def _find_duplicate_active_task(
+    conn: sqlite3.Connection, lead: str, clean_code: str, clean_title: str, norm_ref: str | None, ts: int,
+) -> tuple[sqlite3.Row, str] | None:
+    if norm_ref:
+        ext_owner = conn.execute(
+            "SELECT id, lead_name FROM tasks WHERE ext_ref = ? AND status = 'active' LIMIT 1", (norm_ref,),
+        ).fetchone()
+        if ext_owner is not None and str(ext_owner["lead_name"] or "") != lead:
+            return None
+    if clean_code:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') "
+            "AND LOWER(TRIM(code)) = LOWER(?) ORDER BY updated_at_ms DESC, created_at_ms DESC LIMIT 1",
+            (lead, clean_code),
+        ).fetchone()
+        if row is not None and not (norm_ref and (row["ext_ref"] or "") != norm_ref):
+            return row, "active_code"
+    norm_title = _normalize_dedup_title(clean_title)
+    if norm_title:
+        rows = conn.execute(
+            "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') "
+            "AND created_at_ms >= ? AND created_at_ms <= ? ORDER BY created_at_ms DESC, id DESC",
+            (lead, ts - RECENT_TITLE_DEDUP_WINDOW_MS, ts),
+        ).fetchall()
+        for row in rows:
+            if _normalize_dedup_title(str(row["title"] or "")) != norm_title:
+                continue
+            if norm_ref and (row["ext_ref"] or "") != norm_ref:
+                continue
+            return row, "recent_title"
+    return None
+
+
+def apply_evidence_to_task(
+    conn: sqlite3.Connection, home: str | Path, task_id: str, *,
+    verification_level: str, revision: str, ts: int,
+) -> bool:
+    """Update task verification metadata in caller's tx and auto-promote `planned -> working`."""
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        return False
+    if resolve_row_state(row) == "planned":
+        mirrors = derive_legacy_mirrors("working", None)
+        conn.execute(
+            "UPDATE tasks SET state = 'working', status = ?, lifecycle_state = ?, queued = ?, "
+            "verification_level = ?, revision = CASE WHEN ? != '' THEN ? ELSE revision END, "
+            "started_at_ms = COALESCE(started_at_ms, ?), "
+            "started_source = CASE WHEN started_at_ms IS NULL AND (started_source IS NULL OR started_source = '' OR started_source = 'unknown') "
+            "THEN 'evidence' ELSE started_source END, version = version + 1, updated_at_ms = ? WHERE id = ?",
+            (mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], verification_level, revision, revision, ts, ts, task_id),
+        )
+        lead = str(row["lead_name"] or "")
+        conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, lead))
+        _append_event_raw(
+            conn, home, lead, "task_evidence_activated",
+            {"taskId": task_id, "fromState": "planned", "toState": "working", "verificationLevel": verification_level},
+            ts_ms=ts, bump=False,
+        )
+        append_outbox_event(conn, entity_type="task", entity_id=task_id, op="updated", payload={"taskId": task_id, "state": "working", "verificationLevel": verification_level}, created_at_ms=ts)
+        schedule_projection(conn, home, lead)
+        return True
+    conn.execute(
+        "UPDATE tasks SET verification_level = ?, revision = CASE WHEN ? != '' THEN ? ELSE revision END, "
+        "version = version + 1, updated_at_ms = ? WHERE id = ?",
+        (verification_level, revision, revision, ts, task_id),
+    )
+    return False
+
+
 def create_task(
     conn: sqlite3.Connection, home: str | Path, lead_name: str, title: str, *,
     task_id: str | None = None, code: str = "", short_title: str = "",
@@ -92,7 +171,8 @@ def create_task(
     depends_on: list[str] | None = None, sublines: list[str] | None = None, raw_text: str = "",
     queued: bool = False, started_at_ms: int | None = None, started_source: str = "unknown",
     created_at_ms: int | None = None, repo: str | None = None,
-    allow_system_transition: bool = False, bump: bool = True, project: bool = True,
+    allow_system_transition: bool = False, allow_duplicate: bool = False,
+    bump: bool = True, project: bool = True,
 ) -> dict[str, Any]:
     """Create a task with authoritative 6-state `state`, `version=1`, and derived legacy mirrors."""
     clean_title = str(title or "").strip()
@@ -128,6 +208,14 @@ def create_task(
     clean_code, clean_rev = str(code or "").strip(), str(revision or "").strip()
 
     with tx(conn):
+        if not allow_duplicate and eff_state not in TERMINAL_TASK_STATES:
+            dup = _find_duplicate_active_task(conn, lead, clean_code, clean_title, norm_ref, ts)
+            if dup is not None:
+                dup_row, dup_reason = dup
+                existing = row_to_task(dup_row)
+                existing["deduped"] = True
+                existing["dedupReason"] = dup_reason
+                return existing
         conn.execute(
             "INSERT INTO tasks ("
             "id, lead_name, code, title, short_title, state, state_note, version, archived_at_ms, "

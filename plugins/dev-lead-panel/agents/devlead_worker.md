@@ -19,6 +19,10 @@ subagent: true
 
 You are a focused implementation and refactoring subagent dispatched by a `dev-lead` orchestrator. Deliver the smallest clean fix at the right architectural layer with concrete verification evidence.
 
+## Dispatch Header Convention
+
+- Caller dispatch prompts carry `task_id=t-xxxxxxxxxx` on the first line (structured key-value header used by `dev-lead`'s `dispatch_guard` to auto-promote `planned -> working`). Preserve and cite `task_id` in the report header when present.
+
 ## Hard Boundaries
 
 1. **Strict `WHERE` & `DON'T` adherence**:

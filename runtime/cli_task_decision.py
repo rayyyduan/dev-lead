@@ -88,8 +88,13 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 ext_ref=args.ext_ref or None, agent_id=args.agent_id or "", model_tier=args.model_tier or "",
                 summary_path=args.summary_path or "", depends_on=_split_csv(args.depends_on),
                 sublines=args.subline or [], queued=bool(args.queued), started_at_ms=started_ms,
+                allow_duplicate=bool(getattr(args, "allow_duplicate", False)),
             )
-            return {"ok": True, "task": task}
+            out_create: dict[str, Any] = {"ok": True, "task": task}
+            if task.get("deduped"):
+                out_create["deduped"] = True
+                out_create["dedupReason"] = task.get("dedupReason", "")
+            return out_create
         fields = {k: v for k in ("code", "title", "short_title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref") if (v := getattr(args, k, None)) is not None}
         if args.depends_on is not None:
             fields["depends_on"] = _split_csv(args.depends_on)
@@ -155,6 +160,7 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     ext_ref = str(args.get("ext_ref") or "").strip() or None
     agent_id, model_tier, summary_path = str(args.get("agent_id") or "").strip(), str(args.get("model_tier") or "").strip(), str(args.get("summary_path") or "").strip()
     cwd, started_at, queued = str(args.get("cwd") or "").strip(), str(args.get("started_at") or "").strip(), bool(args.get("queued", False))
+    allow_duplicate = bool(args.get("allow_duplicate", False))
     depends_on = [str(d).strip() for d in (args.get("depends_on") or []) if str(d).strip()]
 
     cli_args = ["task", "create", "--lead", lead, "--title", title, "--type", task_type]
@@ -163,6 +169,8 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
             cli_args.extend([flag, val])
     if queued:
         cli_args.append("--queued")
+    if allow_duplicate:
+        cli_args.append("--allow-duplicate")
     for dep in depends_on:
         cli_args.extend(["--depends-on", dep])
 
@@ -171,8 +179,12 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
         try:
             if get_instance(conn, lead) is None:
                 raise KernelError(ERROR_NOT_FOUND, f"Instance not found: {lead}")
-            task = create_task(conn, server.home, lead, title, code=code, short_title=short_title, state=state, state_note=state_note, task_type=task_type, lifecycle_state=lifecycle_state, revision=compute_workspace_revision(cwd) if cwd else "", ext_ref=ext_ref, agent_id=agent_id, model_tier=model_tier, summary_path=summary_path, depends_on=depends_on, queued=queued, started_at_ms=parse_timestamp_ms(started_at) if started_at else None)
-            return {"ok": True, "task": task}
+            task = create_task(conn, server.home, lead, title, code=code, short_title=short_title, state=state, state_note=state_note, task_type=task_type, lifecycle_state=lifecycle_state, revision=compute_workspace_revision(cwd) if cwd else "", ext_ref=ext_ref, agent_id=agent_id, model_tier=model_tier, summary_path=summary_path, depends_on=depends_on, queued=queued, started_at_ms=parse_timestamp_ms(started_at) if started_at else None, allow_duplicate=allow_duplicate)
+            out: dict[str, Any] = {"ok": True, "task": task}
+            if task.get("deduped"):
+                out["deduped"] = True
+                out["dedupReason"] = task.get("dedupReason", "")
+            return out
         finally:
             conn.close()
 

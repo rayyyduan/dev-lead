@@ -160,6 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subline", action="append", default=None)
     p.add_argument("--started-at", default=None)
     p.add_argument("--queued", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--allow-duplicate", action="store_true", default=False, help="Bypass active code / recent title deduplication on `task create`.")
     p.add_argument("--all", action="store_true", help="Include all task statuses in `task list` (default: active only).")
     p.add_argument("--full", action="store_true", help="Return full task objects in `task list`.")
 

@@ -134,7 +134,7 @@ def _ensure_dispatch_task(
             return existing_task["id"], str(existing_task.get("code") or code), None
 
     created = create_task(
-        conn, home_path, dst, title, code=code or raw_task_id, task_type=task_type,
+        conn, home_path, dst, title, code=code or raw_task_id, state="planned", task_type=task_type,
         ext_ref=norm_ref or None, depends_on=deps, sublines=[body] if body else [],
         raw_text=f"{title}\n{body}".strip(), bump=False, project=False,
     )

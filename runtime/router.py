@@ -105,7 +105,7 @@ def intake_in_tx(
         try:
             task = create_task(
                 conn, home_path, chosen, clean_title,
-                code=code, ext_ref=norm_ref or None,
+                code=code, state="planned", ext_ref=norm_ref or None,
                 sublines=[body.strip()] if body.strip() else [],
                 raw_text=f"{clean_title}\n{body}".strip(),
                 bump=False,
@@ -123,6 +123,17 @@ def intake_in_tx(
                 "task_id": existing["id"],
                 "task_code": existing["code"],
                 "title": existing["title"],
+            }
+        if task.get("deduped"):
+            return {
+                "ok": True,
+                "deduped": True,
+                "dedupReason": task.get("dedupReason", ""),
+                "ext_ref": task["ext_ref"],
+                "owner_lead": task["lead_name"],
+                "task_id": task["id"],
+                "task_code": task["code"],
+                "title": task["title"],
             }
 
         msg_body = f"[新单接入 {norm_ref}] {clean_title}" if norm_ref else f"[新单接入] {clean_title}"
@@ -292,7 +303,7 @@ def dispatch_to_lead(
                     }
                 created = create_task(
                     conn, home_path, dst, clean_title,
-                    code=created_task_id, ext_ref=norm_ref, depends_on=deps,
+                    code=created_task_id, state="planned", ext_ref=norm_ref, depends_on=deps,
                     sublines=[body.strip()] if body.strip() else [],
                     raw_text=f"{clean_title}\n{body}".strip(),
                     bump=False, project=False,
@@ -305,7 +316,7 @@ def dispatch_to_lead(
                 else:
                     created = create_task(
                         conn, home_path, dst, clean_title,
-                        code=raw_task_id, ext_ref=None, depends_on=deps,
+                        code=raw_task_id, state="planned", ext_ref=None, depends_on=deps,
                         sublines=[body.strip()] if body.strip() else [],
                         raw_text=f"{clean_title}\n{body}".strip(),
                         bump=False, project=False,

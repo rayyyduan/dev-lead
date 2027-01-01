@@ -47,7 +47,13 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "devlead_task_capture",
-            "description": "Capture a new active task into the dev-lead SQLite WAL kernel so nothing is dropped.",
+            "description": (
+                "Capture a task into the dev-lead SQLite WAL kernel. "
+                "Do NOT capture pure Q&A, casual chat, or trivial single-turn read-only lookups; "
+                "DO capture work with concrete deliverables (code/bugfix/plan/MR), subagent dispatches, "
+                "multi-turn tracking, pending decisions, or external issue refs (`ext_ref`). "
+                "Deduplicates active same-code or recent (10m) same-title tasks unless `allow_duplicate=true`."
+            ),
             "inputSchema": {
                 "type": "object",
                 "required": ["lead", "title"],
@@ -68,6 +74,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "cwd": {"type": "string", "description": "Optional git workspace path for revision fingerprint."},
                     "started_at": {"type": "string", "description": "Optional start timestamp."},
                     "queued": {"type": "boolean", "default": False},
+                    "allow_duplicate": {"type": "boolean", "default": False, "description": "Bypass active code / 10-minute same-title deduplication when explicitly intended."},
                 },
                 "additionalProperties": False,
             },

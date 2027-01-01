@@ -12,9 +12,9 @@ description: >-
 ## 0. 核心规则速查（Hook SSOT）
 
 <!-- dev-lead:recovery-rules:start -->
-2. 主对话轻重分流：已有结论直答，查状态与低噪音极轻活（1–2 个已知小文件、极短单条 CLI、改几行配置/状态）直做；高噪音读取、耗时刷屏构建测试/录屏、正式写码并行与独立复核一律委派子代理，走 `reports/<id>.md` + ≤8 行 `.summary.md` 双文件交付并只回简报。
+2. 主对话轻重分流与建单边界：纯问答、闲聊与极轻单轮只读活（1–2 个已知小文件、单条短 CLI）直做不建单；有交付物（改码/修 Bug/方案/MR）、派子代理、跨轮推进、待拍板或带外部单号必建单；高噪音读取、耗时刷屏构建测试/录屏、正式写码并行与独立复核一律委派子代理，走 `reports/<id>.md` + ≤8 行 `.summary.md` 双文件交付并只回简报。
 3. 续问与定档：同查追问优先 `send_message` 续问原代理；换阶段（查因转写码/转录屏）、新任务、复核、失联或偏长则基于详报换短代理；恢复后先 `manage_subagents(list)`。轻量活（查状态/搜日志/小改/验证/`qa-*`/发 MR）显式 `Model: "flash"`，QA 一单一短代理，`swarm(action="add")` 必指定 `model`；深根因/核心改码/架构/复核走 `inherit`（拿不准不降档）；每次独立定档，`[flash]` 不接升级深追问。
-4. 主对话只读 ≤8 行简报；写码/重构派单必带 `WHERE` 与 `DON'T`，详报附「改动审查三问」（接口与调用方 / 空值与边界 / 根治或绕过，范围外旧债只记不改），严禁子代理嵌套拉起常驻后台监听；变更即落盘，派发记 `agent=<ID>`（降档标 `[flash]`）；恢复/接管/久默先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）。
+4. 主对话只读 ≤8 行简报；派子代理首行带 `task_id=t-xxxxxxxxxx`（自动流转进行中），写码/重构派单必带 `WHERE` 与 `DON'T`，详报附「改动审查三问」（接口与调用方 / 空值与边界 / 根治或绕过，范围外旧债只记不改），严禁子代理嵌套拉起常驻后台监听；变更即落盘，派发记 `agent=<ID>`（降档标 `[flash]`）；恢复/接管/久默先做三方对账（`state.md` ↔ `manage_subagents(list)` ↔ `reports/*.summary.md`）。
 5. 拍板禁顺嘴夹带二选一；一事一条优先 MCP `devlead_decision_open`（回退 `core/cli.py decision create --opt ...`，省 `--decision-id` 自动分 `P#`）拿真实 `P#` 后再带 `P#` 列选项（无 `P#` 违规）；收 `[拍板 ...]` 精准执行并 `devlead_decision_resolve` 结单。
 <!-- dev-lead:recovery-rules:end -->
 

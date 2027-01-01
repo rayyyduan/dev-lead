@@ -292,16 +292,8 @@ def record_evidence(
             if trow is not None:
                 eval_rev = rev or str(trow["revision"] or "")
                 ev_state = evaluate_task_verification(conn, tid, current_revision=eval_rev)
-                conn.execute(
-                    """
-                    UPDATE tasks
-                    SET verification_level = ?,
-                        revision = CASE WHEN ? != '' THEN ? ELSE revision END,
-                        version = version + 1, updated_at_ms = ?
-                    WHERE id = ?
-                    """,
-                    (ev_state["level"], rev, rev, ts, tid),
-                )
+                from .task_ops import apply_evidence_to_task
+                apply_evidence_to_task(conn, home, tid, verification_level=ev_state["level"], revision=rev, ts=ts)
         append_outbox_event(
             conn,
             entity_type="evidence",

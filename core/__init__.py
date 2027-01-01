@@ -26,6 +26,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "DEFAULT_TOKEN_BUDGET": (".context_builder", "DEFAULT_TOKEN_BUDGET"),
     "build_recovery_context": (".context_builder", "build_recovery_context"),
     "estimate_tokens": (".context_builder", "estimate_tokens"),
+    # dispatch_guard
+    "SUBAGENT_DISPATCH_TOOLS": (".dispatch_guard", "SUBAGENT_DISPATCH_TOOLS"),
+    "extract_structured_task_id": (".dispatch_guard", "extract_structured_task_id"),
+    "handle_subagent_dispatch": (".dispatch_guard", "handle_subagent_dispatch"),
+    "is_subagent_dispatch_tool": (".dispatch_guard", "is_subagent_dispatch_tool"),
     # gate
     "evaluate_pre_tool_use": (".gate", "evaluate_pre_tool_use"),
     # layers
