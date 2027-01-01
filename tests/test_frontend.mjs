@@ -39,6 +39,13 @@ import {
   renderSafeMarkdown,
   stripMarkdownInline,
 } from '../plugins/dev-lead-panel/sidecars/panel/client/format.js';
+import {
+  buildLinearOverviewGroups,
+  buildOverviewForest,
+  buildSubtreeBubblePills,
+  formatChildProgress,
+} from '../plugins/dev-lead-panel/sidecars/panel/client/overview-tree-model.js';
+import { renderTaskDrawerContent } from '../plugins/dev-lead-panel/sidecars/panel/client/overview-drawer.js';
 import { findPreviewableEvidenceIndex } from '../plugins/dev-lead-panel/sidecars/panel/client/quicklook.js';
 import {
   MOBILE_BREAKPOINT_PX,
@@ -1019,7 +1026,14 @@ describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401
         const listeners = new Map();
         const el = {
           id,
-          textContent: '',
+          _textContent: '',
+      get textContent() {
+        return this._textContent;
+      },
+      set textContent(val) {
+        this._textContent = String(val ?? '');
+        if (Array.isArray(this.children)) this.children.length = 0;
+      },
           classList: {
             add: (...xs) => xs.forEach((x) => cls.add(x)),
             remove: (...xs) => xs.forEach((x) => cls.delete(x)),
@@ -1307,7 +1321,14 @@ describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401
       const listeners = new Map();
       const el = {
         id,
-        textContent: '',
+        _textContent: '',
+      get textContent() {
+        return this._textContent;
+      },
+      set textContent(val) {
+        this._textContent = String(val ?? '');
+        if (Array.isArray(this.children)) this.children.length = 0;
+      },
         classList: {
           add: (...xs) => xs.forEach((x) => cls.add(x)),
           remove: (...xs) => xs.forEach((x) => cls.delete(x)),
@@ -1470,7 +1491,14 @@ describe('T17 anti-blank-panel — boot-guard, API timeout/status, SSE pid & 401
     const makeEl = (initialClasses = []) => {
       const cls = new Set(initialClasses);
       return {
-        textContent: '',
+        _textContent: '',
+      get textContent() {
+        return this._textContent;
+      },
+      set textContent(val) {
+        this._textContent = String(val ?? '');
+        if (Array.isArray(this.children)) this.children.length = 0;
+      },
         innerHTML: '',
         title: '',
         style: {},
@@ -1777,7 +1805,14 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         cls.clear();
         for (const c of this._className.split(/\s+/).filter(Boolean)) cls.add(c);
       },
-      textContent: '',
+      _textContent: '',
+      get textContent() {
+        return this._textContent;
+      },
+      set textContent(val) {
+        this._textContent = String(val ?? '');
+        if (Array.isArray(this.children)) this.children.length = 0;
+      },
       innerHTML: '',
       title: '',
       type: '',
@@ -1848,7 +1883,7 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     assert.equal(stripMarkdownInline(''), '');
   });
 
-  test('renderOverview renders unified task checklist with status pills, expandable details, report pills, and collapsed orphans', () => {
+  test('renderOverview renders Linear collapsible tree with status/instance grouping, progress pill, deep alert bubbles, drawer, and collapsed orphans', () => {
     const domIds = [
       'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
       'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
@@ -1859,7 +1894,8 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
     ];
     const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
-    const openedReports = [];
+    const selectedTasks = [];
+    const revealedTasks = [];
     const prevDoc = globalThis.document;
     const prevRaf = globalThis.requestAnimationFrame;
     const prevCaf = globalThis.cancelAnimationFrame;
@@ -1872,144 +1908,73 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       const now = Date.now();
       store.applyServerOverview({
         ok: true,
-        totalInProgress: 3,
+        totalInProgress: 4,
         totalMonitors: 0,
         instances: [
           {
-            name: 'dev-lead-core',
-            role: 'lead',
-            completedTaskCount: 12,
+            name: 'meta-lead',
+            role: 'meta',
+            completedTaskCount: 5,
+            pendingCount: 1,
             tasks: [
               {
-                id: 't-ready',
-                taskId: 'T17',
-                title: '侧栏面板白屏修复',
-                fullTitle: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
+                id: 't-root',
+                taskId: 'T10',
+                parentId: null,
+                sortOrder: 1000,
+                depth: 1,
+                title: '登录重构总需求',
+                fullTitle: '登录重构总需求（多仓协同）',
                 state: 'working',
                 stateLabel: '进行中',
                 stateTone: 'active',
-                stateNote: '',
-                version: 2,
-                pendingDecisionId: null,
-                signals: { hasFreshSummary: true, blockingDeps: [], isStalled: false, runHealth: 'observed_running', readySummaryFile: 'reports/T17-review.summary.md' },
-                badges: [{ kind: 'ready_to_collect', label: '待核收', tone: 'ready' }],
-                displayStatus: 'working',
-                displayStatusLabel: '进行中',
-                displayStatusTone: 'active',
-                displayStatusDetail: '待核收',
-                updatedAtMs: now - 60_000,
-                completedAtMs: null,
-                modelTier: null,
-                summaryFile: 'reports/T17-review.summary.md',
-                latestSummary: {
-                  file: 'T17-review.summary.md',
-                  reportFile: 'reports/T17-review.md',
-                  preview: '- **审查**：全部单测通过 `TEST_VERIFIED`',
-                  cleanPreview: '审查：全部单测通过 TEST_VERIFIED',
-                  mtimeMs: now - 60_000,
-                },
-                reports: [
-                  {
-                    file: 'T17-review.summary.md',
-                    reportFile: 'reports/T17-review.md',
-                    preview: '- **审查**：全部单测通过',
-                    cleanPreview: '审查：全部单测通过',
-                    mtimeMs: now - 60_000,
-                  },
-                  {
-                    file: 'T17-fix.summary.md',
-                    reportFile: 'reports/T17-fix.md',
-                    preview: '- **改动**：补齐经典脚本打包',
-                    cleanPreview: '改动：补齐经典脚本打包',
-                    mtimeMs: now - 120_000,
-                  },
-                ],
-              },
-              {
-                id: 't-prog',
-                taskId: 'T21',
-                title: '总览重构为任务状态清单',
-                fullTitle: null,
-                state: 'needs_you',
-                stateLabel: '待拍板',
-                stateTone: 'amber',
-                stateNote: '',
                 version: 3,
-                pendingDecisionId: 'P1',
-                signals: { hasFreshSummary: false, blockingDeps: [], isStalled: false, runHealth: 'idle' },
-                badges: [{ kind: 'pending_decision', label: '拍板 P1', tone: 'amber' }],
-                displayStatus: 'needs_you',
-                displayStatusLabel: '待拍板',
-                displayStatusTone: 'amber',
-                displayStatusDetail: '拍板 P1',
-                updatedAtMs: now - 120_000,
-                completedAtMs: null,
-                modelTier: 'flash',
-                summaryFile: null,
-                latestSummary: null,
-                reports: [],
-              },
-              {
-                id: 't-todo',
-                taskId: 'T22',
-                title: '清理旧版配置迁移',
-                fullTitle: null,
-                state: 'planned',
-                stateLabel: '待办',
-                stateTone: 'muted',
-                stateNote: '',
-                version: 1,
-                pendingDecisionId: null,
-                signals: { hasFreshSummary: false, blockingDeps: [], isStalled: false, runHealth: 'idle' },
+                childStats: { total: 4, directCount: 2, done: 2, canceled: 0, working: 1, waiting: 0, needsYou: 1, planned: 0, open: 2 },
+                subtreeAlerts: { needsYou: 1, failed: 0, stalled: 0, readyToCollect: 0, waiting: 0, total: 1, deepestNeedsYouTaskId: 't-leaf-ny', deepestAlertTaskId: 't-leaf-ny' },
+                breadcrumb: [],
+                signals: {},
                 badges: [],
-                displayStatus: 'planned',
-                displayStatusLabel: '待办',
-                displayStatusTone: 'muted',
-                displayStatusDetail: '',
-                updatedAtMs: now - 180_000,
-                completedAtMs: null,
-                modelTier: null,
-                summaryFile: null,
-                latestSummary: null,
+                updatedAtMs: now - 60_000,
                 reports: [],
               },
               {
-                id: 't-done',
+                id: 't-mid',
+                taskId: 'T10-2',
+                parentId: 't-root',
+                sortOrder: 2000,
+                depth: 2,
+                title: '退款防重模块',
+                state: 'working',
+                stateLabel: '进行中',
+                stateTone: 'active',
+                version: 2,
+                childStats: { total: 1, directCount: 1, done: 0, canceled: 0, working: 0, waiting: 0, needsYou: 1, planned: 0, open: 1 },
+                subtreeAlerts: { needsYou: 1, failed: 0, stalled: 0, readyToCollect: 0, waiting: 0, total: 1, deepestNeedsYouTaskId: 't-leaf-ny', deepestAlertTaskId: 't-leaf-ny' },
+                breadcrumb: [{ id: 't-root', code: 'T10', title: '登录重构总需求', leadName: 'meta-lead' }],
+                signals: {},
+                badges: [],
+                updatedAtMs: now - 50_000,
+                reports: [],
+              },
+              {
+                id: 't-done-root',
                 taskId: 'T18',
-                title: '企微群聊自动回传原群',
-                fullTitle: null,
+                parentId: null,
+                sortOrder: 3000,
+                depth: 1,
+                title: '已完成独立任务',
                 state: 'done',
                 stateLabel: '已完成',
                 stateTone: 'done',
-                stateNote: '',
                 version: 2,
-                pendingDecisionId: null,
+                childStats: { total: 0, directCount: 0, done: 0, canceled: 0, working: 0, waiting: 0, needsYou: 0, planned: 0, open: 0 },
+                subtreeAlerts: { needsYou: 0, failed: 0, stalled: 0, readyToCollect: 0, waiting: 0, total: 0 },
+                breadcrumb: [],
                 signals: {},
                 badges: [],
-                displayStatus: 'done',
-                displayStatusLabel: '已完成',
-                displayStatusTone: 'done',
-                displayStatusDetail: '',
                 updatedAtMs: now - 300_000,
                 completedAtMs: now - 300_000,
-                modelTier: null,
-                summaryFile: 'reports/T18.summary.md',
-                latestSummary: {
-                  file: 'T18.summary.md',
-                  reportFile: 'reports/T18.md',
-                  preview: '- 群聊原群回传已上线',
-                  cleanPreview: '群聊原群回传已上线',
-                  mtimeMs: now - 300_000,
-                },
-                reports: [
-                  {
-                    file: 'T18.summary.md',
-                    reportFile: 'reports/T18.md',
-                    preview: '- 群聊原群回传已上线',
-                    cleanPreview: '群聊原群回传已上线',
-                    mtimeMs: now - 300_000,
-                  },
-                ],
+                reports: [],
               },
             ],
             orphanSummaries: [
@@ -2026,6 +1991,40 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
             ],
             health: { readyToCollectCount: 1, stalledCount: 0, nextReadyCount: 0, needsAttention: true },
           },
+          {
+            name: 'backend',
+            role: 'lead',
+            completedTaskCount: 7,
+            pendingCount: 1,
+            tasks: [
+              {
+                id: 't-leaf-ny',
+                taskId: 'T10-2-1',
+                parentId: 't-mid',
+                sortOrder: 1000,
+                depth: 3,
+                title: '幂等表冲突决策',
+                state: 'needs_you',
+                stateLabel: '待拍板',
+                stateTone: 'amber',
+                version: 2,
+                pendingDecisionId: 'P1',
+                childStats: { total: 0, directCount: 0, done: 0, canceled: 0, working: 0, waiting: 0, needsYou: 0, planned: 0, open: 0 },
+                subtreeAlerts: { needsYou: 0, failed: 0, stalled: 0, readyToCollect: 0, waiting: 0, total: 0 },
+                breadcrumb: [
+                  { id: 't-root', code: 'T10', title: '登录重构总需求', leadName: 'meta-lead' },
+                  { id: 't-mid', code: 'T10-2', title: '退款防重模块', leadName: 'meta-lead' },
+                ],
+                signals: {},
+                badges: [{ kind: 'pending_decision', label: '拍板 P1', tone: 'amber' }],
+                updatedAtMs: now - 30_000,
+                latestSummary: { file: 'T10-2-1.summary.md', reportFile: 'reports/T10-2-1.md', preview: '- **结论**：需要老板确认唯一索引策略' },
+                reports: [{ file: 'T10-2-1.summary.md', reportFile: 'reports/T10-2-1.md' }],
+              },
+            ],
+            orphanSummaries: [],
+            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+          },
         ],
       });
 
@@ -2036,86 +2035,68 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         isInHost: false,
         callbacks: {
           onClosePreviewSilent: () => {},
-          onOpenOverviewReport: (payload) => openedReports.push(payload),
-          onToggleTask: (key) => { store.toggleTaskExpanded(key); renderer.renderOverview(); },
+          onSetOverviewGroupBy: (m) => { store.setOverviewGroupBy(m); renderer.renderOverview(); },
+          onSetOverviewStatusFilter: (m) => { store.setOverviewStatusFilter(m); renderer.renderOverview(); },
+          onToggleOverviewNode: (id, exp) => { store.setOverviewNodeExpanded(id, exp); renderer.renderOverview(); },
+          onSelectOverviewTask: (id) => { selectedTasks.push(id); store.setOverviewFocusedTask(id); renderer.renderOverview(); },
+          onRevealOverviewTask: (id) => revealedTasks.push(id),
           onToggleOrphans: (lead) => { store.toggleOrphansExpanded(lead); renderer.renderOverview(); },
           onToggleSummary: (key) => { store.toggleSummaryExpanded(key); renderer.renderOverview(); },
-          onToggleEvents: () => {},
-          onJumpToInstanceTriage: () => {},
-          onFocusConversation: () => {},
         },
       });
       renderer.renderOverview();
 
       const scrollEl = domMap.get('overview-scroll');
+      assert.equal(domMap.get('overview-meta').textContent, '4 在途 · 12 已完成');
 
-      // P2-1: Topbar overview-meta uses 在途 (not 处理中) so total active count never conflicts with 6-state 处理中
-      assert.equal(domMap.get('overview-meta').textContent, '3 在途 · 12 已完成');
+      // Deep needs_you path auto-expands all 3 levels (T10 -> T10-2 -> T10-2-1 across instances!)
+      const rows = walkElements(scrollEl, (el) => el.classList.contains('ov-tree-row'));
+      assert.equal(rows.length, 3);
+      assert.deepEqual(rows.map((r) => r.dataset.taskId), ['t-root', 't-mid', 't-leaf-ny']);
+      assert.deepEqual(rows.map((r) => r.dataset.depth), ['0', '1', '2']);
 
-      // Section header shows unified 任务 + authoritative 6-state non-zero counts
-      const secCounts = walkElements(scrollEl, (el) => el.classList.contains('ov-section-counts'));
-      assert.equal(secCounts.length, 1);
-      assert.equal(secCounts[0].textContent, '1 待拍板 · 1 进行中 · 1 待办 · 12 已完成');
+      // Progress pill (2/4) & deep alert bubble pill (⚡ 1 待拍板) rendered on root
+      const progPills = walkElements(rows[0], (el) => el.classList.contains('ov-progress-pill'));
+      assert.equal(progPills.length, 1);
+      assert.equal(progPills[0].textContent, '2/4');
+      const bubbles = walkElements(rows[0], (el) => el.classList.contains('ov-bubble-pill'));
+      assert.equal(bubbles.length, 1);
+      assert.ok(bubbles[0].textContent.includes('1 待拍板'));
+      bubbles[0].click();
+      assert.deepEqual(revealedTasks, ['t-leaf-ny']);
 
-      // Active vs done divider rendered between active tasks and completed tasks
-      const dividers = walkElements(scrollEl, (el) => el.classList.contains('ov-task-divider'));
-      assert.equal(dividers.length, 1);
+      // Clicking fold chevron collapses T10 subtree down to 1 row
+      const chev = walkElements(rows[0], (el) => el.classList.contains('ov-tree-chev-btn'))[0];
+      chev.click();
+      assert.equal(walkElements(scrollEl, (el) => el.classList.contains('ov-tree-row')).length, 1);
 
-      const taskRows = walkElements(scrollEl, (el) => el.classList.contains('ov-task-row'));
-      assert.equal(taskRows.length, 4);
-      assert.equal(taskRows[0].dataset.state, 'working');
-      assert.equal(taskRows[1].dataset.state, 'needs_you');
-      assert.equal(taskRows[2].dataset.state, 'planned');
-      assert.equal(taskRows[3].dataset.state, 'done');
-      assert.equal(taskRows[3].classList.contains('is-done'), true);
+      // Switching group mode to 'instance' works cleanly
+      const instBtn = walkElements(scrollEl, (el) => el.dataset?.groupMode === 'instance')[0];
+      instBtn.click();
+      assert.equal(store.state.overviewGroupBy, 'instance');
 
-      // Verify 6-state pills, light badges & titles rendered cleanly
-      const t17Toggle = walkElements(taskRows[0], (el) => el.classList.contains('ov-task-toggle'))[0];
-      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-pill is-active">进行中</span>'));
-      assert.ok(t17Toggle.innerHTML.includes('class="ov-task-title">侧栏面板白屏修复</span>'));
-      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-detail is-ready">待核收</span>'));
+      // Drawer renderer displays breadcrumb, pending decision CTA, and summary preview
+      const drawerBody = createRichElement('div');
+      const drawerCtrl = createRichElement('div');
+      const drawerLabel = createRichElement('span');
+      const { forest } = renderer.getOverviewContext();
+      renderTaskDrawerContent({
+        bodyEl: drawerBody,
+        controlsEl: drawerCtrl,
+        labelEl: drawerLabel,
+        task: forest.byId.get('t-leaf-ny'),
+        forest,
+        callbacks: {},
+      });
+      assert.ok(drawerLabel.textContent.includes('T10-2-1'));
+      assert.equal(walkElements(drawerBody, (el) => el.classList.contains('td-crumb-btn')).length, 2);
+      assert.equal(walkElements(drawerBody, (el) => el.classList.contains('td-decision-btn')).length, 1);
+      assert.equal(walkElements(drawerBody, (el) => el.classList.contains('td-summary-box')).length, 1);
 
-      const t21Toggle = walkElements(taskRows[1], (el) => el.classList.contains('ov-task-toggle'))[0];
-      assert.ok(t21Toggle.innerHTML.includes('class="ov-status-pill is-amber">待拍板</span>'));
-      assert.ok(t21Toggle.innerHTML.includes('class="ov-status-detail is-amber">拍板 P1</span>'));
-      assert.ok(t21Toggle.innerHTML.includes('ov-tag-flash'));
-
-      // Primary report button opens summary for ready_to_collect and full report for done task
-      const reportBtns = walkElements(scrollEl, (el) => el.classList.contains('ov-task-report-btn'));
-      assert.equal(reportBtns.length, 2);
-      assert.equal(reportBtns[0].textContent, '看简报');
-      assert.equal(reportBtns[1].textContent, '看详报');
-      reportBtns[0].click();
-      assert.equal(openedReports[0].reportPath, 'reports/T17-review.summary.md');
-      reportBtns[1].click();
-      assert.equal(openedReports[1].reportPath, 'reports/T18.md');
-
-      // Click T17 row to expand details: fullTitle, plain-text summary (no raw Markdown **/`), and 2 report pills
-      t17Toggle.click();
-      const details = walkElements(scrollEl, (el) => el.classList.contains('ov-task-details'));
-      assert.equal(details.length, 1);
-      const fullEl = walkElements(details[0], (el) => el.classList.contains('ov-task-detail-full'))[0];
-      assert.equal(fullEl.textContent, '排查并修复 Dev Lead 侧栏面板主体白屏问题');
-      const sumEl = walkElements(details[0], (el) => el.classList.contains('ov-task-detail-summary'))[0];
-      assert.equal(sumEl.textContent, '审查：全部单测通过 TEST_VERIFIED');
-      assert.ok(!sumEl.textContent.includes('**'));
-      const repPills = walkElements(details[0], (el) => el.classList.contains('ov-task-report-pill'));
-      assert.equal(repPills.length, 2);
-      assert.deepEqual(repPills.map((b) => b.textContent), ['T17-review', 'T17-fix']);
-      repPills[1].click();
-      assert.equal(openedReports[2].reportPath, 'reports/T17-fix.md');
-
-      // Orphan reports are collapsed by default under `其他未归属报告 (1)`
+      // Orphan reports remain collapsed until clicked
       assert.equal(walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle')).length, 0);
-      const orphanToggle = walkElements(scrollEl, (el) => el.classList.contains('ov-orphans-toggle'))[0];
-      assert.ok(orphanToggle.innerHTML.includes('其他未归属报告'));
-      assert.ok(orphanToggle.innerHTML.includes('(1)'));
-      orphanToggle.click();
-
-      const expandedOrphans = walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle'));
-      assert.equal(expandedOrphans.length, 1);
-      assert.ok(expandedOrphans[0].innerHTML.includes('class="ov-summary-title">独立巡检报告</span>'));
-      assert.ok(expandedOrphans[0].innerHTML.includes('class="ov-summary-teaser">独立报告：code_block 详情</span>'));
+      walkElements(scrollEl, (el) => el.classList.contains('ov-orphans-toggle'))[0].click();
+      assert.equal(walkElements(scrollEl, (el) => el.classList.contains('ov-summary-toggle')).length, 1);
     } finally {
       globalThis.document = prevDoc;
       globalThis.requestAnimationFrame = prevRaf;
@@ -2123,7 +2104,7 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     }
   });
 
-  test('renderOverview consumes server 6-state directly (no legacy normalizeLegacyTasks) and renderDecisionLetter shows bound task tag', () => {
+  test('renderOverview groups all 6 states cleanly and renderDecisionLetter shows parent>child breadcrumb', () => {
     const domIds = [
       'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
       'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
@@ -2133,10 +2114,11 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       'triage-view', 'overview-view', 'overview-meta', 'overview-health-summary', 'overview-scroll',
       'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
       'meta-lead', 'meta-harness-slot', 'meta-task-slot', 'meta-sep', 'meta-issue-slot', 'meta-wait',
-      'decision-plugin-meta', 'decision-title', 'decision-body-wrap', 'decision-body', 'btn-expand',
-      'evidence-row', 'option-row', 'composer-input', 'btn-send',
+      'decision-plugin-meta', 'decision-breadcrumb', 'decision-title', 'decision-body-wrap',
+      'decision-body', 'btn-expand', 'evidence-row', 'option-row', 'composer-input', 'btn-send',
     ];
     const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
+    const jumped = [];
     const prevDoc = globalThis.document;
     const prevRaf = globalThis.requestAnimationFrame;
     const prevCaf = globalThis.cancelAnimationFrame;
@@ -2146,6 +2128,7 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     try {
       const store = createPanelStore({ isInHost: false });
       store.setViewMode('overview');
+      store.setOverviewStatusFilter('all');
       store.applyServerOverview({
         ok: true,
         totalInProgress: 4,
@@ -2155,15 +2138,11 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
             name: 'six-state-lead',
             tasks: [
               { id: 't1', taskId: 'T1', title: '待拍板任务', state: 'needs_you', stateLabel: '待拍板', stateTone: 'amber', badges: [{ kind: 'pending_decision', label: '拍板 P3', tone: 'amber' }], updatedAtMs: Date.now(), reports: [] },
-              { id: 't2', taskId: 'T2', title: '连败进行中任务', state: 'working', stateLabel: '进行中', stateTone: 'active', badges: [{ kind: 'consecutive_errors', label: '连败 3 次', tone: 'danger' }, { kind: 'ready_to_collect', label: '待核收', tone: 'ready' }], updatedAtMs: Date.now(), reports: [] },
+              { id: 't2', taskId: 'T2', title: '连败进行中任务', state: 'working', stateLabel: '进行中', stateTone: 'active', badges: [{ kind: 'consecutive_errors', label: '连败 3 次', tone: 'danger' }], updatedAtMs: Date.now(), reports: [] },
               { id: 't3', taskId: 'T3', title: '等待外部回复', state: 'waiting', stateLabel: '等待中', stateTone: 'amber', stateNote: '等企微审批', badges: [{ kind: 'state_note', label: '等企微审批', tone: 'amber' }], updatedAtMs: Date.now(), reports: [] },
               { id: 't4', taskId: 'T4', title: '排期任务', state: 'planned', stateLabel: '待办', stateTone: 'muted', badges: [{ kind: 'next_ready', label: '可启动', tone: 'accent' }], updatedAtMs: Date.now(), reports: [] },
               { id: 't5', taskId: 'T5', title: '已取消任务', state: 'canceled', stateLabel: '已取消', stateTone: 'muted', updatedAtMs: Date.now(), reports: [] },
-              {
-                id: 't-one-rep', taskId: 'T50', title: '仅 1 份报告无摘要不渲染空展开盒', fullTitle: null,
-                state: 'done', stateLabel: '已完成', stateTone: 'done', updatedAtMs: Date.now(),
-                sublines: [], latestSummary: null, reports: [{ file: 'T50.summary.md', reportFile: 'reports/T50.md' }],
-              },
+              { id: 't6', taskId: 'T6', title: '已完成任务', state: 'done', stateLabel: '已完成', stateTone: 'done', updatedAtMs: Date.now(), reports: [] },
             ],
             orphanSummaries: [],
             health: { readyToCollectCount: 1, stalledCount: 0, nextReadyCount: 1, needsAttention: true },
@@ -2175,43 +2154,55 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         store,
         api: {},
         isInHost: false,
-        callbacks: { onClosePreviewSilent: () => {} },
+        callbacks: {
+          onClosePreviewSilent: () => {},
+          onJumpToTaskInOverview: (tid) => jumped.push(tid),
+        },
       });
       renderer.renderOverview();
-      const rows = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-task-row'));
+      const rows = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-tree-row'));
       assert.equal(rows.length, 6);
-      assert.ok(rows[0].children[0].children[0].innerHTML.includes('is-amber">待拍板</span>'));
-      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-active">进行中</span>'));
-      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-danger">连败 3 次</span>'));
-      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-ready">待核收</span>'));
-      assert.ok(rows[2].children[0].children[0].innerHTML.includes('is-amber">等待中</span>'));
-      assert.ok(rows[2].children[0].children[0].innerHTML.includes('等企微审批'));
-      assert.ok(rows[3].children[0].children[0].innerHTML.includes('is-muted">待办</span>'));
-      assert.ok(rows[3].children[0].children[0].innerHTML.includes('可启动'));
-      assert.ok(rows[4].children[0].children[0].innerHTML.includes('is-muted">已取消</span>'));
-      assert.equal(rows[5].children[0].children[0].classList.contains('is-static'), true);
+      assert.deepEqual(rows.map((r) => r.dataset.state), ['needs_you', 'working', 'waiting', 'planned', 'done', 'canceled']);
 
-      // Decision card shows bound task tag when taskId is non-empty, hides when standalone
+      // Decision card shows clickable parent > child breadcrumb when breadcrumb has >= 2 nodes
       renderer.renderDecisionLetter({
         key: 'six-state-lead::P3', leadName: 'six-state-lead', decisionId: 'P3',
-        taskId: 't1', taskCode: 'T1', taskTitle: '待拍板任务',
-        title: '是否上线新状态机？', body: '已过全量回归测试，确认发布窗口',
-        sinceMs: Date.now() - 60_000, options: [{ key: 'A', label: '立即发布', recommended: true }, { key: 'B', label: '暂缓' }],
+        taskId: 't-sub', taskCode: 'T10-2', taskTitle: '退款防重',
+        breadcrumb: [
+          { id: 't-root', code: 'T10', title: '登录重构', leadName: 'six-state-lead' },
+          { id: 't-sub', code: 'T10-2', title: '退款防重', leadName: 'six-state-lead' },
+        ],
+        title: '幂等表冲突选型？', body: '确认唯一索引策略',
+        sinceMs: Date.now() - 60_000, options: [{ key: 'A', label: '方案 A', recommended: true }],
         evidences: [],
       });
+      const crumbEl = domMap.get('decision-breadcrumb');
+      assert.equal(crumbEl.classList.contains('hidden'), false);
+      const crumbBtns = walkElements(crumbEl, (el) => el.classList.contains('dec-crumb-btn'));
+      assert.equal(crumbBtns.length, 2);
+      assert.equal(crumbBtns[0].textContent, 'T10 登录重构');
+      assert.equal(crumbBtns[1].textContent, 'T10-2 退款防重');
+      crumbBtns[1].click();
+      assert.deepEqual(jumped, ['t-sub']);
+
+      // Decision card bound to root task (no multi-level breadcrumb) shows meta-task-slot
+      renderer.renderDecisionLetter({
+        key: 'six-state-lead::P4', leadName: 'six-state-lead', decisionId: 'P4',
+        taskId: 't1', taskCode: 'T1', taskTitle: '待拍板任务',
+        title: '是否上线新状态机？', body: '确认发布窗口',
+        sinceMs: Date.now() - 60_000, options: [{ key: 'A', label: '立即发布', recommended: true }],
+        evidences: [],
+      });
+      assert.equal(crumbEl.classList.contains('hidden'), true);
       const taskSlot = domMap.get('meta-task-slot');
       assert.equal(taskSlot.classList.contains('hidden'), false);
       assert.equal(taskSlot.textContent, 'T1 · 待拍板任务');
 
-      renderer.renderDecisionLetter({
-        key: 'six-state-lead::P4', leadName: 'six-state-lead', decisionId: 'P4',
-        taskId: '', taskCode: '', taskTitle: '',
-        title: '全局架构方向确认', body: '不绑具体任务的独立全局拍板',
-        sinceMs: Date.now() - 60_000, options: [{ key: 'A', label: '方案 A', recommended: true }, { key: 'B', label: '方案 B' }],
-        evidences: [],
-      });
-      assert.equal(taskSlot.classList.contains('hidden'), true);
-      assert.equal(taskSlot.textContent, '');
+      // Pure pure-model helper sanity checks
+      assert.equal(formatChildProgress({ total: 4, done: 2, canceled: 0 }).label, '2/4');
+      assert.equal(buildSubtreeBubblePills({ subtreeAlerts: { needsYou: 2, failed: 1, stalled: 0 } }).length, 2);
+      assert.ok(buildOverviewForest({ instances: [] }).roots.length === 0);
+      assert.ok(buildLinearOverviewGroups(buildOverviewForest({ instances: [] })).groups.length === 0);
     } finally {
       globalThis.document = prevDoc;
       globalThis.requestAnimationFrame = prevRaf;
@@ -2369,12 +2360,10 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         callbacks: { onClosePreviewSilent: () => {}, onToggleSummary: () => {}, onToggleOrphans: () => {} },
       });
       renderer.renderOverview();
-      const taskToggles = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-task-toggle'));
-      assert.equal(taskToggles.length, 1);
-      assert.ok(!taskToggles[0].innerHTML.includes('<img '));
-      assert.ok(!taskToggles[0].innerHTML.includes('<svg '));
-      assert.ok(taskToggles[0].innerHTML.includes('&lt;img src=x onerror=alert(9)&gt;'));
-      assert.ok(taskToggles[0].innerHTML.includes('&lt;svg onload=alert(3)&gt;'));
+      const treeTitles = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-tree-title'));
+      assert.equal(treeTitles.length, 1);
+      assert.equal(treeTitles[0].textContent, '<img src=x onerror=alert(9)>');
+      assert.ok(!treeTitles[0].innerHTML.includes('<img '));
 
       const toggles = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-summary-toggle'));
       assert.equal(toggles.length, 1);

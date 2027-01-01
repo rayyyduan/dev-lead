@@ -212,6 +212,16 @@ export function createMobileController({
     getRenderer().renderMobileView();
   }
 
+  function openSubtree(rootId) {
+    state.mobileSubtreeRootId = String(rootId || '').trim();
+    getRenderer().renderMobileView();
+  }
+
+  function closeSubtree() {
+    state.mobileSubtreeRootId = '';
+    getRenderer().renderMobileView();
+  }
+
   function tickReceipts() {
     if (state.layoutMode !== 'mobile' || state.mobileReceipts.size === 0) return;
     const now = Date.now();
@@ -236,6 +246,8 @@ export function createMobileController({
     onMobileRetryReceipt: retryReceipt,
     onMobileOpenReport: openReport,
     onMobileCloseReport: closeReport,
+    onMobileOpenSubtree: openSubtree,
+    onMobileCloseSubtree: closeSubtree,
   };
 
   syncLayoutMode({ rerender: false });

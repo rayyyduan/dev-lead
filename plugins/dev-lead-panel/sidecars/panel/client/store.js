@@ -31,7 +31,14 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     mobileReceipts: new Map(),
     mobileAllTasksExpanded: false,
     mobileReportPreview: null,
+    mobileSubtreeRootId: '',
     viewMode: 'triage', // 'triage' | 'overview'
+    overviewGroupBy: 'status', // 'status' | 'instance'
+    overviewInstanceFilter: '',
+    overviewStatusFilter: 'active', // 'active' | 'all' | 'needs_you' | 'exception' | 'done'
+    overviewFocusedTaskId: '',
+    overviewExpandedNodes: new Set(),
+    overviewCollapsedNodes: new Set(),
     scope: savedScope ? savedScope.scope : 'auto', // 'auto' | 'current' | 'all' | 'lead'
     selectedLead: savedScope ? savedScope.selectedLead : '',
     userChoseScope: Boolean(savedScope),
@@ -128,6 +135,59 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
   const toggleOrphansExpanded = (leadName) => toggleSetKey(state.expandedOrphans, leadName);
   const toggleSummaryExpanded = (key) => toggleSetKey(state.expandedSummaries, key);
   const toggleEventsExpanded = (leadName) => toggleSetKey(state.expandedEvents, leadName);
+
+  function setOverviewGroupBy(mode) {
+    state.overviewGroupBy = mode === 'instance' ? 'instance' : 'status';
+    return state.overviewGroupBy;
+  }
+
+  function setOverviewInstanceFilter(leadName = '') {
+    state.overviewInstanceFilter = String(leadName || '').trim();
+    return state.overviewInstanceFilter;
+  }
+
+  function setOverviewStatusFilter(mode = 'active') {
+    const clean = String(mode || 'active').trim().toLowerCase();
+    state.overviewStatusFilter = ['active', 'all', 'needs_you', 'exception', 'done'].includes(clean) ? clean : 'active';
+    return state.overviewStatusFilter;
+  }
+
+  function setOverviewFocusedTask(taskId = '') {
+    state.overviewFocusedTaskId = String(taskId || '').trim();
+    return state.overviewFocusedTaskId;
+  }
+
+  function setOverviewNodeExpanded(taskId, expand) {
+    const id = String(taskId || '').trim();
+    if (!id) return false;
+    if (expand) {
+      state.overviewExpandedNodes.add(id);
+      state.overviewCollapsedNodes.delete(id);
+      return true;
+    }
+    state.overviewExpandedNodes.delete(id);
+    state.overviewCollapsedNodes.add(id);
+    return false;
+  }
+
+  function expandOverviewAncestors(ancestorIds = []) {
+    for (const id of ancestorIds) {
+      if (id) {
+        state.overviewExpandedNodes.add(id);
+        state.overviewCollapsedNodes.delete(id);
+      }
+    }
+  }
+
+  function expandAllOverviewNodes(parentIds = []) {
+    state.overviewCollapsedNodes.clear();
+    for (const id of parentIds) if (id) state.overviewExpandedNodes.add(id);
+  }
+
+  function collapseAllOverviewNodes(parentIds = []) {
+    state.overviewExpandedNodes.clear();
+    for (const id of parentIds) if (id) state.overviewCollapsedNodes.add(id);
+  }
 
   function applyUpdateStatus(payload) {
     if (!payload || typeof payload !== 'object') return state.updateStatus;
@@ -356,6 +416,14 @@ export function createPanelStore({ isInHost = false, scopeStorage = null } = {})
     toggleOrphansExpanded,
     toggleSummaryExpanded,
     toggleEventsExpanded,
+    setOverviewGroupBy,
+    setOverviewInstanceFilter,
+    setOverviewStatusFilter,
+    setOverviewFocusedTask,
+    setOverviewNodeExpanded,
+    expandOverviewAncestors,
+    expandAllOverviewNodes,
+    collapseAllOverviewNodes,
     applyUpdateStatus,
     hasAvailableUpdate,
     isDriftOnlyUpdate,

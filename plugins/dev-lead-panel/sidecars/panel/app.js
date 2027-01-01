@@ -10,6 +10,7 @@ import { escHtml } from './client/format.js';
 import { bindKeyboardAndDomEvents } from './client/keyboard.js';
 import { copyTextQuietly, createPopoverController, openExternalUrl } from './client/popovers.js';
 import { createMobileController } from './client/mobile-controller.js';
+import { createOverviewController } from './client/overview-drawer.js';
 import { createQuickLookController } from './client/quicklook.js';
 import { createRenderer } from './client/renderer.js';
 import { UNDO_WINDOW_MS, createPanelStore, createScopeStorage } from './client/store.js';
@@ -59,10 +60,7 @@ function focusConversation(item) {
 function enterOverview({ switchToAll = false } = {}) {
   popovers.closeAllPopovers();
   quickLook.closePreview({ rerender: false });
-  if (switchToAll) {
-    store.setScope('all', '');
-    fetchDecisions({ silent: true });
-  }
+  if (switchToAll) { store.setScope('all', ''); fetchDecisions({ silent: true }); }
   store.setViewMode('overview');
   if (bootRecovery.hasLoadedOnce()) renderer.renderAll();
   else renderer.renderTopbar();
@@ -77,10 +75,7 @@ function exitOverview() {
   else { renderer.renderTopbar(); fetchDecisions(); }
 }
 
-function toggleOverview() {
-  if (state.viewMode === 'overview') exitOverview();
-  else enterOverview();
-}
+const toggleOverview = () => (state.viewMode === 'overview' ? exitOverview() : enterOverview());
 
 const quickLook = createQuickLookController({
   $, store, api, wideMq: WIDE_MQ, isInHost,
@@ -102,6 +97,10 @@ const quickLook = createQuickLookController({
       if (scroller) scroller.scrollTop = state.letterScrollTop;
     }
   },
+});
+
+const overviewCtrl = createOverviewController({
+  $, store, quickLook, getRenderer: () => renderer, popovers, focusConversation, enterOverview, fetchDecisions,
 });
 
 renderer = createRenderer({
@@ -144,14 +143,14 @@ renderer = createRenderer({
       store.setViewMode('triage');
       fetchDecisions();
     },
-    onToggleTask(taskKey) { store.toggleTaskExpanded(taskKey); renderer.renderOverview(); },
-    onToggleOrphans(leadName) { store.toggleOrphansExpanded(leadName); renderer.renderOverview(); },
-    onToggleSummary(sumKey) { store.toggleSummaryExpanded(sumKey); renderer.renderOverview(); },
-    onToggleEvents(leadName) { store.toggleEventsExpanded(leadName); renderer.renderOverview(); },
-    onOpenOverviewReport(opts) { quickLook.openReport(opts); },
-    onRunPluginAction(opts) { runPluginSlotAction(opts); },
-    onTogglePluginDrawer() { store.togglePluginDrawer(); renderer.renderPluginDrawer(); },
-    onSelectPluginDrawerTab(idx) { store.selectPluginDrawerTab(idx); renderer.renderPluginDrawer(); },
+    onToggleTask: (k) => { store.toggleTaskExpanded(k); renderer.renderOverview(); },
+    onToggleOrphans: (l) => { store.toggleOrphansExpanded(l); renderer.renderOverview(); },
+    onToggleSummary: (k) => { store.toggleSummaryExpanded(k); renderer.renderOverview(); },
+    onToggleEvents: (l) => { store.toggleEventsExpanded(l); renderer.renderOverview(); },
+    ...overviewCtrl.callbacks,
+    onRunPluginAction: runPluginSlotAction,
+    onTogglePluginDrawer: () => { store.togglePluginDrawer(); renderer.renderPluginDrawer(); },
+    onSelectPluginDrawerTab: (i) => { store.selectPluginDrawerTab(i); renderer.renderPluginDrawer(); },
     ...mobileCtrl.callbacks,
   },
 });
@@ -230,7 +229,11 @@ async function fetchOverview({ silent = false } = {}) {
     }
     renderer.renderTopbar();
     if (state.layoutMode === 'mobile') renderer.renderMobileView();
-    else if (state.viewMode === 'overview') renderer.renderOverview();
+    else if (state.viewMode === 'overview') {
+      renderer.renderOverview();
+      overviewCtrl.consumePendingReveal();
+      overviewCtrl.syncOpenDrawer();
+    }
   } catch (err) {
     if (!bootRecovery.hasLoadedOnce() && state.viewMode === 'overview') {
       bootRecovery.handleLoadError(err, { silent, prefix: '加载在途总览失败', onRetry: () => fetchOverview({ silent: false }) });
@@ -419,6 +422,8 @@ bindKeyboardAndDomEvents({
   actions: {
     enterOverview, exitOverview, toggleOverview, stepDecision, submitCurrentDecision,
     undoLatestDecision, commitDecision, focusConversation, snoozeCurrent, toggleOption,
+    stepOverviewRow: overviewCtrl.stepRow, expandOrDescendOverviewRow: overviewCtrl.expandOrDescendRow,
+    collapseOrAscendOverviewRow: overviewCtrl.collapseOrAscendRow, openFocusedOverviewDrawer: overviewCtrl.openFocusedDrawer,
     reloadPanel: bootRecovery.reloadPanel,
   },
 });
@@ -430,17 +435,10 @@ setInterval(() => {
     renderer.refreshOverviewTimestamps();
   } else {
     const { item } = store.getActiveDecision();
-    if (item && !$('triage-view').classList.contains('hidden')) {
-      renderer.renderWaitTime(item);
-      renderer.renderQueueRail();
-    }
+    if (item && !$('triage-view').classList.contains('hidden')) { renderer.renderWaitTime(item); renderer.renderQueueRail(); }
   }
   if (state.nextSnoozeUntilMs && Date.now() >= state.nextSnoozeUntilMs) fetchDecisions({ silent: true });
 }, 15_000);
-
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refreshActiveViews();
-});
-
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshActiveViews(); });
 fetchDecisions();
 if (state.layoutMode === 'mobile') fetchOverview({ silent: true });

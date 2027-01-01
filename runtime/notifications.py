@@ -211,6 +211,16 @@ def withdraw_notifications(
     return int(cur.rowcount or 0)
 
 
+def _is_child_task(conn: sqlite3.Connection, task_id: str, payload: dict[str, Any]) -> bool:
+    if str(payload.get("parentId") or payload.get("parent_id") or "").strip():
+        return True
+    try:
+        row = conn.execute("SELECT parent_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return bool(row is not None and row["parent_id"])
+    except sqlite3.OperationalError:
+        return False
+
+
 def process_hub_event_for_notifications(
     conn: sqlite3.Connection,
     *,
@@ -235,16 +245,9 @@ def process_hub_event_for_notifications(
         title = str(payload.get("title") or dec_key).strip()
         if status == "pending":
             rec = record_notification(
-                conn,
-                event_type="decision_waiting",
-                task_id=dec_key,
-                lead_name=lead,
-                title=title,
-                summary=f"待拍板：{title}",
-                state_version=ver,
-                severity="warn",
-                meta={"decisionUuid": eid, "decisionKey": dec_key, "version": ver},
-                now_ms_val=ts,
+                conn, event_type="decision_waiting", task_id=dec_key, lead_name=lead, title=title,
+                summary=f"待拍板：{title}", state_version=ver, severity="warn",
+                meta={"decisionUuid": eid, "decisionKey": dec_key, "version": ver}, now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
         if status in ("resolved", "cancelled"):
@@ -261,36 +264,40 @@ def process_hub_event_for_notifications(
             return {"action": "withdrawn", "count": cnt}
         if op_low == "undone" and dec_key:
             title = str(payload.get("title") or dec_key).strip()
-            ver = payload.get("version") or ts
             rec = record_notification(
-                conn,
-                event_type="decision_waiting",
-                task_id=dec_key,
-                lead_name=lead,
-                title=title,
-                summary=f"已撤回，等待重新拍板：{title}",
-                state_version=ver,
-                severity="warn",
-                meta={"decisionKey": dec_key, "deliveryId": eid},
-                now_ms_val=ts,
+                conn, event_type="decision_waiting", task_id=dec_key, lead_name=lead, title=title,
+                summary=f"已撤回，等待重新拍板：{title}", state_version=payload.get("version") or ts,
+                severity="warn", meta={"decisionKey": dec_key, "deliveryId": eid}, now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
         if op_low == "failed" and dec_key:
             err = str(payload.get("error") or "决策投递失败").strip()
             rec = record_notification(
-                conn,
-                event_type="run_exception",
-                task_id=dec_key,
-                lead_name=lead,
-                title=f"决策投递失败：{dec_key}",
-                summary=err,
-                state_version=payload.get("version") or eid,
-                severity="error",
-                meta={"deliveryId": eid, "decisionKey": dec_key},
-                now_ms_val=ts,
+                conn, event_type="run_exception", task_id=dec_key, lead_name=lead,
+                title=f"决策投递失败：{dec_key}", summary=err, state_version=payload.get("version") or eid,
+                severity="error", meta={"deliveryId": eid, "decisionKey": dec_key}, now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
         return {"action": "ignored"}
+
+    if etype == "task_children_completed" or (etype == "task" and op_low == "task_children_completed"):
+        pid = str(payload.get("taskId") or eid).strip()
+        done_cnt = int(payload.get("done") or 0)
+        total_cnt = int(payload.get("total") or 0)
+        all_canceled = bool(payload.get("allCanceled"))
+        p_label = str(payload.get("title") or payload.get("parentCode") or pid).strip()
+        summary = (
+            f"全部 {total_cnt} 个子任务已取消，请确认父任务是否同步取消或重拆"
+            if all_canceled
+            else f"子单全齐（{done_cnt}/{total_cnt}），待父单总验收：{p_label}"
+        )
+        rec = record_notification(
+            conn, event_type="ready_for_review", task_id=pid, lead_name=lead,
+            title=f"子单全齐，待父单总验收：{p_label}", summary=summary,
+            state_version=f"children_done:{done_cnt}:{total_cnt}:{payload.get('childTaskId') or ts}",
+            severity="info", meta={"kind": "task_children_completed", **payload}, now_ms_val=ts,
+        )
+        return {"action": "upserted", "notification": rec}
 
     if etype == "task":
         raw_state = str(payload.get("state") or "").strip().lower()
@@ -318,48 +325,29 @@ def process_hub_event_for_notifications(
         if task_state == "needs_you":
             withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason="task_needs_you", now_ms_val=ts)
             rec = record_notification(
-                conn,
-                event_type="decision_waiting",
-                task_id=eid,
-                lead_name=lead,
-                title=title,
-                summary=f"待拍板：{title}",
-                state_version=f"needs_you:{ver}",
-                severity="warn",
-                meta={"state": "needs_you"},
-                now_ms_val=ts,
+                conn, event_type="decision_waiting", task_id=eid, lead_name=lead, title=title,
+                summary=f"待拍板：{title}", state_version=f"needs_you:{ver}", severity="warn",
+                meta={"state": "needs_you"}, now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
         if health_obs in ("overdue", "unreachable") or is_stalled or consec_err >= 2:
             err_kind = health_obs if health_obs in ("overdue", "unreachable") else ("stalled" if is_stalled else f"errors_{consec_err}")
             reason = str(payload.get("lastError") or payload.get("error") or f"任务异常（{err_kind}）").strip()
             rec = record_notification(
-                conn,
-                event_type="run_exception",
-                task_id=eid,
-                lead_name=lead,
-                title=title,
-                summary=reason,
-                state_version=f"{err_kind}:{ver}",
-                severity="error",
-                meta={"state": task_state, "healthObservation": health_obs},
-                now_ms_val=ts,
+                conn, event_type="run_exception", task_id=eid, lead_name=lead, title=title, summary=reason,
+                state_version=f"{err_kind}:{ver}", severity="error",
+                meta={"state": task_state, "healthObservation": health_obs}, now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
         if task_state == "working" and has_fresh_summary:
+            if _is_child_task(conn, eid, payload) and not payload.get("forceReviewNotify"):
+                return {"action": "ignored", "reason": "child_task_suppressed"}
             withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason="entered_review", now_ms_val=ts)
             vlevel = str(payload.get("verificationLevel") or payload.get("verification_level") or "UNVERIFIED").strip()
             rec = record_notification(
-                conn,
-                event_type="ready_for_review",
-                task_id=eid,
-                lead_name=lead,
-                title=title,
-                summary=f"待核收（{vlevel}）：{title}",
-                state_version=f"review:{ver}",
-                severity="info",
-                meta={"state": task_state, "verificationLevel": vlevel},
-                now_ms_val=ts,
+                conn, event_type="ready_for_review", task_id=eid, lead_name=lead, title=title,
+                summary=f"待核收（{vlevel}）：{title}", state_version=f"review:{ver}", severity="info",
+                meta={"state": task_state, "verificationLevel": vlevel}, now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
         if task_state in ("working", "planned", "waiting"):
@@ -391,6 +379,8 @@ def process_hub_event_for_notifications(
             return {"action": "upserted", "notification": rec}
         if op_low == "finished:succeeded" or run_status == "succeeded":
             withdraw_notifications(conn, task_id=task_id, event_type="run_exception", reason="run_succeeded", now_ms_val=ts)
+            if _is_child_task(conn, task_id, payload) and not payload.get("forceReviewNotify"):
+                return {"action": "ignored", "reason": "child_task_suppressed"}
             rec = record_notification(
                 conn,
                 event_type="ready_for_review",

@@ -235,7 +235,10 @@ def portable_task_view(raw: dict[str, Any]) -> dict[str, Any] | None:
     state, archived_at_ms = _resolve_portable_task_state(raw)
     norm_ref = normalize_ext_ref(str(raw.get("ext_ref") or "")) if raw.get("ext_ref") else ""
     return {
-        "id": tid, "lead_name": lead, "code": str(raw.get("code") or "").strip(),
+        "id": tid, "lead_name": lead,
+        "parent_id": str(raw.get("parent_id") or "").strip() or None,
+        "sort_order": as_int(raw.get("sort_order"), 0),
+        "code": str(raw.get("code") or "").strip(),
         "title": title, "short_title": str(raw.get("short_title") or "").strip(),
         "state": state, "state_note": normalize_state_note(raw.get("state_note")),
         "version": max(1, as_int(raw.get("version"), 1)), "archived_at_ms": archived_at_ms,
@@ -252,13 +255,15 @@ def portable_task_view(raw: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def task_upsert_params(task: dict[str, Any]) -> tuple[Any, ...]:
-    """Build parameter tuple for Schema v12 `tasks` upsert in `engine.py`."""
+    """Build parameter tuple for Schema v13 `tasks` upsert in `engine.py`."""
     updated_ms = max(0, as_int(task.get("updated_at_ms"), 0))
     created_ms = max(0, as_int(task.get("created_at_ms"), updated_ms))
     state, archived_at_ms = _resolve_portable_task_state(task)
     ext_ref = normalize_ext_ref(str(task.get("ext_ref") or "")) or None
+    parent_id = str(task.get("parent_id") or "").strip() or None
     return (
-        task["id"], task["lead_name"], task.get("code", ""), task["title"],
+        task["id"], task["lead_name"], parent_id, as_int(task.get("sort_order"), 0),
+        task.get("code", ""), task["title"],
         str(task.get("short_title") or ""), state, normalize_state_note(task.get("state_note")),
         max(1, as_int(task.get("version"), 1)), archived_at_ms,
         ext_ref, str(task.get("agent_id") or ""), str(task.get("model_tier") or ""),

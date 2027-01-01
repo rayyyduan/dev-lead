@@ -39,6 +39,8 @@ const STYLE_MODULES = [
   'feedback.css',
   'overview.css',
   'overview-details.css',
+  'overview-tree.css',
+  'overview-drawer.css',
   'plugin-slots.css',
   'mobile.css',
 ];
@@ -56,6 +58,9 @@ const CLIENT_MODULES = [
   'render-chrome.js',
   'render-queue.js',
   'render-decision.js',
+  'overview-tree-model.js',
+  'overview-drawer.js',
+  'overview-secondary.js',
   'render-overview.js',
   'mobile-model.js',
   'mobile-controller.js',

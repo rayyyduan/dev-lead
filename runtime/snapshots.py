@@ -23,6 +23,12 @@ from core.utils import (
     now_ms,
     resolve_home,
 )
+from .snapshot_tree import (
+    build_decision_breadcrumb,
+    build_tree_metadata,
+    enrich_overview_task_tree_fields,
+    load_all_task_nodes,
+)
 from .watchdog import evaluate_instance_health, read_recent_summaries
 
 
@@ -118,6 +124,7 @@ def _format_decision_item(
     ref_ms: int,
     harness_specs: dict[str, dict[str, Any]] | None = None,
     tasks_by_id: dict[str, dict[str, Any]] | None = None,
+    all_nodes: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     snooze_until = dec.get("snoozed_until_ms")
     is_snoozed = isinstance(snooze_until, int) and snooze_until > ref_ms
@@ -129,6 +136,7 @@ def _format_decision_item(
     bound_task = (tasks_by_id or {}).get(btid) if btid else None
     task_code = str(bound_task.get("code") or "").strip() if bound_task else ""
     task_title = str(bound_task.get("title") or "").strip() if bound_task else ""
+    breadcrumb = build_decision_breadcrumb(btid, all_nodes or {}) if btid else []
     return {
         "id": dec["id"],
         "key": dec["key"],
@@ -140,6 +148,7 @@ def _format_decision_item(
         "taskId": btid,
         "taskCode": task_code,
         "taskTitle": task_title,
+        "breadcrumb": breadcrumb,
         "title": dec["title"],
         "body": dec["body"],
         "bodyLines": dec["body_lines"],
@@ -173,12 +182,13 @@ def _count_buckets(
     ref_ms: int,
     harness_specs: dict[str, dict[str, Any]] | None = None,
     tasks_by_id: dict[str, dict[str, Any]] | None = None,
+    all_nodes: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     pending_count = snoozed_count = in_flight_count = 0
     oldest_since: int | None = None
     enriched: list[dict[str, Any]] = []
     for dec in decisions:
-        item = _format_decision_item(dec, inst, ref_ms, harness_specs, tasks_by_id)
+        item = _format_decision_item(dec, inst, ref_ms, harness_specs, tasks_by_id, all_nodes)
         enriched.append(item)
         if item["pendingAck"]:
             in_flight_count += 1
@@ -218,6 +228,7 @@ def build_decisions_snapshot(
     conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
     try:
         instances = list_instances(conn) if conn is not None else []
+        all_nodes = load_all_task_nodes(conn)
         harness_specs = _build_harness_specs(conn, home_path)
         current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
         scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
@@ -232,7 +243,7 @@ def build_decisions_snapshot(
             all_tasks = list_tasks(conn, name) if conn is not None else []
             active_tasks = [t for t in all_tasks if t.get("state") not in TERMINAL_TASK_STATES]
             tasks_by_id = {str(t["id"]): t for t in all_tasks}
-            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id)
+            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id, all_nodes)
             all_decisions.extend(counts["enriched"])
 
             health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if (conn is not None and active_tasks) else None
@@ -362,20 +373,31 @@ def build_overview_snapshot(
     try:
         instances = list_instances(conn) if conn is not None else []
         subtree_stats = compute_subtree_stats(conn) if conn is not None else {}
+        all_nodes = load_all_task_nodes(conn)
         harness_specs = _build_harness_specs(conn, home_path)
         current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
         scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
 
         tot_ip = tot_ip_all = tot_mon = tot_mon_all = tot_al = tot_al_all = 0
+        health_by_lead: dict[str, dict[str, Any]] = {}
+        health_tasks_by_id: dict[str, dict[str, Any]] = {}
+        for inst in instances:
+            name = inst["name"]
+            health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if conn is not None else {
+                "tasks": [], "readyToCollectCount": 0, "stalledCount": 0, "blockedCount": 0,
+                "nextReadyCount": 0, "activeCount": 0, "needsAttention": False, "alerts": [], "alertCount": 0,
+            }
+            health_by_lead[name] = health
+            for ht in health["tasks"]:
+                if ht.get("id"):
+                    health_tasks_by_id[str(ht["id"])] = ht
+        tree_meta = build_tree_metadata(all_nodes, health_tasks_by_id)
         scoped_instances: list[dict[str, Any]] = []
 
         for inst in instances:
             name = inst["name"]
             harness = inst["owner_harness"] or DEFAULT_HARNESS
-            health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if conn is not None else {
-                "tasks": [], "readyToCollectCount": 0, "stalledCount": 0, "blockedCount": 0,
-                "nextReadyCount": 0, "activeCount": 0, "needsAttention": False, "alerts": [], "alertCount": 0,
-            }
+            health = health_by_lead[name]
             ip_count = len(health["tasks"])
             mon_count = len(inst["monitors"])
             al_count = int(health["alertCount"])
@@ -392,7 +414,7 @@ def build_overview_snapshot(
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
             all_tasks = list_tasks(conn, name) if conn is not None else []
             tasks_by_id = {str(t["id"]): t for t in all_tasks}
-            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id)
+            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id, all_nodes)
             pending_dec_by_task = {
                 str(d["task_id"]): str(d["decision_id"])
                 for d in pending_rows
@@ -400,11 +422,13 @@ def build_overview_snapshot(
             }
             for h_task in health["tasks"]:
                 h_task["pendingDecisionId"] = pending_dec_by_task.get(str(h_task.get("id") or "")) or None
+            enrich_overview_task_tree_fields(health["tasks"], tree_meta, lead_name=name)
             scanned_summaries = read_recent_summaries(home_path, name, limit=30)
             unified = build_unified_instance_tasks(
                 all_tasks, health["tasks"], scanned_summaries, pending_dec_by_task=pending_dec_by_task,
                 subtree_stats=subtree_stats,
             )
+            enrich_overview_task_tree_fields(unified["tasks"], tree_meta, lead_name=name)
             scoped_instances.append({
                 "name": name,
                 "owner": inst["owner_session"],

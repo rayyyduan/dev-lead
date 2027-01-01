@@ -250,6 +250,34 @@ def _load_latest_runs_by_task(conn: sqlite3.Connection, lead_name: str) -> dict[
     return by_task
 
 
+def _load_child_activity_by_parent(conn: sqlite3.Connection, parent_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Cross-lead child activity rollup so parents with active children are never falsely marked stalled."""
+    clean_ids = [str(pid).strip() for pid in parent_ids if str(pid or "").strip()]
+    if not clean_ids:
+        return {}
+    ph = ", ".join("?" for _ in clean_ids)
+    try:
+        rows = conn.execute(
+            f"SELECT parent_id, COUNT(*) AS total_cnt, "
+            f"SUM(CASE WHEN state NOT IN ('done', 'canceled') THEN 1 ELSE 0 END) AS active_cnt, "
+            f"SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END) AS done_cnt, "
+            f"MAX(CASE WHEN state IN ('done', 'canceled') THEN COALESCE(completed_at_ms, updated_at_ms) END) AS last_done_ms "
+            f"FROM tasks WHERE parent_id IN ({ph}) GROUP BY parent_id",
+            clean_ids,
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {
+        str(r["parent_id"]): {
+            "total": int(r["total_cnt"] or 0),
+            "active": int(r["active_cnt"] or 0),
+            "done": int(r["done_cnt"] or 0),
+            "last_done_ms": int(r["last_done_ms"]) if isinstance(r["last_done_ms"], int) else None,
+        }
+        for r in rows
+    }
+
+
 def _compute_run_health(
     *,
     task_state: str,
@@ -257,6 +285,7 @@ def _compute_run_health(
     elapsed_ms: int | None,
     threshold: int,
     resolved_now: int,
+    has_active_children: bool = False,
 ) -> tuple[str, int | None]:
     """Derive honest `runHealth` (`observed_running`/`idle`/`unreachable`/`unknown`/`overdue`)."""
     if latest_run is not None:
@@ -267,9 +296,9 @@ def _compute_run_health(
         if run_status == "running":
             if consec_err >= 3:
                 return "unreachable", last_seen_ms
-            if isinstance(next_check, int) and resolved_now > next_check:
+            if not has_active_children and isinstance(next_check, int) and resolved_now > next_check:
                 return "overdue", last_seen_ms
-            if (resolved_now - last_seen_ms) >= threshold:
+            if not has_active_children and (resolved_now - last_seen_ms) >= threshold:
                 return "overdue", last_seen_ms
             return "observed_running", last_seen_ms
         if run_status == "failed":
@@ -278,6 +307,8 @@ def _compute_run_health(
 
     if task_state in ("planned", "waiting", "needs_you"):
         return "idle", None
+    if has_active_children:
+        return "observed_running", None
     if elapsed_ms is not None and elapsed_ms >= threshold:
         return "overdue", None
     return "unknown", None
@@ -301,6 +332,7 @@ def evaluate_instance_health(
     done_tasks = list_tasks(conn, lead_name, state="done")
     pending_decisions = list_decisions(conn, lead_name, status="pending")
     latest_runs = _load_latest_runs_by_task(conn, lead_name)
+    child_activity = _load_child_activity_by_parent(conn, [str(t["id"]) for t in active_tasks])
 
     raw_summaries = scan_summary_files(home, lead_name) if summary_files is None else summary_files
     summaries: list[dict[str, Any]] = []
@@ -369,19 +401,25 @@ def evaluate_instance_health(
 
         blocking_deps = [d for d in depends_on if d.lower() in active_ids]
         latest_run = latest_runs.get(task["id"])
+        cact = child_activity.get(str(task["id"])) or {}
+        total_children, active_children = int(cact.get("total") or 0), int(cact.get("active") or 0)
+        has_active_children = active_children > 0
+        all_children_done = bool(total_children > 0 and active_children == 0 and int(cact.get("done") or 0) > 0)
         eff_start: int | None = None
         start_src = "unknown"
         summary_anchor_ms: int | None = None
         if latest_run is not None and isinstance(latest_run.get("started_at_ms"), int):
-            eff_start = int(latest_run["started_at_ms"])
-            start_src = "run"
+            eff_start, start_src = int(latest_run["started_at_ms"]), "run"
             summary_anchor_ms = eff_start
         elif isinstance(task.get("started_at_ms"), int):
-            eff_start = int(task["started_at_ms"])
-            start_src = str(task.get("started_source") or "explicit")
+            eff_start, start_src = int(task["started_at_ms"]), str(task.get("started_source") or "explicit")
             summary_anchor_ms = eff_start
         elif isinstance(task.get("created_at_ms"), int):
             eff_start, start_src = int(task["created_at_ms"]), "created"
+        last_done_ms = cact.get("last_done_ms")
+        if all_children_done and task_state == "working" and isinstance(last_done_ms, int):
+            if eff_start is None or last_done_ms > eff_start:
+                eff_start, start_src = last_done_ms, "children_settled"
 
         stale_summary_ignored: str | None = None
         if (
@@ -395,11 +433,8 @@ def evaluate_instance_health(
 
         elapsed_ms = max(0, resolved_now - eff_start) if eff_start is not None else None
         run_health, last_seen_ms = _compute_run_health(
-            task_state=task_state,
-            latest_run=latest_run,
-            elapsed_ms=elapsed_ms,
-            threshold=threshold,
-            resolved_now=resolved_now,
+            task_state=task_state, latest_run=latest_run, elapsed_ms=elapsed_ms,
+            threshold=threshold, resolved_now=resolved_now, has_active_children=has_active_children,
         )
         has_fresh_summary = matched is not None
         ready_file = matched["relPath"] if matched else None
@@ -407,6 +442,7 @@ def evaluate_instance_health(
         is_next_ready = bool(depends_on and not blocking_deps and task_state == "planned")
         is_stalled = bool(
             task_state == "working"
+            and not has_active_children
             and not has_fresh_summary
             and not blocking_deps
             and elapsed_ms is not None
@@ -439,10 +475,15 @@ def evaluate_instance_health(
             "isNextReady": is_next_ready,
             "readySummaryFile": ready_file,
             "readySummaryMtimeMs": ready_mtime,
+            "activeChildCount": active_children,
+            "totalChildCount": total_children,
+            "allChildrenDone": all_children_done,
         }
         enriched = {
             "id": task["id"],
             "taskId": task_id,
+            "parentId": task.get("parent_id"),
+            "sortOrder": int(task.get("sort_order") or 0),
             "code": str(task.get("code") or ""),
             "title": title,
             "shortTitle": normalize_short_title(task.get("short_title")),

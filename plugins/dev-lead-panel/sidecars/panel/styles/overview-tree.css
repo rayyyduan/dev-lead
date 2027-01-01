@@ -1,0 +1,153 @@
+/* ---------- Linear-Style Overview Tree, Decision Breadcrumb & Mobile Subtree Sheet ---------- */
+
+/* Decision Card Top Parent > Child Breadcrumb */
+.decision-breadcrumb {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  margin-bottom: 8px; font-size: 12px; line-height: 1.4; color: var(--fg-secondary);
+}
+.dec-crumb-btn {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 240px;
+  padding: 2px 7px; border: 1px solid var(--hairline); border-radius: 6px;
+  background: var(--surface); color: var(--fg-body); font-size: 11.5px; font-weight: 500;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+.dec-crumb-btn:hover { border-color: var(--accent-border); background: var(--accent-soft); color: var(--fg); }
+.dec-crumb-btn.is-leaf { border-color: var(--amber-border); background: var(--amber-soft); color: var(--amber); font-weight: 600; }
+.dec-crumb-sep { color: var(--fg-muted); font-size: 12px; user-select: none; }
+
+/* Linear Overview Compact Toolbar */
+.ov-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px 12px; flex-wrap: wrap; padding: 10px 0 12px;
+  border-bottom: 1px solid var(--hairline); margin-bottom: 8px;
+}
+.ov-toolbar-left, .ov-toolbar-right { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ov-seg {
+  display: inline-flex; align-items: center; padding: 2px;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+}
+.ov-seg-btn {
+  border: none; border-radius: 6px; padding: 4px 9px; background: transparent;
+  color: var(--fg-secondary); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.ov-seg-btn:hover { color: var(--fg); }
+.ov-seg-btn.is-active { background: var(--surface-elevated); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-tab); }
+:root[data-theme="light"] .ov-seg-btn.is-active { background: var(--accent-soft); color: var(--accent); }
+
+.ov-filter-select {
+  height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--fg-body); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.ov-filter-select:hover { border-color: var(--accent-border); }
+
+.ov-filter-pill {
+  height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--hairline);
+  background: transparent; color: var(--fg-secondary); font-size: 11.5px; font-weight: 500;
+  cursor: pointer; white-space: nowrap; transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+.ov-filter-pill:hover { background: var(--hover); color: var(--fg); }
+.ov-filter-pill.is-active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* Linear Status / Instance Groups */
+.ov-group { margin-bottom: 14px; }
+.ov-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border-radius: 7px; background: var(--surface);
+  border: 1px solid var(--hairline); margin-bottom: 3px;
+}
+.ov-group-title-wrap { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.ov-group-title { font-size: 12.5px; font-weight: 600; color: var(--fg); letter-spacing: -0.005em; }
+.ov-group-count { font-size: 11.5px; color: var(--fg-muted); }
+
+/* High-Density Single-Row Collapsible Tree */
+.ov-tree-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.ov-tree-row {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 36px; padding: 4px 10px 4px 6px; border-radius: 7px; border: 1px solid transparent;
+  cursor: pointer; color: var(--fg); transition: background-color 90ms ease, border-color 90ms ease;
+}
+.ov-tree-row:hover { background: var(--hover); }
+.ov-tree-row.is-selected { background: var(--accent-soft); border-color: var(--accent-border); }
+.ov-tree-row.is-terminal { opacity: 0.78; }
+
+.ov-tree-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.ov-tree-indent { position: relative; display: inline-flex; align-items: stretch; flex-shrink: 0; height: 28px; }
+.ov-tree-guide { width: 20px; flex-shrink: 0; position: relative; }
+.ov-tree-guide::before {
+  content: ""; position: absolute; left: 9px; top: -6px; bottom: -6px;
+  width: 1px; background: var(--hairline);
+}
+.ov-tree-chev-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px;
+  background: transparent; color: var(--fg-secondary); cursor: pointer; flex-shrink: 0;
+}
+.ov-tree-chev-btn:hover { background: var(--hover); color: var(--fg); }
+.ov-tree-chev-btn[aria-expanded="true"] .ov-summary-chev { transform: rotate(90deg); }
+.ov-tree-chev-spacer { width: 20px; height: 20px; flex-shrink: 0; }
+
+/* 6-State Semantic Dots */
+.ov-state-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: var(--fg-muted); }
+.ov-state-dot.is-amber { background: var(--amber); box-shadow: 0 0 0 2px var(--amber-soft); }
+.ov-state-dot.is-active { background: var(--harness-cursor-fg); box-shadow: 0 0 0 2px var(--harness-cursor-bg); }
+.ov-state-dot.is-done, .ov-state-dot.is-ready { background: var(--ready); }
+.ov-state-dot.is-danger { background: var(--danger); box-shadow: 0 0 0 2px var(--danger-soft); }
+.ov-state-dot.is-muted { background: transparent; border: 1.5px solid var(--fg-muted); }
+
+.ov-tree-code {
+  font-family: var(--font-mono); font-size: 11.5px; font-weight: 500;
+  color: var(--fg-secondary); flex-shrink: 0; white-space: nowrap;
+}
+.ov-tree-title {
+  font-size: 13px; font-weight: 500; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto;
+}
+.ov-tree-row.is-terminal .ov-tree-title { font-weight: 400; color: var(--fg-secondary); }
+
+.ov-lead-chip {
+  display: inline-flex; align-items: center; height: 19px; padding: 0 6px;
+  border-radius: 5px; background: var(--surface-elevated); border: 1px solid var(--hairline);
+  color: var(--fg-secondary); font-size: 11px; font-weight: 500; flex-shrink: 0; white-space: nowrap;
+}
+.ov-progress-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 6px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--fg-body); font-size: 11px; font-weight: 600; flex-shrink: 0; white-space: nowrap;
+}
+.ov-progress-pill.is-done { border-color: var(--ready-border); background: var(--ready-soft); color: var(--ready); }
+
+.ov-bubble-pill {
+  display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; cursor: pointer; flex-shrink: 0; white-space: nowrap;
+  border: 1px solid transparent; transition: filter 100ms ease;
+}
+.ov-bubble-pill:hover { filter: brightness(1.1); }
+.ov-bubble-pill.is-amber { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+.ov-bubble-pill.is-danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+.ov-bubble-pill.is-ready { background: var(--ready-soft); border-color: var(--ready-border); color: var(--ready); }
+.ov-tree-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.ov-kbd-hint {
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--hairline);
+  font-size: 11.5px; color: var(--fg-muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.ov-kbd-hint kbd {
+  font-family: var(--font-mono); font-size: 10.5px; padding: 1px 5px;
+  border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--fg-body);
+}
+
+/* Mobile Breadcrumb & Subtree Sheet */
+.mobile-breadcrumb {
+  font-size: 11.5px; color: var(--fg-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mobile-mini-task-btn { width: 100%; text-align: left; cursor: pointer; }
+.mobile-mini-meta { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.mobile-subtree-list { display: flex; flex-direction: column; gap: 6px; }
+.mobile-subtree-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 11px; border-radius: 10px; border: 1px solid var(--hairline);
+  background: var(--surface); color: var(--fg); font-size: 13px;
+}

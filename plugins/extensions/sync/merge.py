@@ -19,6 +19,7 @@ from .envelope import (
     portable_task_view, pick_merged_task_winner, sanitize_inbox_meta,
     sanitize_summary_path, validate_envelope,
 )
+from .tree_repair import repair_merged_task_tree
 from core.utils import DEFAULT_HARNESS, is_valid_instance_name, normalize_ext_ref, now_ms
 
 _DECISION_STATUS_RANK: dict[str, int] = {"pending": 0, "cancelled": 1, "resolved": 2}
@@ -212,6 +213,7 @@ def _merge_tasks(
             stats["unchanged"] += 1
 
     conflicts = _resolve_active_ext_ref_conflicts(merged, set(local_full), stats, affected, now_ms_val)
+    conflicts.extend(repair_merged_task_tree(merged, set(local_full), stats, affected, now_ms_val))
     return merged, deleted, conflicts, stats, affected
 
 

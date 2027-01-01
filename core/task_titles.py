@@ -256,6 +256,7 @@ def build_unified_instance_tasks(
     completed_count = sum(1 for t in all_tasks if _resolve_authoritative_state(t) == "done")
 
     active_rows = [t for t in all_tasks if _resolve_authoritative_state(t) not in TERMINAL_TASK_STATES]
+    active_id_set = {str(t.get("id") or "") for t in active_rows}
     terminal_rows = [t for t in all_tasks if _resolve_authoritative_state(t) in TERMINAL_TASK_STATES]
     terminal_rows.sort(
         key=lambda t: (
@@ -264,7 +265,10 @@ def build_unified_instance_tasks(
             str(t.get("id") or ""),
         )
     )
-    selected_rows = active_rows + terminal_rows[: max(0, int(terminal_limit))]
+    pinned_terminal = [t for t in terminal_rows if str(t.get("parent_id") or "").strip() in active_id_set]
+    pinned_ids = {str(t.get("id") or "") for t in pinned_terminal}
+    extra_terminal = [t for t in terminal_rows if str(t.get("id") or "") not in pinned_ids][: max(0, int(terminal_limit))]
+    selected_rows = active_rows + pinned_terminal + extra_terminal
     selected_ids = {str(t.get("id") or "") for t in selected_rows}
 
     tasks_sorted = sorted(all_tasks, key=_task_priority_key)

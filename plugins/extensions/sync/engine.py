@@ -31,6 +31,7 @@ from .envelope import (
     prepare_decisions_for_write, task_upsert_params, validate_envelope,
 )
 from .merge import merge_snapshots
+from .tree_repair import topo_sort_tasks
 from core.utils import (
     DB_FILENAME, DEFAULT_HARNESS, atomic_write_text, chmod_private, jdumps,
     jloads, ms_to_local_minute, normalize_ext_ref, now_ms, resolve_home,
@@ -141,19 +142,20 @@ def _write_task_row(conn: sqlite3.Connection, task: dict[str, Any]) -> None:
     conn.execute(
         """
         INSERT INTO tasks (
-            id, lead_name, code, title, short_title, state, state_note, version, archived_at_ms,
+            id, lead_name, parent_id, sort_order, code, title, short_title, state, state_note, version, archived_at_ms,
             ext_ref, agent_id, model_tier, summary_path, depends_on_json, raw_text,
             started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            lead_name=excluded.lead_name, code=excluded.code, title=excluded.title,
-            short_title=excluded.short_title, state=excluded.state, state_note=excluded.state_note,
-            version=excluded.version, archived_at_ms=excluded.archived_at_ms,
-            ext_ref=excluded.ext_ref, agent_id=excluded.agent_id, model_tier=excluded.model_tier,
-            summary_path=excluded.summary_path, depends_on_json=excluded.depends_on_json,
-            raw_text=excluded.raw_text, started_at_ms=excluded.started_at_ms,
-            started_source=excluded.started_source, created_at_ms=excluded.created_at_ms,
-            updated_at_ms=excluded.updated_at_ms, completed_at_ms=excluded.completed_at_ms
+            lead_name=excluded.lead_name, parent_id=excluded.parent_id, sort_order=excluded.sort_order,
+            code=excluded.code, title=excluded.title, short_title=excluded.short_title,
+            state=excluded.state, state_note=excluded.state_note, version=excluded.version,
+            archived_at_ms=excluded.archived_at_ms, ext_ref=excluded.ext_ref, agent_id=excluded.agent_id,
+            model_tier=excluded.model_tier, summary_path=excluded.summary_path,
+            depends_on_json=excluded.depends_on_json, raw_text=excluded.raw_text,
+            started_at_ms=excluded.started_at_ms, started_source=excluded.started_source,
+            created_at_ms=excluded.created_at_ms, updated_at_ms=excluded.updated_at_ms,
+            completed_at_ms=excluded.completed_at_ms
         """,
         task_upsert_params(task),
     )
@@ -163,8 +165,15 @@ def _apply_plan_in_tx(
     conn: sqlite3.Connection, home_path: Path, plan: dict[str, Any], *,
     source_label: str, remote_meta: dict[str, Any], ref_ms: int,
 ) -> None:
-    for inst_name in plan["deletedInstances"]:
-        conn.execute("DELETE FROM instances WHERE name = ?", (inst_name,))
+    if plan["deletedInstances"]:
+        ph = ", ".join("?" for _ in plan["deletedInstances"])
+        conn.execute(
+            f"UPDATE tasks SET parent_id = NULL WHERE lead_name IN ({ph}) "
+            f"OR parent_id IN (SELECT id FROM tasks WHERE lead_name IN ({ph}))",
+            [*plan["deletedInstances"], *plan["deletedInstances"]],
+        )
+        for inst_name in plan["deletedInstances"]:
+            conn.execute("DELETE FROM instances WHERE name = ?", (inst_name,))
     for inst in plan["instances"].values():
         updated_text = str(inst.get("updated_at_text") or "").strip() or (
             ms_to_local_minute(int(inst["updated_at_ms"])) if inst["updated_at_ms"] else ""
@@ -195,16 +204,15 @@ def _apply_plan_in_tx(
             ),
         )
 
-    for tid in plan["deletedTasks"]:
-        conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
-    # Write terminal tasks first so demoted tasks release active UNIQUE(ext_ref) before inserts.
-    non_active = [t for t in plan["tasks"].values() if t.get("state") in TERMINAL_TASK_STATES]
-    active = [t for t in plan["tasks"].values() if t.get("state") not in TERMINAL_TASK_STATES]
-    for task in non_active:
-        _write_task_row(conn, task)
-    if active:
+    if plan["deletedTasks"]:
+        ph = ", ".join("?" for _ in plan["deletedTasks"])
+        conn.execute(f"UPDATE tasks SET parent_id = NULL WHERE parent_id IN ({ph}) OR id IN ({ph})", [*plan["deletedTasks"], *plan["deletedTasks"]])
+        for tid in plan["deletedTasks"]:
+            conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
+    # Clear active ext_ref first so demoted tasks release UNIQUE(ext_ref), then upsert in topological parent-first order.
+    if plan["tasks"]:
         conn.execute("UPDATE tasks SET ext_ref = NULL WHERE state NOT IN ('done', 'canceled')")
-        for task in active:
+        for task in topo_sort_tasks(list(plan["tasks"].values())):
             _write_task_row(conn, task)
 
     for dec_pk in plan["deletedDecisions"]:

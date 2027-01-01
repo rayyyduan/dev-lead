@@ -137,12 +137,27 @@ export function collectMobileFourZones({
   const exceptions = [];
   const awaitingReview = [];
   const allTasksByInstance = [];
+  const tasksById = new Map();
+  const childrenById = new Map();
   let totalActiveTasks = 0;
 
   for (const inst of Array.isArray(overviewData?.instances) ? overviewData.instances : []) {
     const tasks = Array.isArray(inst?.inProgress) ? inst.inProgress : [];
     totalActiveTasks += tasks.length;
-    allTasksByInstance.push({ leadName: inst.name, role: inst.role || 'lead', tasks, count: tasks.length });
+    const fullTasks = Array.isArray(inst?.tasks) && inst.tasks.length > 0 ? inst.tasks : tasks;
+    for (const ft of fullTasks) {
+      const tid = String(ft?.id || ft?.taskId || '').trim();
+      if (!tid) continue;
+      tasksById.set(tid, { ...ft, id: tid, leadName: ft.leadName || inst.name });
+    }
+    const rootTasks = tasks.filter((t) => !t?.parentId);
+    allTasksByInstance.push({
+      leadName: inst.name,
+      role: inst.role || 'lead',
+      tasks: rootTasks.length > 0 ? rootTasks : tasks,
+      allTasks: tasks,
+      count: tasks.length,
+    });
 
     for (const task of tasks) {
       const sig = task.signals && typeof task.signals === 'object' ? task.signals : {};
@@ -185,5 +200,26 @@ export function collectMobileFourZones({
     }
   }
 
-  return { decisionsWaiting, receipts: activeReceipts, exceptions, awaitingReview, allTasksByInstance, totalActiveTasks };
+  for (const node of tasksById.values()) {
+    const pid = String(node.parentId || '').trim();
+    if (pid && pid !== node.id && tasksById.has(pid)) {
+      if (!childrenById.has(pid)) childrenById.set(pid, []);
+      childrenById.get(pid).push(node);
+    }
+  }
+  for (const [pid, kids] of childrenById.entries()) {
+    kids.sort((a, b) => (Number(a.sortOrder || 0) - Number(b.sortOrder || 0)) || String(a.id).localeCompare(String(b.id)));
+    childrenById.set(pid, kids);
+  }
+
+  return {
+    decisionsWaiting,
+    receipts: activeReceipts,
+    exceptions,
+    awaitingReview,
+    allTasksByInstance,
+    totalActiveTasks,
+    tasksById,
+    childrenById,
+  };
 }

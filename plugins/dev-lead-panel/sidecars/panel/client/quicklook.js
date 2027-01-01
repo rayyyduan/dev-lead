@@ -5,6 +5,7 @@
  */
 
 import { escHtml, renderSafeMarkdown } from './format.js';
+import { renderTaskDrawerContent } from './overview-drawer.js';
 
 export function findPreviewableEvidenceIndex(item, preferredKind = null) {
   const list = Array.isArray(item?.evidences) ? item.evidences : [];
@@ -122,6 +123,27 @@ export function createQuickLookController({ $, store, api, wideMq, isInHost, ope
     controlsEl.textContent = '';
     bodyEl.textContent = '';
     bodyEl.className = 'ql-body';
+
+    if (prev.evidence.kind === 'task_drawer') {
+      renderTaskDrawerContent({
+        bodyEl,
+        controlsEl,
+        labelEl,
+        task: prev.task,
+        forest: prev.forest,
+        callbacks: prev.drawerCallbacks || {},
+      });
+      return;
+    }
+
+    if (prev.returnToTaskId && prev.drawerCallbacks?.onSelectOverviewTask) {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'ql-ctrl-btn';
+      backBtn.textContent = '← 任务详情';
+      backBtn.addEventListener('click', () => prev.drawerCallbacks.onSelectOverviewTask(prev.returnToTaskId, { openDrawer: true }));
+      controlsEl.appendChild(backBtn);
+    }
 
     if (prev.evidence.kind === 'video') {
       const video = document.createElement('video');
@@ -292,7 +314,7 @@ export function createQuickLookController({ $, store, api, wideMq, isInHost, ope
     return true;
   }
 
-  async function openReport({ leadName, reportPath, title = '', label = '详报' }) {
+  async function openReport({ leadName, reportPath, title = '', label = '详报', returnToTaskId = '', drawerCallbacks = null }) {
     if (!leadName || !reportPath) return;
     const previewKey = `overview::${leadName}::${reportPath}`;
 
@@ -319,8 +341,36 @@ export function createQuickLookController({ $, store, api, wideMq, isInHost, ope
         rawTarget: reportPath,
       },
       fileUrl,
+      returnToTaskId: returnToTaskId || '',
+      drawerCallbacks: drawerCallbacks || null,
     };
 
+    renderPreview();
+    onAfterChange({ restoreLetterScroll: false });
+  }
+
+  function openTaskDrawer({ task, forest, drawerCallbacks = {} } = {}) {
+    if (!task) return;
+    const previewKey = `overview-task::${task.id}`;
+    saveCurrentPreviewPosition();
+    const overviewScroller = $('overview-scroll');
+    if (overviewScroller && !state.preview) {
+      state.overviewScrollTop = overviewScroller.scrollTop;
+    }
+    state.preview = {
+      source: 'overview',
+      decisionKey: previewKey,
+      decisionTitle: task.title || task.taskId || '',
+      evidenceIndex: -1,
+      evidence: {
+        kind: 'task_drawer',
+        label: task.title || task.taskId || '任务详情',
+      },
+      task,
+      forest,
+      drawerCallbacks,
+      fileUrl: '',
+    };
     renderPreview();
     onAfterChange({ restoreLetterScroll: false });
   }
@@ -338,6 +388,7 @@ export function createQuickLookController({ $, store, api, wideMq, isInHost, ope
   return {
     openEvidence,
     openReport,
+    openTaskDrawer,
     syncPreviewForDecision,
     closePreview,
     renderPreview,

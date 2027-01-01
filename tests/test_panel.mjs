@@ -1377,6 +1377,42 @@ finally:
       assert.equal(undoJson.delivery.state, 'undone');
       assert.equal(undoJson.decision.status, 'pending');
       assert.equal(undoJson.task?.state, 'needs_you');
+
+      // T56-P2: verify Linear tree CSS/bundle assets and parent->child overview & decision breadcrumbs
+      const treeCss = await fetch(`${base}/styles/overview-tree.css`);
+      assert.equal(treeCss.status, 200);
+      const drawerCss = await fetch(`${base}/styles/overview-drawer.css`);
+      assert.equal(drawerCss.status, 200);
+      const bundleRes = await fetch(`${base}/app.bundle.js`);
+      assert.equal(bundleRes.status, 200);
+      const bundleJs = await bundleRes.text();
+      assert.ok(bundleJs.includes('overview-tree-model.js'));
+      assert.ok(bundleJs.includes('overview-drawer.js'));
+
+      const parentTask = JSON.parse(runCli([
+        'task', 'create', '--lead', 'mobile-demo', '--code', 'T90', '--title', '登录重构总需求',
+      ])).task;
+      const childTask = JSON.parse(runCli([
+        'task', 'create', '--lead', 'mobile-demo', '--parent-id', parentTask.id, '--code', 'T90-1', '--title', '退款防重子单',
+      ])).task;
+      runCli([
+        'decision', 'create', '--lead', 'mobile-demo', '--decision-id', 'P9', '--task-id', childTask.id,
+        '--title', '退款防重方案确认？', '--body', '确认采用数据库唯一索引还是应用层分布式锁',
+        '--opt', 'A*: 唯一索引', '--opt', 'B: 分布式锁',
+      ]);
+
+      const decTree = await (await fetch(`${base}/api/decisions?scope=all`, { headers: { 'X-Sidecar-Token': 'pwa-tok-123' } })).json();
+      const p9 = decTree.decisions.find((d) => d.decisionId === 'P9');
+      assert.ok(p9);
+      assert.deepEqual(p9.breadcrumb.map((b) => b.code), ['T90', 'T90-1']);
+
+      const ovTree = await (await fetch(`${base}/api/overview?scope=all`, { headers: { 'X-Sidecar-Token': 'pwa-tok-123' } })).json();
+      const t90 = ovTree.instances[0].tasks.find((t) => t.id === parentTask.id);
+      assert.equal(t90.depth, 1);
+      assert.equal(t90.childStats.total, 1);
+      assert.equal(t90.childStats.needsYou, 1);
+      assert.equal(t90.subtreeAlerts.needsYou, 1);
+      assert.equal(t90.subtreeAlerts.deepestNeedsYouTaskId, childTask.id);
     } finally {
       srv?.shutdown();
       rmSync(tmp, { recursive: true, force: true });

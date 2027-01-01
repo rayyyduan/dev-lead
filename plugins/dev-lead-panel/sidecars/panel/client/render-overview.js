@@ -1,58 +1,42 @@
 /**
- * Frontend View Renderer — Task-Centric Overview Checklist,
- * Status Pills, Expandable Reports, Collapsed Orphan Reports & Audit Timeline.
+ * Frontend View Renderer — Linear-Style High-Density Collapsible Tree Overview.
+ *
+ * Features:
+ *   - Compact toolbar: group by Status (default) or Instance, instance filter, status filter pills, expand/collapse all
+ *   - Single-row tree table with 20px vertical indent guides, 6-state semantic dots, child progress pill (`2/4`),
+ *     and clickable deep subtree alert bubbles (`⚡ N 待拍板`, `⚠ N 异常`) with auto-reveal
+ *   - Reuses right-side `#wide-quicklook` drawer on row click/Enter/Space without losing scroll position
+ *   - Preserves collapsed orphan reports, audit timeline, and plugin overview cards
  */
 
+import { formatHarnessBadge, formatRelativeTime } from './format.js';
+import { renderOverviewSecondarySections } from './overview-secondary.js';
 import {
-  escHtml, formatAuditEvent, formatHarnessBadge, formatRelativeTime, stripMarkdownInline,
-} from './format.js';
+  buildLinearOverviewGroups,
+  buildOverviewForest,
+  buildSubtreeBubblePills,
+  formatChildProgress,
+  getStatusMeta,
+  hasTaskException,
+  resolveOverviewTaskState,
+} from './overview-tree-model.js';
 import { bindPluginSlotInteractions, renderOverviewPluginCardsHtml } from './render-plugin-slots.js';
 
 const CHEV_SVG =
   '<svg class="ov-summary-chev" viewBox="0 0 12 12" aria-hidden="true">' +
   '<path d="M4.5 3L7.5 6L4.5 9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>';
-const cleanPlainSummary = (preview) =>
-  String(preview || '').split(/\r?\n/).map((line) => stripMarkdownInline(line)).filter(Boolean).join('\n');
-const stripSummaryExt = (name) =>
-  String(name || '').endsWith('.summary.md') ? name.slice(0, -'.summary.md'.length) : String(name || '');
 
-const STATE_LABELS = Object.freeze({ needs_you: '待拍板', working: '进行中', waiting: '等待中', planned: '待办', done: '已完成', canceled: '已取消' });
-const STATE_TONES = Object.freeze({ needs_you: 'amber', working: 'active', waiting: 'amber', planned: 'muted', done: 'done', canceled: 'muted' });
-
-function resolveTaskState(task) {
-  const raw = String(task?.state || task?.displayStatus || 'working').trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(STATE_LABELS, raw) ? raw : 'working';
-}
-
-function getTaskBadges(task) {
-  if (Array.isArray(task?.badges) && task.badges.length > 0) return task.badges;
-  const det = String(task?.displayStatusDetail || '').trim();
-  return det ? [{ kind: 'detail', label: det, tone: String(task?.displayStatusTone || 'muted') }] : [];
-}
-
-function getTaskPrimaryReportAction(task) {
-  const latest = task?.latestSummary || null;
-  const hasFresh = Boolean(task?.signals?.hasFreshSummary || task?.displayStatusDetail === '待核收' || task?.displayStatusDetail === '待验收');
-  if (hasFresh && task?.summaryFile) return { path: task.summaryFile, label: '看简报', isReady: true };
-  if (latest?.reportFile) return { path: latest.reportFile, label: '看详报', isReady: false };
-  if (latest?.file) return { path: `reports/${latest.file}`, label: '看简报', isReady: false };
-  return task?.summaryFile ? { path: task.summaryFile, label: '看简报', isReady: hasFresh } : null;
-}
-
-function formatTaskHeaderCounts(tasks, completedTaskCount) {
-  const c = { needs_you: 0, working: 0, waiting: 0, planned: 0, done: 0, canceled: 0 };
-  for (const t of tasks) c[resolveTaskState(t)] += 1;
-  const doneTotal = typeof completedTaskCount === 'number' && completedTaskCount >= 0 ? completedTaskCount : c.done;
-  return [
-    c.needs_you > 0 && `${c.needs_you} 待拍板`, c.working > 0 && `${c.working} 进行中`,
-    c.waiting > 0 && `${c.waiting} 等待中`, c.planned > 0 && `${c.planned} 待办`,
-    doneTotal > 0 && `${doneTotal} 已完成`, c.canceled > 0 && `${c.canceled} 已取消`,
-  ].filter(Boolean).join(' · ');
-}
+const STATUS_FILTERS = Object.freeze([
+  { key: 'active', label: '活跃' }, { key: 'needs_you', label: '待拍板' },
+  { key: 'exception', label: '异常' }, { key: 'done', label: '已完成' }, { key: 'all', label: '全部' },
+]);
 
 export function createOverviewRenderer({ $, store, isInHost = false, callbacks }) {
   const { state } = store;
+  let lastForest = null;
+  let lastVisibleRows = [];
+
   const mkEl = (tag, className, text = '') => {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -62,275 +46,239 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
   const isReportPreviewActive = (leadName, reportPath) =>
     Boolean(state.preview && state.preview.source === 'overview' && state.preview.decisionKey === `overview::${leadName}::${reportPath}`);
 
-  function renderInstanceHeader(inst, nowMs) {
-    const head = mkEl('div', 'ov-instance-head');
-    const ident = mkEl('div', 'ov-instance-ident');
-    ident.appendChild(mkEl('span', 'ov-instance-name', inst.name));
-    if (inst.role === 'meta') ident.appendChild(mkEl('span', 'role-badge role-meta', '总管'));
-    const hb = formatHarnessBadge(inst.harness);
-    if (hb) ident.appendChild(mkEl('span', `harness-badge harness-${hb.id}`, hb.label));
-    if (inst.isCurrent) ident.appendChild(mkEl('span', 'ov-badge-current', '当前'));
-
-    const relText = formatRelativeTime(inst.stateMtimeMs, nowMs) || inst.updatedAt || '';
-    if (relText) {
-      const updEl = mkEl('span', 'ov-updated num', relText);
-      if (typeof inst.stateMtimeMs === 'number' && Number.isFinite(inst.stateMtimeMs)) updEl.dataset.mtimeMs = String(inst.stateMtimeMs);
-      if (inst.updatedAt) updEl.title = `更新时间：${inst.updatedAt}`;
-      ident.appendChild(updEl);
+  function getOverviewContext() {
+    if (!lastForest && state.overviewData) {
+      lastForest = buildOverviewForest(state.overviewData, { instanceFilter: state.overviewInstanceFilter });
+      const built = buildLinearOverviewGroups(lastForest, {
+        groupBy: state.overviewGroupBy,
+        statusFilter: state.overviewStatusFilter,
+        expandedNodes: state.overviewExpandedNodes,
+        collapsedNodes: state.overviewCollapsedNodes,
+      });
+      lastVisibleRows = built.visibleRows;
     }
-    head.appendChild(ident);
+    return { forest: lastForest, visibleRows: lastVisibleRows };
+  }
 
-    const actions = mkEl('div', 'ov-instance-actions');
-    if (inst.pendingCount > 0) {
-      const btn = mkEl('button', 'ov-pending-link num', `${inst.pendingCount} 项待拍板`);
+  function renderToolbar(forest) {
+    const bar = mkEl('div', 'ov-toolbar');
+    const left = mkEl('div', 'ov-toolbar-left');
+    const seg = mkEl('div', 'ov-seg');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', '分组方式');
+    for (const [mode, label] of [['status', '按状态'], ['instance', '按实例']]) {
+      const btn = mkEl('button', `ov-seg-btn${state.overviewGroupBy === mode ? ' is-active' : ''}`, label);
       btn.type = 'button';
-      btn.addEventListener('click', () => callbacks.onJumpToInstanceTriage(inst));
-      actions.appendChild(btn);
+      btn.dataset.groupMode = mode;
+      btn.setAttribute('aria-pressed', state.overviewGroupBy === mode ? 'true' : 'false');
+      btn.addEventListener('click', () => callbacks.onSetOverviewGroupBy?.(mode));
+      seg.appendChild(btn);
     }
-    if (inst.owner) {
-      const btn = mkEl('button', 'ov-action-link', '看会话 ↗');
+    left.appendChild(seg);
+    if (forest.instances.length > 1) {
+      const sel = document.createElement('select');
+      sel.id = 'ov-instance-filter';
+      sel.className = 'ov-filter-select';
+      sel.setAttribute('aria-label', '按实例筛选');
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = '全部实例';
+      sel.appendChild(allOpt);
+      for (const inst of forest.instances) {
+        const opt = document.createElement('option');
+        opt.value = inst.name;
+        opt.textContent = inst.role === 'meta' ? `${inst.name}（总管）` : inst.name;
+        if (state.overviewInstanceFilter === inst.name) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => callbacks.onSetOverviewInstanceFilter?.(sel.value));
+      left.appendChild(sel);
+    }
+    const right = mkEl('div', 'ov-toolbar-right');
+    for (const sf of STATUS_FILTERS) {
+      const btn = mkEl('button', `ov-filter-pill${state.overviewStatusFilter === sf.key ? ' is-active' : ''}`, sf.label);
       btn.type = 'button';
-      btn.addEventListener('click', () => callbacks.onFocusConversation({ leadName: inst.name, owner: inst.owner, title: '' }));
-      actions.appendChild(btn);
+      btn.dataset.statusFilter = sf.key;
+      btn.setAttribute('aria-pressed', state.overviewStatusFilter === sf.key ? 'true' : 'false');
+      btn.addEventListener('click', () => callbacks.onSetOverviewStatusFilter?.(sf.key));
+      right.appendChild(btn);
     }
-    if (actions.childElementCount > 0) head.appendChild(actions);
-    return head;
+    const parentIds = [...forest.childrenById.keys()];
+    if (parentIds.length > 0) {
+      const allExpanded = parentIds.every((id) => state.overviewExpandedNodes.has(id) && !state.overviewCollapsedNodes.has(id));
+      const toggleAllBtn = mkEl('button', 'ov-filter-pill', allExpanded ? '全部折叠' : '全部展开');
+      toggleAllBtn.type = 'button';
+      toggleAllBtn.addEventListener('click', () => (allExpanded ? callbacks.onCollapseAllOverview?.(parentIds) : callbacks.onExpandAllOverview?.(parentIds)));
+      right.appendChild(toggleAllBtn);
+    }
+    bar.append(left, right);
+    return bar;
   }
 
-  function renderEnvSection(inst) {
-    const monitors = inst.monitors || [];
-    if (!inst.workspace && monitors.length === 0) return null;
-    const envEl = mkEl('div', 'ov-env');
-    if (inst.workspace) {
-      const wsRow = mkEl('div', 'ov-workspace');
-      wsRow.title = inst.workspace;
-      wsRow.innerHTML = `<span class="ov-env-label">目录</span><span class="ov-workspace-path">${escHtml(inst.workspace)}</span>`;
-      envEl.appendChild(wsRow);
-    }
-    if (monitors.length > 0) {
-      const monWrap = mkEl('div', 'ov-monitors');
-      for (const mon of monitors) {
-        const row = mkEl('div', 'ov-monitor-item');
-        row.innerHTML = `<span class="ov-monitor-dot" aria-hidden="true"></span><span>${escHtml(mon)}</span>`;
-        monWrap.appendChild(row);
+  function renderTreeRow(row, { groupKind, nowMs }) {
+    const { node, depth, hasChildren, expanded } = row;
+    const taskState = resolveOverviewTaskState(node);
+    const stMeta = getStatusMeta(taskState);
+    const isTerminal = taskState === 'done' || taskState === 'canceled';
+    const isSelected = state.overviewFocusedTaskId === node.id;
+    const isExc = hasTaskException(node);
+    const dotTone = isExc ? 'danger' : (node.stateTone || stMeta.tone);
+
+    const li = mkEl(
+      'li',
+      ['ov-tree-row', isSelected ? 'is-selected' : '', isTerminal ? 'is-terminal' : ''].filter(Boolean).join(' '),
+    );
+    li.dataset.taskId = node.id;
+    li.dataset.state = taskState;
+    li.dataset.depth = String(depth);
+    li.setAttribute('role', 'treeitem');
+    if (hasChildren) li.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+
+    const left = mkEl('div', 'ov-tree-left');
+
+    // Indent vertical guide lines
+    if (depth > 0) {
+      const indent = mkEl('span', 'ov-tree-indent');
+      indent.setAttribute('aria-hidden', 'true');
+      for (let i = 0; i < depth; i += 1) {
+        indent.appendChild(mkEl('span', 'ov-tree-guide'));
       }
-      envEl.appendChild(monWrap);
+      left.appendChild(indent);
     }
-    return envEl;
+
+    // Fold chevron or spacer
+    if (hasChildren) {
+      const chevBtn = mkEl('button', 'ov-tree-chev-btn');
+      chevBtn.type = 'button';
+      chevBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      chevBtn.setAttribute('aria-label', expanded ? '收起子任务' : '展开子任务');
+      chevBtn.innerHTML = CHEV_SVG;
+      chevBtn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        callbacks.onToggleOverviewNode?.(node.id, !expanded);
+      });
+      left.appendChild(chevBtn);
+    } else {
+      const sp = mkEl('span', 'ov-tree-chev-spacer');
+      sp.setAttribute('aria-hidden', 'true');
+      left.appendChild(sp);
+    }
+
+    // 6-state semantic dot
+    const dot = mkEl('span', `ov-state-dot is-${dotTone}`);
+    dot.title = node.stateLabel || stMeta.label;
+    dot.setAttribute('aria-hidden', 'true');
+    left.appendChild(dot);
+
+    // Code + Title
+    const taskCode = String(node.taskId || '').trim();
+    const title = String(node.title || '').trim() || taskCode;
+    if (taskCode && taskCode !== title) {
+      left.appendChild(mkEl('span', 'ov-tree-code num', taskCode));
+    }
+    const titleEl = mkEl('span', 'ov-tree-title', title);
+    titleEl.title = String(node.fullTitle || title);
+    left.appendChild(titleEl);
+
+    // Instance chip (in status-group mode or for cross-instance child rows)
+    const showLeadChip = groupKind === 'status' || (depth > 0 && node.breadcrumb?.length > 0 && node.breadcrumb[node.breadcrumb.length - 1]?.leadName !== node.leadName);
+    if (showLeadChip && node.leadName) {
+      left.appendChild(mkEl('span', 'ov-lead-chip', node.leadName));
+    }
+
+    // Child progress pill (e.g. 2/4)
+    const prog = formatChildProgress(node.childStats);
+    if (prog) {
+      const pEl = mkEl('span', `ov-progress-pill num${prog.allDone ? ' is-done' : ''}`, prog.label);
+      pEl.title = `子任务进度 ${prog.label} (${prog.pct}%)`;
+      left.appendChild(pEl);
+    }
+
+    // Own key badges (max 1 concise inline badge if not redundant)
+    const ownBadges = Array.isArray(node.badges) ? node.badges : [];
+    for (const b of ownBadges.slice(0, 1)) {
+      left.appendChild(mkEl('span', `ov-status-detail is-${b.tone || 'muted'}`, b.label));
+    }
+
+    // Deep subtree alert bubbles (click to auto-reveal deepest target)
+    const bubbles = buildSubtreeBubblePills(node);
+    for (const bp of bubbles) {
+      const bBtn = mkEl('button', `ov-bubble-pill is-${bp.tone}`, bp.label);
+      bBtn.type = 'button';
+      bBtn.title = '点击展开直达对应子任务';
+      bBtn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        if (bp.targetTaskId) callbacks.onRevealOverviewTask?.(bp.targetTaskId);
+        else callbacks.onToggleOverviewNode?.(node.id, true);
+      });
+      left.appendChild(bBtn);
+    }
+
+    // Right column: updated time
+    const right = mkEl('div', 'ov-tree-right');
+    const refTimeMs = typeof node.updatedAtMs === 'number' && node.updatedAtMs > 0
+      ? node.updatedAtMs : (typeof node.completedAtMs === 'number' && node.completedAtMs > 0 ? node.completedAtMs : null);
+    const relTime = refTimeMs !== null ? formatRelativeTime(refTimeMs, nowMs) : '';
+    if (relTime) {
+      const timeEl = mkEl('span', 'ov-task-time num', relTime);
+      timeEl.dataset.mtimeMs = String(refTimeMs);
+      right.appendChild(timeEl);
+    }
+
+    li.append(left, right);
+    li.addEventListener('click', () => callbacks.onSelectOverviewTask?.(node.id, { openDrawer: true }));
+    return li;
   }
 
-  function renderTaskDetails(inst, task) {
-    const details = mkEl('div', 'ov-task-details');
-    const fullTitle = String(task.fullTitle || '').trim();
-    const title = String(task.title || '').trim();
-    if (fullTitle && fullTitle !== title) details.appendChild(mkEl('div', 'ov-task-detail-full', fullTitle));
-    if (task.latestSummary) {
-      const plain = cleanPlainSummary(task.latestSummary.preview) || String(task.latestSummary.cleanPreview || '').trim();
-      details.appendChild(mkEl('div', 'ov-task-detail-summary', plain || '（空简报）'));
+  function renderGroupSection(group, nowMs) {
+    const sec = mkEl('section', 'ov-group');
+    sec.dataset.groupKey = group.key;
+
+    const head = mkEl('div', 'ov-group-head');
+    const titleWrap = mkEl('div', 'ov-group-title-wrap');
+    titleWrap.appendChild(mkEl('span', `ov-state-dot is-${group.tone || 'muted'}`));
+    titleWrap.appendChild(mkEl('span', 'ov-group-title', group.label));
+    if (group.kind === 'instance' && group.instance?.role === 'meta') {
+      titleWrap.appendChild(mkEl('span', 'role-badge role-meta', '总管'));
     }
-    const reports = Array.isArray(task.reports) ? task.reports : [];
-    if (reports.length > 1) {
-      const pillRow = mkEl('div', 'ov-task-report-pills');
-      for (const rep of reports) {
-        const targetPath = rep.reportFile || (rep.file ? `reports/${rep.file}` : '');
-        if (!targetPath) continue;
-        const shortName = stripSummaryExt(rep.file) || targetPath.split('/').pop();
-        const pillBtn = mkEl('button', `ov-task-report-pill num${isReportPreviewActive(inst.name, targetPath) ? ' is-active' : ''}`, shortName);
-        pillBtn.type = 'button';
-        pillBtn.title = `打开 ${targetPath}`;
-        pillBtn.addEventListener('click', () => callbacks.onOpenOverviewReport({
-          leadName: inst.name, reportPath: targetPath,
-          title: `${inst.name} · ${shortName}${title ? ` · ${title}` : ''}`,
-          label: targetPath.split('/').pop() || '详报',
-        }));
-        pillRow.appendChild(pillBtn);
-      }
-      if (pillRow.childElementCount > 0) details.appendChild(pillRow);
+    if (group.kind === 'instance' && group.instance?.harness) {
+      const hb = formatHarnessBadge(group.instance.harness);
+      if (hb) titleWrap.appendChild(mkEl('span', `harness-badge harness-${hb.id}`, hb.label));
     }
-    return details;
-  }
+    titleWrap.appendChild(mkEl('span', 'ov-group-count num', `${group.rootCount}`));
+    head.appendChild(titleWrap);
 
-  function renderTasksSection(inst, nowMs) {
-    const tasks = Array.isArray(inst?.tasks) ? inst.tasks : [];
-    if (tasks.length === 0) return null;
-
-    const taskSec = mkEl('div', 'ov-section');
-    const head = mkEl('div', 'ov-section-head');
-    head.appendChild(mkEl('span', 'ov-section-label', '任务'));
-    const countText = formatTaskHeaderCounts(tasks, inst.completedTaskCount);
-    if (countText) head.appendChild(mkEl('span', 'ov-section-counts num', countText));
-    taskSec.appendChild(head);
-
-    const ul = mkEl('ul', 'ov-task-list');
-    let seenActive = false;
-    let dividerInserted = false;
-
-    for (const task of tasks) {
-      const taskState = resolveTaskState(task);
-      const isDoneGroup = taskState === 'done' || taskState === 'canceled';
-      if (!isDoneGroup) seenActive = true;
-      else if (seenActive && !dividerInserted) {
-        const divLi = mkEl('li', 'ov-task-divider');
-        divLi.setAttribute('aria-hidden', 'true');
-        ul.appendChild(divLi);
-        dividerInserted = true;
+    if (group.kind === 'instance' && group.instance) {
+      const inst = group.instance;
+      const acts = mkEl('div', 'ov-instance-actions');
+      if (inst.pendingCount > 0) {
+        const pBtn = mkEl('button', 'ov-pending-link num', `${inst.pendingCount} 项待拍板`);
+        pBtn.type = 'button';
+        pBtn.addEventListener('click', () => callbacks.onJumpToInstanceTriage?.(inst));
+        acts.appendChild(pBtn);
       }
-
-      const taskKey = `${inst.name}::${task.id || task.taskId}`;
-      const reports = (Array.isArray(task.reports) ? task.reports : []).filter((r) => r && (r.reportFile || r.file));
-      const fullTitle = String(task.fullTitle || '').trim();
-      const title = String(task.title || '').trim() || String(task.taskId || '');
-      const hasDetails = Boolean((fullTitle && fullTitle !== title) || task.latestSummary || reports.length > 1);
-      const isExpanded = hasDetails && state.expandedTasks.has(taskKey);
-      const stateLabel = String(task.stateLabel || task.displayStatusLabel || STATE_LABELS[taskState] || '进行中');
-      const tone = String(task.stateTone || task.displayStatusTone || STATE_TONES[taskState] || 'muted');
-      const badges = getTaskBadges(task);
-      const attentionCls = taskState === 'needs_you' ? 'is-attention-amber'
-        : badges.some((b) => b.tone === 'danger') ? 'is-attention-danger'
-          : badges.some((b) => b.tone === 'ready') ? 'is-attention-ready'
-            : badges.some((b) => b.tone === 'amber') ? 'is-attention-amber' : '';
-      const rowCls = ['ov-task-row', `is-tone-${tone}`, attentionCls, isDoneGroup ? 'is-done' : '', isExpanded ? 'is-expanded' : ''].filter(Boolean).join(' ');
-      const li = mkEl('li', rowCls);
-      li.dataset.state = taskState;
-      li.dataset.displayStatus = String(task.displayStatus || taskState);
-
-      const line = mkEl('div', 'ov-task-line');
-      const toggleEl = hasDetails ? mkEl('button', 'ov-task-toggle') : mkEl('div', 'ov-task-toggle is-static');
-      if (hasDetails) {
-        toggleEl.type = 'button';
-        toggleEl.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
-        toggleEl.addEventListener('click', () => callbacks.onToggleTask?.(taskKey));
+      if (inst.owner) {
+        const cBtn = mkEl('button', 'ov-action-link', '看会话 ↗');
+        cBtn.type = 'button';
+        cBtn.addEventListener('click', () => callbacks.onFocusConversation?.({ leadName: inst.name, owner: inst.owner, title: '' }));
+        acts.appendChild(cBtn);
       }
-      if (fullTitle) toggleEl.title = fullTitle;
-
-      const chevHtml = hasDetails ? CHEV_SVG : '<span class="ov-task-chev-spacer" aria-hidden="true"></span>';
-      const badgesHtml = badges
-        .map((b) => `<span class="ov-status-detail is-${escHtml(b.tone || 'muted')}">${escHtml(b.label)}</span>`)
-        .join('');
-      const flashHtml = task.modelTier === 'flash' ? '<span class="ov-tag-flash">flash</span>' : '';
-      toggleEl.innerHTML =
-        `${chevHtml}<span class="ov-status-pill is-${escHtml(tone)}">${escHtml(stateLabel)}</span>` +
-        `<span class="ov-task-title">${escHtml(title)}</span>${badgesHtml}${flashHtml}`;
-      line.appendChild(toggleEl);
-
-      const right = mkEl('div', 'ov-task-right');
-      const taskCode = String(task.taskId || '').trim();
-      if (taskCode && taskCode !== title) right.appendChild(mkEl('span', 'ov-task-code num', taskCode));
-      const refTimeMs = typeof task.updatedAtMs === 'number' && task.updatedAtMs > 0
-        ? task.updatedAtMs : (typeof task.completedAtMs === 'number' && task.completedAtMs > 0 ? task.completedAtMs : null);
-      const relTime = refTimeMs !== null ? formatRelativeTime(refTimeMs, nowMs) : '';
-      if (relTime) {
-        const timeEl = mkEl('span', 'ov-task-time num', relTime);
-        timeEl.dataset.mtimeMs = String(refTimeMs);
-        right.appendChild(timeEl);
-      }
-
-      const primary = getTaskPrimaryReportAction(task);
-      if (primary) {
-        const btnCls = `ov-task-report-btn${primary.isReady ? ' is-ready' : ''}${isReportPreviewActive(inst.name, primary.path) ? ' is-active' : ''}`;
-        const repBtn = mkEl('button', btnCls, primary.label);
-        repBtn.type = 'button';
-        repBtn.title = `打开 ${primary.path}`;
-        repBtn.addEventListener('click', () => callbacks.onOpenOverviewReport({
-          leadName: inst.name, reportPath: primary.path,
-          title: `${inst.name} · ${[taskCode, title].filter(Boolean).join(' · ')}`,
-          label: primary.path.split('/').pop() || primary.label,
-        }));
-        right.appendChild(repBtn);
-      }
-      if (right.childElementCount > 0) line.appendChild(right);
-      li.appendChild(line);
-      if (isExpanded) li.appendChild(renderTaskDetails(inst, task));
-      ul.appendChild(li);
+      if (acts.childElementCount > 0) head.appendChild(acts);
     }
-    taskSec.appendChild(ul);
-    return taskSec;
-  }
+    sec.appendChild(head);
 
-  function renderOrphanSummariesSection(inst, nowMs) {
-    const orphans = Array.isArray(inst.orphanSummaries)
-      ? inst.orphanSummaries
-      : (!Array.isArray(inst.tasks) && Array.isArray(inst.recentSummaries) ? inst.recentSummaries : []);
-    if (orphans.length === 0) return null;
-
-    const sec = mkEl('div', 'ov-section ov-orphans-section');
-    const isOpen = state.expandedOrphans.has(inst.name);
-    const toggleBtn = mkEl('button', 'ov-events-toggle ov-orphans-toggle');
-    toggleBtn.type = 'button';
-    toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    toggleBtn.innerHTML = `${CHEV_SVG}<span>其他未归属报告</span><span class="ov-events-count num">(${orphans.length})</span>`;
-    toggleBtn.addEventListener('click', () => callbacks.onToggleOrphans?.(inst.name));
-    sec.appendChild(toggleBtn);
-    if (!isOpen) return sec;
-
-    const listEl = mkEl('div', 'ov-summary-list ov-orphans-list');
-    for (const sum of orphans) {
-      const sumKey = `${inst.name}::${sum.file}`;
-      const isExpanded = state.expandedSummaries.has(sumKey);
-      const shortName = stripSummaryExt(sum.file);
-      const sumTitle = String(sum.shortTitle || sum.taskTitle || '').trim();
-      const firstLine = String(sum.preview || '').split(/\r?\n/).find((l) => l.trim()) || '';
-      const teaser = String(sum.cleanPreview || '').trim() || stripMarkdownInline(firstLine);
-      const sumRelTime = formatRelativeTime(sum.mtimeMs, nowMs);
-
-      const itemEl = mkEl('div', 'ov-summary-item');
-      const rowEl = mkEl('div', 'ov-summary-row');
-      const rowToggle = mkEl('button', 'ov-summary-toggle');
-      rowToggle.type = 'button';
-      rowToggle.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
-      rowToggle.title = sumTitle ? `${shortName} · ${sumTitle}` : sum.file;
-      rowToggle.innerHTML =
-        `${CHEV_SVG}<span class="ov-summary-name num${sumTitle ? ' has-title' : ''}">${escHtml(shortName)}</span>` +
-        (sumTitle ? `<span class="ov-summary-title">${escHtml(sumTitle)}</span>` : '') +
-        (!isExpanded && teaser && teaser !== sumTitle ? `<span class="ov-summary-teaser">${escHtml(teaser)}</span>` : '') +
-        (sumRelTime ? `<span class="ov-summary-time num" data-mtime-ms="${escHtml(sum.mtimeMs)}">${escHtml(sumRelTime)}</span>` : '');
-      rowToggle.addEventListener('click', () => callbacks.onToggleSummary?.(sumKey));
-      rowEl.appendChild(rowToggle);
-
-      if (sum.reportFile) {
-        const repBtn = mkEl('button', `ov-report-btn${isReportPreviewActive(inst.name, sum.reportFile) ? ' is-active' : ''}`, '看详报');
-        repBtn.type = 'button';
-        repBtn.addEventListener('click', () => callbacks.onOpenOverviewReport({
-          leadName: inst.name, reportPath: sum.reportFile,
-          title: sumTitle ? `${inst.name} · ${shortName} · ${sumTitle}` : `${inst.name} · ${shortName}`,
-          label: sum.reportFile.split('/').pop() || '详报',
-        }));
-        rowEl.appendChild(repBtn);
-      }
-      itemEl.appendChild(rowEl);
-      if (isExpanded) itemEl.appendChild(mkEl('div', 'ov-summary-preview', cleanPlainSummary(sum.preview) || '（空简报）'));
-      listEl.appendChild(itemEl);
+    if (group.rows.length === 0) {
+      sec.appendChild(mkEl('div', 'ov-quiet', '当前筛选下无任务'));
+      return sec;
     }
-    sec.appendChild(listEl);
+
+    const ul = mkEl('ul', 'ov-tree-list');
+    ul.setAttribute('role', 'tree');
+    for (const row of group.rows) {
+      ul.appendChild(renderTreeRow(row, { groupKind: group.kind, nowMs }));
+    }
+    sec.appendChild(ul);
     return sec;
-  }
-
-  function renderEventsSection(inst, nowMs) {
-    const recentEvents = Array.isArray(inst.recentEvents) ? inst.recentEvents.slice(0, 5) : [];
-    if (recentEvents.length === 0) return null;
-    const evSec = mkEl('div', 'ov-section ov-events-section');
-    const isEventsOpen = state.expandedEvents.has(inst.name);
-    const toggleBtn = mkEl('button', 'ov-events-toggle');
-    toggleBtn.type = 'button';
-    toggleBtn.setAttribute('aria-expanded', isEventsOpen ? 'true' : 'false');
-    toggleBtn.innerHTML = `${CHEV_SVG}<span>最近流转记录</span><span class="ov-events-count num">${recentEvents.length}</span>`;
-    toggleBtn.addEventListener('click', () => callbacks.onToggleEvents(inst.name));
-    evSec.appendChild(toggleBtn);
-    if (isEventsOpen) {
-      const ul = mkEl('ul', 'ov-events-list');
-      for (const rawEv of recentEvents) {
-        const ev = formatAuditEvent(rawEv, nowMs);
-        const li = mkEl('li', 'ov-event-item');
-        li.innerHTML =
-          `<span class="ov-event-action is-${escHtml(ev.tone)}">${escHtml(ev.action)}</span>` +
-          `<span class="ov-event-detail">${escHtml(ev.detail || '—')}</span>` +
-          (ev.deliveryLabel ? `<span class="ov-event-delivery">${escHtml(ev.deliveryLabel)}</span>` : '') +
-          (ev.timeLabel ? `<span class="ov-event-time num"${ev.ts !== null ? ` data-mtime-ms="${escHtml(ev.ts)}"` : ''}>${escHtml(ev.timeLabel)}</span>` : '');
-        ul.appendChild(li);
-      }
-      evSec.appendChild(ul);
-    }
-    return evSec;
   }
 
   function renderOverview() {
@@ -347,6 +295,8 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
     const data = state.overviewData;
     const nowMs = Date.now();
     if (!data) {
+      lastForest = null;
+      lastVisibleRows = [];
       metaEl.textContent = '';
       if (healthSummaryEl) { healthSummaryEl.textContent = ''; healthSummaryEl.classList.add('hidden'); }
       scrollEl.innerHTML = '<div class="overview-container"><div class="ov-empty">正在加载任务状态…</div></div>';
@@ -362,21 +312,31 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
     ].filter(Boolean).join(' · ');
 
     if (healthSummaryEl) {
-      let ready = 0, stalled = 0, nextReady = 0;
+      let ready = 0, stalled = 0, pendingDec = 0;
       for (const inst of instances) {
         ready += inst.health?.readyToCollectCount || 0;
         stalled += inst.health?.stalledCount || 0;
-        nextReady += inst.health?.nextReadyCount || 0;
+        pendingDec += inst.pendingCount || 0;
       }
       healthSummaryEl.textContent = '';
       const pills = [
+        pendingDec > 0 && { cls: 'is-amber', text: `${pendingDec} 待拍板` },
         ready > 0 && { cls: 'is-ready', text: `${ready} 待核收` },
         stalled > 0 && { cls: 'is-amber', text: `${stalled} 疑似停滞` },
-        nextReady > 0 && { cls: 'is-accent', text: `${nextReady} 可启动` },
       ].filter(Boolean);
       for (const p of pills) healthSummaryEl.appendChild(mkEl('span', `ov-health-pill num ${p.cls}`, p.text));
       healthSummaryEl.classList.toggle('hidden', pills.length === 0);
     }
+
+    const forest = buildOverviewForest(data, { instanceFilter: state.overviewInstanceFilter });
+    const { groups, visibleRows } = buildLinearOverviewGroups(forest, {
+      groupBy: state.overviewGroupBy,
+      statusFilter: state.overviewStatusFilter,
+      expandedNodes: state.overviewExpandedNodes,
+      collapsedNodes: state.overviewCollapsedNodes,
+    });
+    lastForest = forest;
+    lastVisibleRows = visibleRows;
 
     scrollEl.textContent = '';
     const container = mkEl('div', 'overview-container');
@@ -387,18 +347,12 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       return;
     }
 
-    for (const inst of instances) {
-      const sec = mkEl('section', `ov-instance${inst.health?.needsAttention ? ' has-attention' : ''}`);
-      sec.appendChild(renderInstanceHeader(inst, nowMs));
-      if (inst.scope) {
-        const scopeEl = mkEl('div', 'ov-scope', inst.scope);
-        scopeEl.title = inst.scope;
-        sec.appendChild(scopeEl);
-      }
-      const blocks = [renderEnvSection(inst), renderTasksSection(inst, nowMs), renderOrphanSummariesSection(inst, nowMs), renderEventsSection(inst, nowMs)].filter(Boolean);
-      if (blocks.length > 0) for (const b of blocks) sec.appendChild(b);
-      else sec.appendChild(mkEl('div', 'ov-quiet', '暂无任务记录'));
-      container.appendChild(sec);
+    container.appendChild(renderToolbar(forest));
+
+    if (groups.length === 0) container.appendChild(mkEl('div', 'ov-empty', '当前筛选条件下暂无匹配任务'));
+    else for (const group of groups) container.appendChild(renderGroupSection(group, nowMs));
+    for (const secNode of renderOverviewSecondarySections(instances, { state, nowMs, callbacks, isReportPreviewActive })) {
+      container.appendChild(secNode);
     }
 
     const pluginHtml = renderOverviewPluginCardsHtml(pluginCards, { busyKey: state.pluginActionBusyKey });
@@ -410,6 +364,11 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
         isInHost, onRunPluginAction: callbacks.onRunPluginAction, onOpenExternalUrl: callbacks.onOpenExternalUrl,
       });
       container.appendChild(pluginWrap);
+    }
+    if (visibleRows.length > 0) {
+      const kbdHint = mkEl('div', 'ov-kbd-hint');
+      kbdHint.innerHTML = '<span><kbd>j</kbd>/<kbd>k</kbd> 移动</span><span><kbd>→</kbd>/<kbd>←</kbd> 展开/折叠</span><span><kbd>Enter</kbd> 详情抽屉</span><span><kbd>Esc</kbd> 关闭</span>';
+      container.appendChild(kbdHint);
     }
     scrollEl.appendChild(container);
     scrollEl.scrollTop = prevScrollTop;
@@ -425,5 +384,5 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
     }
   }
 
-  return { renderOverview, refreshOverviewTimestamps };
+  return { renderOverview, refreshOverviewTimestamps, getOverviewContext };
 }

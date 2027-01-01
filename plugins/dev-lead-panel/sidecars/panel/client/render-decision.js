@@ -295,12 +295,43 @@ export function createDecisionRenderer({ $, store, api, isInHost, callbacks }) {
       harnessSlot.classList.toggle('hidden', !hHtml);
     }
 
+    const crumbs = Array.isArray(item.breadcrumb) ? item.breadcrumb.filter((c) => c && (c.title || c.code || c.id)) : [];
+    const crumbEl = $('decision-breadcrumb');
+    if (crumbEl) {
+      crumbEl.textContent = '';
+      if (crumbs.length >= 2) {
+        crumbs.forEach((c, idx) => {
+          if (idx > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'dec-crumb-sep';
+            sep.textContent = '›';
+            sep.setAttribute('aria-hidden', 'true');
+            crumbEl.appendChild(sep);
+          }
+          const isLeaf = idx === crumbs.length - 1;
+          const codePart = String(c.code || c.taskId || '').trim();
+          const titlePart = String(c.title || '').trim();
+          const text = codePart && titlePart && titlePart !== codePart ? `${codePart} ${titlePart}` : (titlePart || codePart || c.id);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `dec-crumb-btn${isLeaf ? ' is-leaf' : ''}`;
+          btn.textContent = text;
+          btn.title = `在「在途」视图中定位：${text}`;
+          btn.addEventListener('click', () => callbacks.onJumpToTaskInOverview?.(c.id, item.leadName));
+          crumbEl.appendChild(btn);
+        });
+        crumbEl.classList.remove('hidden');
+      } else {
+        crumbEl.classList.add('hidden');
+      }
+    }
+
     const taskSlot = $('meta-task-slot');
     if (taskSlot) {
       const boundTaskId = String(item.taskId || '').trim();
       const boundTaskCode = String(item.taskCode || '').trim();
       const boundTaskTitle = String(item.taskTitle || '').trim();
-      if (boundTaskId) {
+      if (boundTaskId && crumbs.length < 2) {
         const codePart = boundTaskCode || boundTaskId;
         const label = boundTaskTitle && boundTaskTitle !== codePart ? `${codePart} · ${boundTaskTitle}` : codePart;
         taskSlot.textContent = label;

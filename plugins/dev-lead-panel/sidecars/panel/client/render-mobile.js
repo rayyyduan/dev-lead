@@ -33,6 +33,14 @@ const MOBILE_STATE_LABELS = Object.freeze({
   canceled: '已取消',
 });
 
+function formatCompactMobileBreadcrumb(crumbs) {
+  const list = Array.isArray(crumbs) ? crumbs.filter((c) => c && (c.title || c.code)) : [];
+  if (list.length === 0) return '';
+  const fmt = (c) => (c.code ? `${c.code} ${c.title || ''}`.trim() : String(c.title || c.id || ''));
+  if (list.length <= 2) return list.map(fmt).join(' › ');
+  return `${fmt(list[0])} › … › ${fmt(list[list.length - 1])}`;
+}
+
 export function createMobileRenderer({ $, store, callbacks }) {
   const { state } = store;
 
@@ -115,6 +123,9 @@ export function createMobileRenderer({ $, store, callbacks }) {
       const boundTaskLabel = item.taskId
         ? (titlePart && titlePart !== codePart ? `${codePart} · ${titlePart}` : codePart)
         : '';
+      const crumbText = Array.isArray(item.breadcrumb) && item.breadcrumb.length >= 2
+        ? formatCompactMobileBreadcrumb(item.breadcrumb)
+        : '';
       const card = document.createElement('article');
       card.className = 'mobile-card';
       card.dataset.decisionKey = item.key;
@@ -123,10 +134,11 @@ export function createMobileRenderer({ $, store, callbacks }) {
           <span class="mobile-card-meta-left">
             <span class="mobile-lead-pill">${escHtml(item.leadName)}</span>
             <span class="mobile-code-mono">${escHtml(item.decisionId)}</span>
-            ${boundTaskLabel ? `<span class="mobile-code-mono">${escHtml(boundTaskLabel)}</span>` : ''}
+            ${!crumbText && boundTaskLabel ? `<span class="mobile-code-mono">${escHtml(boundTaskLabel)}</span>` : ''}
           </span>
           <span class="num">${escHtml(wait.label)}</span>
         </div>
+        ${crumbText ? `<div class="mobile-breadcrumb">${escHtml(crumbText)}</div>` : ''}
         <h2 class="mobile-card-question">${escHtml(item.title)}</h2>
         ${briefLines.length > 0 ? `<p class="mobile-card-brief">${escHtml(briefLines.join(' · '))}</p>` : ''}
         ${rec ? `<div class="mobile-rec-callout"><span class="mobile-rec-head">推荐：${escHtml(rec.label || rec.key)}</span>${rec.detail ? `<span class="mobile-rec-reason">${escHtml(rec.detail)}</span>` : ''}</div>` : ''}
@@ -175,6 +187,7 @@ export function createMobileRenderer({ $, store, callbacks }) {
         const shortTitle = String(task.shortTitle || '').trim();
         const fullTitle = String(task.title || '').trim();
         const primaryTitle = shortTitle || fullTitle;
+        const crumbText = formatCompactMobileBreadcrumb(task.breadcrumb);
         const card = document.createElement('article');
         card.className = 'mobile-card is-danger';
         card.innerHTML = `
@@ -185,6 +198,7 @@ export function createMobileRenderer({ $, store, callbacks }) {
             </span>
             <span class="mobile-status-pill is-danger">${escHtml(task.exceptionKind)}</span>
           </div>
+          ${crumbText ? `<div class="mobile-breadcrumb">${escHtml(crumbText)}</div>` : ''}
           <div class="mobile-card-question">${escHtml(primaryTitle)}</div>
           ${shortTitle && fullTitle && fullTitle !== shortTitle ? `<div class="mobile-task-full">${escHtml(fullTitle)}</div>` : ''}
           <div class="mobile-exc-reason">${escHtml(task.exceptionReason)}</div>
@@ -279,15 +293,26 @@ export function createMobileRenderer({ $, store, callbacks }) {
         gEl.className = 'mobile-inst-group';
         gEl.innerHTML = `<div class="mobile-inst-group-head"><span>${escHtml(group.leadName)}</span><span class="num">${group.count}</span></div>`;
         for (const t of group.tasks) {
-          const row = document.createElement('div');
-          row.className = 'mobile-mini-task-row';
+          const hasKids = Number(t.childStats?.total || 0) > 0 || (zones.childrenById?.get(t.id)?.length || 0) > 0;
+          const row = document.createElement(hasKids ? 'button' : 'div');
+          if (hasKids) row.type = 'button';
+          row.className = `mobile-mini-task-row${hasKids ? ' mobile-mini-task-btn' : ''}`;
           const label = String(t.shortTitle || '').trim() || String(t.title || '').trim();
           const stKey = String(t.state || '').toLowerCase();
           const stText = t.stateLabel || MOBILE_STATE_LABELS[stKey] || t.displayStatusLabel || '进行中';
+          const cs = t.childStats;
+          const effTot = cs ? Math.max(0, Number(cs.total || 0) - Number(cs.canceled || 0)) : 0;
+          const progHtml = cs && Number(cs.total || 0) > 0
+            ? `<span class="ov-progress-pill num">${escHtml(`${Number(cs.done || 0)}/${effTot || cs.total}`)}</span>` : '';
+          const alertCnt = Number(t.subtreeAlerts?.needsYou || 0);
+          const alertHtml = alertCnt > 0 ? `<span class="mobile-status-pill is-warn">⚡${alertCnt}</span>` : '';
           row.innerHTML = `
             <span class="mobile-mini-task-title" title="${escHtml(t.title || label)}">${escHtml(t.code ? `${t.code} · ${label}` : label)}</span>
-            <span class="mobile-status-pill is-muted">${escHtml(stText)}</span>
+            <span class="mobile-mini-meta">${progHtml}${alertHtml}<span class="mobile-status-pill is-muted">${escHtml(stText)}</span></span>
           `;
+          if (hasKids) {
+            row.addEventListener('click', () => callbacks.onMobileOpenSubtree?.(t.id));
+          }
           gEl.appendChild(row);
         }
         body.appendChild(gEl);
@@ -329,6 +354,57 @@ export function createMobileRenderer({ $, store, callbacks }) {
     root.appendChild(sheet);
   }
 
+  function renderSubtreeSheet(root, zones) {
+    const rootId = String(state.mobileSubtreeRootId || '').trim();
+    if (!rootId) return;
+    const rootTask = zones.tasksById?.get(rootId);
+    if (!rootTask) return;
+    const sheet = document.createElement('div');
+    sheet.id = 'mobile-subtree-sheet';
+    sheet.className = 'mobile-report-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', '子树明细');
+
+    const head = document.createElement('div');
+    head.className = 'mobile-report-head';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'mobile-switch-btn';
+    closeBtn.textContent = '返回';
+    closeBtn.addEventListener('click', () => callbacks.onMobileCloseSubtree?.());
+    const titleEl = document.createElement('span');
+    titleEl.className = 'mobile-report-title';
+    titleEl.textContent = rootTask.code ? `${rootTask.code} · ${rootTask.title}` : rootTask.title;
+    head.append(closeBtn, titleEl);
+
+    const body = document.createElement('div');
+    body.className = 'mobile-report-body';
+    const list = document.createElement('div');
+    list.className = 'mobile-subtree-list';
+
+    const visited = new Set();
+    const appendBranch = (node, depth) => {
+      if (!node?.id || visited.has(node.id)) return;
+      visited.add(node.id);
+      const item = document.createElement('div');
+      item.className = 'mobile-subtree-item';
+      if (depth > 0) item.style.marginLeft = `${Math.min(depth, 2) * 14}px`;
+      const stKey = String(node.state || '').toLowerCase();
+      const stText = node.stateLabel || MOBILE_STATE_LABELS[stKey] || '进行中';
+      const toneCls = stKey === 'needs_you' ? 'is-warn' : (stKey === 'done' ? 'is-ready' : 'is-muted');
+      const codePrefix = node.taskId && node.taskId !== node.title ? `${node.taskId} · ` : '';
+      item.innerHTML =
+        `<span class="mobile-mini-task-title">${escHtml(codePrefix + (node.title || node.id))}</span>` +
+        `<span class="mobile-status-pill ${toneCls}">${escHtml(stText)}</span>`;
+      list.appendChild(item);
+      for (const ch of zones.childrenById?.get(node.id) || []) appendBranch(ch, depth + 1);
+    };
+    appendBranch(rootTask, 0);
+    body.appendChild(list);
+    sheet.append(head, body);
+    root.appendChild(sheet);
+  }
+
   function renderMobileView() {
     const root = $('mobile-view');
     if (!root) return;
@@ -363,6 +439,7 @@ export function createMobileRenderer({ $, store, callbacks }) {
     renderAllTasksZone(inner, zones);
 
     root.appendChild(inner);
+    renderSubtreeSheet(root, zones);
     renderReportSheet(root);
   }
 

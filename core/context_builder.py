@@ -20,6 +20,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .context_tree import build_active_task_tree_items
 from .extensions import get_health_evaluator, get_recent_summaries_reader
 from .layers import collect_rule_layers
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, search_memories
@@ -460,7 +461,7 @@ def build_recovery_context(
         ("identity", _build_identity_items(inst, lead_name, session_id, purpose, cli),
          f"- …（省略了 {{n}} 条身份信息，可用 `{cli} instance get --name {lead_name}` 分页查看）"),
         ("rules", rule_items, rules_notice_tpl),
-        ("active_tasks", _build_active_task_items(active_tasks, health_by_id),
+        ("active_tasks", build_active_task_tree_items(conn, lead_name, active_tasks, done_tasks, health_by_id, pending_decisions, cli),
          f"- …（省略了 {{n}} 条活跃任务，可用 `{cli} task list --lead {lead_name}` 分页查看）"),
         ("decisions_and_blockers", _build_decision_blocker_items(pending_decisions, eff_health),
          f"- …（省略了 {{n}} 条待决定/阻塞项，可用 `{cli} decision list --lead {lead_name} --status pending` 分页查看）"),

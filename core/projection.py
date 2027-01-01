@@ -21,6 +21,7 @@ from .schema import (
 )
 from .task_state import normalize_task_state
 from .task_titles import TASK_STATE_META
+from .task_tree import compute_subtree_stats
 
 
 def _loads_list(raw: str | None) -> list[Any]:
@@ -88,7 +89,7 @@ def _format_decision_lines(dec: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _format_task_lines(task: dict[str, Any]) -> list[str]:
+def _format_task_lines(task: dict[str, Any], *, indent: int = 0) -> list[str]:
     code = str(task.get("code") or "").strip()
     title = str(task.get("title") or "").strip()
     parts: list[str] = []
@@ -103,6 +104,16 @@ def _format_task_lines(task: dict[str, Any]) -> list[str]:
     state_note = str(task.get("state_note") or "").strip()
 
     meta: list[str] = [f"`{state}`({state_label}·v{ver})"]
+    child_stats = task.get("child_stats")
+    if isinstance(child_stats, dict) and int(child_stats.get("total") or 0) > 0:
+        total = int(child_stats["total"])
+        done = int(child_stats.get("done") or 0)
+        canceled = int(child_stats.get("canceled") or 0)
+        eff_total = max(0, total - canceled)
+        meta.append(f"子单 {done}/{eff_total or total}")
+    parent_label = str(task.get("external_parent_label") or "").strip()
+    if parent_label:
+        meta.append(f"`parent:{parent_label}`")
     if state_note:
         meta.append(state_note)
     if task.get("ext_ref"):
@@ -120,7 +131,46 @@ def _format_task_lines(task: dict[str, Any]) -> list[str]:
         meta.append(f"`{task['summary_path']}`")
 
     suffix = f"（{' | '.join(meta)}）" if meta else ""
-    return [f"- {parts[0]}{suffix}"]
+    prefix = "  " * max(0, int(indent)) + "- "
+    return [f"{prefix}{parts[0]}{suffix}"]
+
+
+def _render_active_task_tree(active_tasks: list[dict[str, Any]]) -> list[str]:
+    """Render active tasks with clean 2-space tree indentation for parent->child hierarchy."""
+    by_id = {str(t.get("id") or ""): t for t in active_tasks if str(t.get("id") or "").strip()}
+    children_map: dict[str, list[dict[str, Any]]] = {}
+    roots: list[dict[str, Any]] = []
+    for task in active_tasks:
+        pid = str(task.get("parent_id") or "").strip()
+        if pid and pid in by_id and pid != str(task.get("id") or ""):
+            children_map.setdefault(pid, []).append(task)
+        else:
+            roots.append(task)
+
+    def _sort_key(t: dict[str, Any]) -> tuple[int, int, str]:
+        return (int(t.get("sort_order") or 0), int(t.get("created_at_ms") or 0), str(t.get("id") or ""))
+
+    lines: list[str] = []
+    visited: set[str] = set()
+
+    def _walk(node: dict[str, Any], depth: int) -> None:
+        nid = str(node.get("id") or "")
+        if nid and nid in visited:
+            return
+        if nid:
+            visited.add(nid)
+        lines.extend(_format_task_lines(node, indent=depth))
+        if nid:
+            for child in sorted(children_map.get(nid, ()), key=_sort_key):
+                _walk(child, depth + 1)
+
+    for root in sorted(roots, key=_sort_key):
+        _walk(root, 0)
+    for task in active_tasks:
+        nid = str(task.get("id") or "")
+        if nid and nid not in visited:
+            _walk(task, 0)
+    return lines
 
 
 def render_state_markdown(
@@ -175,8 +225,7 @@ def render_state_markdown(
 
     lines.extend(["", "## 进行中"])
     if active_tasks:
-        for task in active_tasks:
-            lines.extend(_format_task_lines(task))
+        lines.extend(_render_active_task_tree(active_tasks))
     else:
         lines.append("- （无）")
 
@@ -219,12 +268,28 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
     }
 
     task_rows = conn.execute(
-        "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') ORDER BY created_at_ms ASC, id ASC",
+        "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') "
+        "ORDER BY sort_order ASC, created_at_ms ASC, id ASC",
         (instance_name,),
     ).fetchall()
+    stats_map = compute_subtree_stats(conn, [str(r["id"]) for r in task_rows]) if task_rows else {}
+    local_ids = {str(r["id"]) for r in task_rows}
+    ext_parent_ids = sorted({str(r["parent_id"]) for r in task_rows if r["parent_id"] and str(r["parent_id"]) not in local_ids})
+    ext_parent_labels: dict[str, str] = {}
+    if ext_parent_ids:
+        ph = ", ".join("?" for _ in ext_parent_ids)
+        for pr in conn.execute(f"SELECT id, code, lead_name FROM tasks WHERE id IN ({ph})", ext_parent_ids).fetchall():
+            plabel = str(pr["code"] or pr["id"])
+            ext_parent_labels[str(pr["id"])] = f"{pr['lead_name']}/{plabel}" if pr["lead_name"] != instance_name else plabel
+
     active_tasks = [
         {
             "id": r["id"],
+            "parent_id": r["parent_id"] if "parent_id" in r.keys() else None,
+            "sort_order": int(r["sort_order"] or 0) if "sort_order" in r.keys() else 0,
+            "created_at_ms": int(r["created_at_ms"] or 0),
+            "child_stats": stats_map.get(str(r["id"])),
+            "external_parent_label": ext_parent_labels.get(str(r["parent_id"] or ""), ""),
             "code": r["code"],
             "title": r["title"],
             "state": normalize_task_state(r["state"]),

@@ -244,7 +244,27 @@ export function bindKeyboardAndDomEvents({
       actions.toggleOverview();
       return;
     }
-    if (state.viewMode === 'overview') return;
+    if (state.viewMode === 'overview') {
+      if (key === 'j' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        actions.stepOverviewRow?.(1);
+      } else if (key === 'k' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        actions.stepOverviewRow?.(-1);
+      } else if (e.key === 'ArrowRight' || key === 'l') {
+        e.preventDefault();
+        actions.expandOrDescendOverviewRow?.();
+      } else if (e.key === 'ArrowLeft' || key === 'h') {
+        e.preventDefault();
+        actions.collapseOrAscendOverviewRow?.();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === 'BUTTON' || activeTag === 'A' || activeTag === 'SELECT') return;
+        e.preventDefault();
+        actions.openFocusedOverviewDrawer?.({ toggle: e.key === ' ' });
+      }
+      return;
+    }
 
     const { item } = store.getActiveDecision();
     if (!item) return;
