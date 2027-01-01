@@ -332,22 +332,43 @@ plain fenced code
 
             # Landing page (index.html) structure & strict separation from docs dump
             self.assertIn('class="page-landing"', index_html)
-            self.assertIn('id="demo-pane-workbench"', index_html)
-            self.assertIn('id="demo-pane-overview"', index_html)
-            self.assertIn('id="demo-pane-meta"', index_html)
-            self.assertIn('id="wb-toast"', index_html)
-            self.assertIn('id="wb-undo-btn"', index_html)
-            self.assertIn('id="wb-quicklook"', index_html)
+            self.assertIn('id="hero-shot-img"', index_html)
+            self.assertIn('data-shot="decisions"', index_html)
+            self.assertIn('data-shot="overview"', index_html)
+            self.assertIn('assets/panel-decisions-light.png', index_html)
+            self.assertIn('assets/panel-decisions-dark.png', index_html)
+            self.assertIn('assets/panel-overview-light.png', index_html)
+            self.assertIn('assets/panel-overview-dark.png', index_html)
             self.assertIn('href="docs.html"', index_html)
-            self.assertIn('href="docs.html#01-guide"', index_html)
-            self.assertIn('href="docs.html#02-panel"', index_html)
             self.assertIn('data-harness="antigravity"', index_html)
             self.assertIn('data-harness="claude"', index_html)
             self.assertIn('data-harness="codex"', index_html)
             self.assertIn('data-harness="cursor"', index_html)
             self.assertNotIn('id="dev-lead-site-data"', index_html)
 
-            # Docs page (docs.html) structure & strict separation from landing demo
+            # Static assets copied cleanly to dist/assets/
+            for asset_name in (
+                "panel-decisions-light.png",
+                "panel-decisions-dark.png",
+                "panel-overview-light.png",
+                "panel-overview-dark.png",
+            ):
+                asset_path = dist_dir / "assets" / asset_name
+                self.assertTrue(asset_path.is_file(), f"Missing copied asset: {asset_name}")
+                self.assertGreater(asset_path.stat().st_size, 1024, f"Asset too small: {asset_name}")
+                self.assertLess(asset_path.stat().st_size, 1024 * 1024, f"Asset exceeds 1 MiB: {asset_name}")
+
+            # Landing page plain-language red-lines (no internal jargon or historical comparisons)
+            body_match = re.search(r"<body[^>]*>(.*?)</body>", index_html, re.DOTALL | re.I)
+            assert body_match is not None
+            visible_landing = re.sub(r"<script[^>]*>.*?</script>", "", body_match.group(1), flags=re.DOTALL | re.I)
+            for forbidden_term in (
+                "Schema", "ADR", "WAL", "SQLite", "UDS", "MCP", "Hook", "Sidecar",
+                "devlead_worker", "devlead_reviewer", "棘轮", "省了", "提速", "瘦身",
+            ):
+                self.assertNotIn(forbidden_term, visible_landing, f"Forbidden term in landing page: {forbidden_term}")
+
+            # Docs page (docs.html) structure & strict separation from landing
             self.assertIn('class="page-docs"', docs_html)
             self.assertIn('href="index.html"', docs_html)
             self.assertIn('id="article-root"', docs_html)
@@ -355,8 +376,8 @@ plain fenced code
             self.assertIn('id="search-modal"', docs_html)
             self.assertIn(".table-wrap td code", docs_html)
             self.assertIn("white-space: nowrap;", docs_html)
-            self.assertNotIn('id="demo-pane-workbench"', docs_html)
-            self.assertNotIn('class="landing-hero"', docs_html)
+            self.assertNotIn('id="hero-shot-img"', docs_html)
+            self.assertNotIn('class="phone-card"', docs_html)
 
             site_data = _extract_site_data_json(docs_html)
             self.assertEqual(site_data["version"], live_version)
@@ -461,7 +482,7 @@ plain fenced code
             proc = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, check=False)
             self.assertEqual(proc.returncode, 0, f"node --check failed for {js_name}: {proc.stderr}")
 
-        cliche_re = re.compile(r"(不是|不只是|不再是|并非|与其说)[^\n。！？；]{0,40}(而是|更是|不如说)")
+        cliche_re = re.compile(r"(不是|不只是|不仅是|不再是|并非|与其说)[^\n。！？；]{0,40}(而是|更是|不如说)")
         for src_file in SITE_SRC_DIR.iterdir():
             if src_file.is_file():
                 content = src_file.read_text(encoding="utf-8")

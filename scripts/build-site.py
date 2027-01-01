@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import argparse, html, json, math, re, sys
+import argparse, html, json, math, re, shutil, sys
 from collections import namedtuple
 from dataclasses import dataclass
 from pathlib import Path
@@ -417,6 +417,9 @@ def build_site(*, docs_dir: Path, out_dir: Path | None = None, out_path: Path | 
     (target / "index.html").write_text(landing_html, encoding="utf-8")
     (target / "docs.html").write_text(docs_html, encoding="utf-8")
     (target / ".nojekyll").write_text("", encoding="utf-8")
+    assets_src, assets_dst = src_dir / "assets", target / "assets"
+    if assets_dst.exists(): shutil.rmtree(assets_dst)
+    if assets_src.is_dir(): shutil.copytree(assets_src, assets_dst)
     return {"version": meta["version"], "chapters": len(chapters), "search_entries": scount, "out_dir": str(target), "index_bytes": len(landing_html.encode("utf-8")), "docs_bytes": len(docs_html.encode("utf-8"))}
 
 
