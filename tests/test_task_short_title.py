@@ -515,10 +515,11 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
         self.assertEqual(by_code["T3"]["fullTitle"], "实现总览任务状态清单")
         self.assertEqual(by_code["T3"]["modelTier"], "flash")
         self.assertEqual(by_code["T3"]["sublines"], ["正在改 render-overview.js"])
-        # P1-2: awaiting_review (even >25m elapsed without summary file) maps to 待确认 · 待验收 (ready), never 处理中 or 疑似停滞
+        # Schema v11 M1: removed legacy `awaiting_review` normalizes to `working` (mirror `running`),
+        # so >25m without summary reports stalled until M3 converges display layer.
         self.assertEqual(
             (by_code["T4"]["displayStatus"], by_code["T4"]["displayStatusLabel"], by_code["T4"]["displayStatusTone"], by_code["T4"]["displayStatusDetail"]),
-            ("needs_attention", "待确认", "ready", "待验收"),
+            ("needs_attention", "待确认", "amber", "疑似停滞"),
         )
         self.assertIsNone(by_code["T4"]["fullTitle"])
 
@@ -542,9 +543,10 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
             (by_code["T9"]["displayStatus"], by_code["T9"]["displayStatusTone"], by_code["T9"]["displayStatusDetail"]),
             ("needs_attention", "amber", "等 T3"),
         )
+        # Schema v11 M1: removed legacy `failed` normalizes to `working` (active, never evicted by 5-item terminal cap).
         self.assertEqual(
             (by_code["T10"]["displayStatus"], by_code["T10"]["displayStatusLabel"], by_code["T10"]["displayStatusTone"]),
-            ("failed", "失败", "danger"),
+            ("in_progress", "处理中", "active"),
         )
         self.assertEqual(
             (by_code["D6"]["displayStatus"], by_code["D6"]["displayStatusLabel"], by_code["D6"]["displayStatusTone"]),

@@ -9,6 +9,8 @@ import json
 import sqlite3
 import time
 
+from .schema_v11 import V11_COLUMN_EXTENSIONS, V11_DDL_STATEMENTS, V11_INDEX_STATEMENTS, apply_v11_migrations
+
 __all__ = [
     "MESSAGE_CENTER_DDL_STATEMENTS",
     "V6_COLUMN_EXTENSIONS",
@@ -20,9 +22,13 @@ __all__ = [
     "V9_DDL_STATEMENTS",
     "V10_COLUMN_EXTENSIONS",
     "V10_DDL_STATEMENTS",
+    "V11_COLUMN_EXTENSIONS",
+    "V11_DDL_STATEMENTS",
+    "V11_INDEX_STATEMENTS",
     "apply_v7_ddl",
     "apply_v9_ddl",
     "apply_v10_migrations",
+    "apply_v11_migrations",
 ]
 
 # Schema v6: Message Center tables (`mc_channels`, `mc_bindings`, `mc_threads`, `mc_messages`,

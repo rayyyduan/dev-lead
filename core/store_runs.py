@@ -246,7 +246,11 @@ def start_run(
         conn.execute(
             """
             UPDATE tasks
-            SET status = 'active', lifecycle_state = 'running', current_run_id = ?,
+            SET state = CASE WHEN state IN ('', 'planned', 'waiting') THEN 'working' ELSE state END,
+                status = CASE WHEN state IN ('', 'planned', 'waiting', 'working', 'needs_you') THEN 'active' ELSE status END,
+                queued = CASE WHEN state IN ('', 'planned', 'waiting') THEN 0 ELSE queued END,
+                lifecycle_state = CASE WHEN state IN ('', 'planned', 'waiting', 'working') THEN 'running' ELSE lifecycle_state END,
+                version = version + 1, current_run_id = ?,
                 revision = CASE WHEN ? != '' THEN ? ELSE revision END,
                 started_at_ms = ?, started_source = 'run', updated_at_ms = ?
             WHERE id = ?
@@ -341,7 +345,7 @@ def finish_run(
     now_ms_val: int | None = None,
     project: bool = True,
 ) -> dict[str, Any] | None:
-    """Finish a `Run` and move an active parent task to `awaiting_review` or `failed`."""
+    """Finish a `Run` without clobbering parent task state (task remains `working`; failures live on `task_runs`)."""
     rid = str(run_id or "").strip()
     clean_status = str(status or "succeeded").strip().lower()
     if clean_status not in _FINISH_RUN_STATUSES:
@@ -373,24 +377,20 @@ def finish_run(
             """,
             (clean_status, ts, ts, ts, next_err_count, next_last_err, next_summary, next_rev, ts, rid),
         )
-        task_row = conn.execute("SELECT status, lifecycle_state FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
+        task_row = conn.execute("SELECT status, state FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
         if task_row is not None and task_row["status"] == "active":
-            if clean_status == "succeeded":
-                next_life = "awaiting_review"
-            elif clean_status == "failed":
-                next_life = "failed"
-            else:
-                next_life = str(task_row["lifecycle_state"] or "running")
             conn.execute(
                 """
                 UPDATE tasks
-                SET lifecycle_state = ?,
+                SET state = CASE WHEN COALESCE(state, '') = '' THEN 'working' ELSE state END,
+                    lifecycle_state = CASE WHEN COALESCE(state, 'working') IN ('', 'working') THEN 'running' ELSE lifecycle_state END,
+                    version = version + 1,
                     summary_path = CASE WHEN ? != '' THEN ? ELSE summary_path END,
                     revision = CASE WHEN ? != '' THEN ? ELSE revision END,
                     updated_at_ms = ?
                 WHERE id = ?
                 """,
-                (next_life, next_summary, next_summary, next_rev, next_rev, ts, row["task_id"]),
+                (next_summary, next_summary, next_rev, next_rev, ts, row["task_id"]),
             )
         append_outbox_event(
             conn,

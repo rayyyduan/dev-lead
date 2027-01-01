@@ -604,9 +604,13 @@ class HardKernelTests(unittest.TestCase):
             self.assertEqual(by_code2["T1"]["healthStatus"], "ready_to_collect")
             self.assertIsNone(by_code2["T1"]["staleSummaryIgnored"])
 
-            # Finishing run moves task to awaiting_review (still active until accepted).
+            # Schema v11 6-state kernel: finish_run keeps task in `working` (mirror `running`),
+            # while run completion facts live on `task_runs` instead of removed `awaiting_review`.
             finish_run(conn, self.home, r1["run_id"], status="succeeded", now_ms_val=now_val)
-            self.assertEqual(get_task(conn, t1["id"])["lifecycle_state"], "awaiting_review")
+            t1_after = get_task(conn, t1["id"])
+            self.assertEqual(t1_after["state"], "working")
+            self.assertEqual(t1_after["lifecycle_state"], "running")
+            self.assertEqual(core.get_run(conn, r1["run_id"])["status"], "succeeded")
 
             # Generic update_task(..., status='done') is blocked with INVALID_STATE_TRANSITION.
             with self.assertRaises(KernelError) as u_ctx:

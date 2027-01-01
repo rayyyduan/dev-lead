@@ -19,7 +19,7 @@ from .schema_extensions import (
     MESSAGE_CENTER_DDL_STATEMENTS, V6_COLUMN_EXTENSIONS as _V6_COLUMN_EXTENSIONS,
     V7_CORE_DDL_STATEMENTS, V7_DDL_STATEMENTS, V7_FTS_DDL_STATEMENTS,
     V8_COLUMN_EXTENSIONS as _V8_COLUMN_EXTENSIONS, V8_DDL_STATEMENTS,
-    V9_DDL_STATEMENTS, V10_DDL_STATEMENTS, apply_v7_ddl, apply_v9_ddl, apply_v10_migrations,
+    V9_DDL_STATEMENTS, V10_DDL_STATEMENTS, V11_DDL_STATEMENTS, apply_v7_ddl, apply_v9_ddl, apply_v10_migrations, apply_v11_migrations,
 )
 from .utils import (
     DB_FILENAME, DEFAULT_HARNESS, KERNEL_VERSION, MIN_READER_SCHEMA_VERSION,
@@ -38,7 +38,7 @@ __all__ = [
     "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
     "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD", "ROLE_META", "SCHEMA_MIGRATIONS",
     "SCHEMA_VERSION", "SchemaVersionError", "V7_CORE_DDL_STATEMENTS", "V7_DDL_STATEMENTS",
-    "V7_FTS_DDL_STATEMENTS", "V8_DDL_STATEMENTS", "V9_DDL_STATEMENTS", "V10_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
+    "V7_FTS_DDL_STATEMENTS", "V8_DDL_STATEMENTS", "V9_DDL_STATEMENTS", "V10_DDL_STATEMENTS", "V11_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
     "atomic_write_text", "bump_rev", "chmod_private", "compute_snooze_until_ms",
     "db_path_for", "ext_refs_match", "extract_ext_refs", "format_decision_message",
     "is_valid_conv_id", "is_valid_instance_name", "ms_to_iso", "ms_to_local_minute",
@@ -429,7 +429,7 @@ SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     6: MESSAGE_CENTER_DDL_STATEMENTS,
     7: V7_DDL_STATEMENTS,
     8: V8_DDL_STATEMENTS,
-    9: V9_DDL_STATEMENTS, 10: V10_DDL_STATEMENTS,
+    9: V9_DDL_STATEMENTS, 10: V10_DDL_STATEMENTS, 11: V11_DDL_STATEMENTS,
 }
 DDL_STATEMENTS: tuple[str, ...] = (
     CORE_DDL_STATEMENTS
@@ -668,10 +668,9 @@ def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
                     if not _table_has_column(conn, tbl, col):
                         conn.execute(alter_sql)
                 continue
-            if step_ver == 9:
-                apply_v9_ddl(conn); continue
-            if step_ver == 10:
-                apply_v10_migrations(conn); continue
+            if step_ver == 9: apply_v9_ddl(conn); continue
+            if step_ver == 10: apply_v10_migrations(conn); continue
+            if step_ver == 11: apply_v11_migrations(conn); continue
             for stmt in stmts:
                 conn.execute(stmt)
         conn.execute(f"PRAGMA user_version={target_version}")
@@ -809,8 +808,9 @@ def open_db(
                         if not _table_has_column(conn, tbl, col):
                             conn.execute(alter_sql)
     if target_version >= 10 and cur_ver >= 10 and not _table_has_column(conn, "mc_invocations", "token_fail_count"):
-        with tx(conn):
-            apply_v10_migrations(conn)
+        with tx(conn): apply_v10_migrations(conn)
+    if target_version >= 11 and cur_ver >= 11 and (not _table_has_column(conn, "tasks", "state") or not _table_has_column(conn, "decisions", "task_id")):
+        with tx(conn): apply_v11_migrations(conn)
 
     chmod_private(db_path, 0o600)
     chmod_private(Path(f"{db_path}-wal"), 0o600)

@@ -297,7 +297,7 @@ def record_evidence(
                     UPDATE tasks
                     SET verification_level = ?,
                         revision = CASE WHEN ? != '' THEN ? ELSE revision END,
-                        updated_at_ms = ?
+                        version = version + 1, updated_at_ms = ?
                     WHERE id = ?
                     """,
                     (ev_state["level"], rev, rev, ts, tid),
@@ -395,12 +395,12 @@ def evaluate_task_verification(
     else:
         level = "UNVERIFIED"
 
-    if lifecycle in ("delivered", "archived") and level in ("TEST_VERIFIED", "RUNTIME_VERIFIED"):
+    if (("state" in tkeys and trow["state"] == "done") or lifecycle in ("delivered", "archived")) and level in ("TEST_VERIFIED", "RUNTIME_VERIFIED"):
         level = "ACCEPTED"
 
     return {
-        "task_id": tid,
-        "task_type": task_type,
+        "task_id": tid, "task_type": task_type,
+        "state": str(trow["state"] or "") if "state" in tkeys else ("done" if lifecycle in ("delivered", "archived") else ("canceled" if lifecycle == "cancelled" else "working")),
         "lifecycle_state": lifecycle,
         "current_revision": expected_rev,
         "level": level,
@@ -540,7 +540,7 @@ def build_task_receipt(
         "leadName": trow["lead_name"],
         "title": trow["title"],
         "taskType": ev_eval["task_type"],
-        "status": trow["status"],
+        "status": trow["status"], "state": ev_eval["state"],
         "lifecycleState": ev_eval["lifecycle_state"],
         "verificationLevel": ev_eval["level"],
         "requiredLevel": required_level,
