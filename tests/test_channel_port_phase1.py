@@ -354,7 +354,7 @@ class TestChannelPortPhase1(unittest.TestCase):
             conn=self.conn,
         )
         self.assertEqual(ing.state, "accepted")
-        write_calls = [c for c in calls if c[0] not in ("channel.get_chat", "channel.get_user")]
+        write_calls = [c for c in calls if c[0] not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
         self.assertEqual(write_calls, [])
         in_del = get_delivery(self.conn, ing.delivery_id)
         assert in_del is not None
@@ -380,10 +380,10 @@ class TestChannelPortPhase1(unittest.TestCase):
             InboundEvent(channel_id="ch-noupd", external_message_id="ext-nu-1", conversation_id="dm-1", sender_id="u1", text="hi"),
             conn=self.conn,
         )
-        self.assertEqual([a for a, _ in no_upd_calls if a not in ("channel.get_chat", "channel.get_user")], ["channel.describe"])
+        self.assertEqual([a for a, _ in no_upd_calls if a not in ("channel.get_chat", "channel.get_user", "channel.list_owners")], ["channel.describe"])
         rep2 = center2.reply(ADMIN, ReplyRequest(request_id=ing2.correlation_id, text="hello back"), conn=self.conn)
         self.assertTrue(rep2.ok)
-        no_upd_outbound = [(a, p) for a, p in no_upd_calls if a not in ("channel.get_chat", "channel.get_user")]
+        no_upd_outbound = [(a, p) for a, p in no_upd_calls if a not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
         self.assertEqual([a for a, _ in no_upd_outbound], ["channel.describe", "channel.reply"])
         self.assertEqual(no_upd_outbound[1][1]["inbound_message_id"], "ext-nu-1")
         self.assertTrue(no_upd_outbound[1][1]["done"])
@@ -443,7 +443,7 @@ class TestChannelPortPhase1(unittest.TestCase):
         self.assertNotIn("placeholderMessageId", in_del_a.route)
         rep_a = center_a.reply(ADMIN, ReplyRequest(request_id=ing_a.correlation_id, text="done a"), conn=self.conn)
         self.assertTrue(rep_a.ok)
-        self.assertEqual([a for a in calls_a if a not in ("channel.get_chat", "channel.get_user")], ["channel.describe", "channel.reply", "channel.reply"])
+        self.assertEqual([a for a in calls_a if a not in ("channel.get_chat", "channel.get_user", "channel.list_owners")], ["channel.describe", "channel.reply", "channel.reply"])
 
         # 4b: placeholder reply returning proactive_fallback does NOT store placeholderMessageId
         def _proactive_fb(_ch: Channel, action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -489,7 +489,7 @@ class TestChannelPortPhase1(unittest.TestCase):
         rep_r = center_r.reply(ADMIN, ReplyRequest(request_id=ing_r.correlation_id, text="delivered via update fallback"), conn=self.conn)
         self.assertTrue(rep_r.ok)
         self.assertEqual(
-            [c for c in calls_restart if c[0] not in ("channel.get_chat", "channel.get_user")],
+            [c for c in calls_restart if c[0] not in ("channel.get_chat", "channel.get_user", "channel.list_owners")],
             [("channel.describe", None), ("channel.reply", False), ("channel.update", True)],
         )
 
@@ -516,7 +516,7 @@ class TestChannelPortPhase1(unittest.TestCase):
         rep_c = center_c.reply(ADMIN, ReplyRequest(request_id=ing_c.correlation_id, text="recovered reply"), conn=self.conn)
         self.assertTrue(rep_c.ok)
         self.assertEqual(
-            [c for c in calls_c if c[0] not in ("channel.get_chat", "channel.get_user")],
+            [c for c in calls_c if c[0] not in ("channel.get_chat", "channel.get_user", "channel.list_owners")],
             [("channel.describe", None), ("channel.reply", False), ("channel.update", True), ("channel.reply", True)],
         )
         in_del_c = get_delivery(self.conn, ing_c.delivery_id)
@@ -605,7 +605,7 @@ class TestChannelPortPhase1(unittest.TestCase):
                 self.assertTrue(rep.ok)
                 self.assertEqual(rep.state, "accepted")
 
-                outbound_reqs = [r for r in srv_v1.requests if r["path"] not in ("/v1/channels/get_chat", "/v1/channels/get_user")]
+                outbound_reqs = [r for r in srv_v1.requests if r["path"] not in ("/v1/channels/get_chat", "/v1/channels/get_user", "/v1/channels/list_owners", "/v1/channels/owners")]
                 paths = [(r["method"], r["path"]) for r in outbound_reqs]
                 self.assertEqual(paths, [("GET", "/v1/channels/capabilities"), ("POST", "/v1/channels/reply"), ("POST", "/v1/channels/update")])
                 self.assertEqual(outbound_reqs[1]["body"]["done"], False)

@@ -298,7 +298,7 @@ class TestChannelPortPhase3(unittest.TestCase):
         ing = center.ingest(gw, pw_event, conn=self.conn, now_ms_val=t0)
         self.assertEqual(ing.state, "accepted")
         # Strictly zero write/placeholder calls
-        write_ops = [op for op, _ in port_calls if op not in ("channel.get_chat", "channel.get_user")]
+        write_ops = [op for op, _ in port_calls if op not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
         self.assertEqual(write_ops, [])
         self.assertIn(PASSIVE_WATCH_PROMPT_HINT, drv.submitted[0].prompt)
         self.assertIn("trigger=passive_watch is_mention=false", drv.submitted[0].prompt)
@@ -313,7 +313,7 @@ class TestChannelPortPhase3(unittest.TestCase):
         final_del = get_delivery(self.conn, ing.delivery_id)
         assert final_del is not None
         self.assertEqual(final_del.state, "completed")
-        write_ops_after = [op for op, _ in port_calls if op not in ("channel.get_chat", "channel.get_user")]
+        write_ops_after = [op for op, _ in port_calls if op not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
         self.assertEqual(write_ops_after, [])
 
     # 2. Composite-key `mc_owners(channel_id, sender_id)` Fail-Closed authority (v1 + legacy transition)
@@ -538,7 +538,7 @@ class TestChannelPortPhase3(unittest.TestCase):
             self.assertIn("event_key=approve_deploy", drv.submitted[-1].prompt)
             self.assertIn("is_owner=true", drv.submitted[-1].prompt)
             # Card action MUST NOT emit streaming placeholder frame!
-            card_write_ops = [op for op, _ in outbound_calls[outbound_before_card:] if op not in ("channel.get_chat", "channel.get_user")]
+            card_write_ops = [op for op, _ in outbound_calls[outbound_before_card:] if op not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
             self.assertEqual(card_write_ops, [])
 
             # Replay same card message_id -> deduplicated

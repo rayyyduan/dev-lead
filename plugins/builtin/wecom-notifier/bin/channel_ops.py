@@ -362,11 +362,7 @@ def handle_channel_get_chat(req: dict[str, Any], config: dict[str, Any], payload
         return _fail_response("INTERNAL_ERROR", f"企微 channel.get_chat 异常：{exc}", secret=ipc_token)
 
     if ipc_resp.get("ok") is False:
-        return _fail_response(
-            str(ipc_resp.get("error_code") or ipc_resp.get("code") or "CHANNEL_IPC_ERROR"),
-            str(ipc_resp.get("error") or "wb-wecom /v1/channels/get_chat 返回失败"),
-            secret=ipc_token,
-        )
+        return _fail_response(str(ipc_resp.get("error_code") or ipc_resp.get("code") or "CHANNEL_IPC_ERROR"), str(ipc_resp.get("error") or "wb-wecom /v1/channels/get_chat 返回失败"), secret=ipc_token)
     result_doc: dict[str, Any] = {
         "ok": True,
         "chat_id": str(ipc_resp.get("chat_id") or ipc_resp.get("chatId") or chat_id).strip(),
@@ -383,7 +379,7 @@ def handle_channel_get_chat(req: dict[str, Any], config: dict[str, Any], payload
 
 
 def handle_channel_get_user(req: dict[str, Any], config: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    """Query user display name via `POST /v1/channels/get_user` (`{sender_id}` -> `{ok, sender_id, name}`, no `avatar`)."""
+    """Query user display name (and optional strict bool `is_owner`) via `POST /v1/channels/get_user` (no `avatar`)."""
     ready, err_resp = _load_ready_ipc(config)
     if err_resp is not None or ready is None:
         return err_resp or _fail_response("CONFIG_MISSING", "企微配置不可用。")
@@ -400,18 +396,48 @@ def handle_channel_get_user(req: dict[str, Any], config: dict[str, Any], payload
         return _fail_response("INTERNAL_ERROR", f"企微 channel.get_user 异常：{exc}", secret=ipc_token)
 
     if ipc_resp.get("ok") is False:
-        return _fail_response(
-            str(ipc_resp.get("error_code") or ipc_resp.get("code") or "CHANNEL_IPC_ERROR"),
-            str(ipc_resp.get("error") or "wb-wecom /v1/channels/get_user 返回失败"),
-            secret=ipc_token,
-        )
-    result_doc: dict[str, Any] = {
-        "ok": True,
-        "sender_id": str(ipc_resp.get("sender_id") or ipc_resp.get("senderId") or sender_id).strip(),
-        "name": str(ipc_resp.get("name") or "").strip(),
-        "httpStatus": http_status,
-    }
+        return _fail_response(str(ipc_resp.get("error_code") or ipc_resp.get("code") or "CHANNEL_IPC_ERROR"), str(ipc_resp.get("error") or "wb-wecom /v1/channels/get_user 返回失败"), secret=ipc_token)
+    result_doc: dict[str, Any] = {"ok": True, "sender_id": str(ipc_resp.get("sender_id") or ipc_resp.get("senderId") or sender_id).strip(), "name": str(ipc_resp.get("name") or "").strip(), "httpStatus": http_status}
+    if isinstance(ipc_resp.get("is_owner"), bool):
+        result_doc["is_owner"] = ipc_resp["is_owner"]
     return {"protocolVersion": "1.0", "ok": True, "result": result_doc}
+
+
+def handle_channel_list_owners(req: dict[str, Any], config: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Query channel owner IDs via `POST /v1/channels/list_owners` (404/405 fallback `GET /v1/channels/owners`)."""
+    del req, payload
+    ready, err_resp = _load_ready_ipc(config)
+    if err_resp is not None or ready is None:
+        return err_resp or _fail_response("CONFIG_MISSING", "企微配置不可用。")
+    ipc_url, ipc_token = ready
+    try:
+        timeout_sec, _ = _resolve_runtime_limits(config)
+        try:
+            http_status, ipc_resp = post_ipc_json(ipc_url, "/v1/channels/list_owners", ipc_token, {}, timeout_sec=timeout_sec)
+        except IpcError as exc:
+            if exc.status_code not in _FALLBACK_HTTP_CODES and exc.code not in ("HTTP_404", "HTTP_405"):
+                raise
+            http_status, ipc_resp = get_ipc_json(ipc_url, "/v1/channels/owners", ipc_token, timeout_sec=timeout_sec)
+    except IpcError as exc:
+        return _fail_response(exc.remote_code or exc.code, str(exc), secret=ipc_token)
+    except Exception as exc:
+        return _fail_response("INTERNAL_ERROR", f"企微 channel.list_owners 异常：{exc}", secret=ipc_token)
+
+    raw_owners = ipc_resp.get("owner_ids") if ipc_resp.get("owner_ids") is not None else ipc_resp.get("owners")
+    if ipc_resp.get("ok") is not True or not isinstance(raw_owners, list):
+        return _fail_response(str(ipc_resp.get("error_code") or ipc_resp.get("code") or "INVALID_IPC_RESPONSE"), str(ipc_resp.get("error") or "wb-wecom owners 返回无效载荷"), secret=ipc_token)
+    owners: list[str] = []
+    seen: set[str] = set()
+    try:
+        for item in raw_owners:
+            if not isinstance(item, str):
+                raise IpcError("INVALID_IPC_RESPONSE", "wb-wecom owners 列表必须全为字符串。")
+            if (cleaned := _clean_id(item, field_name="owner_id", error_code="INVALID_IPC_RESPONSE")) and cleaned not in seen:
+                seen.add(cleaned)
+                owners.append(cleaned)
+    except IpcError as exc:
+        return _fail_response(exc.code, str(exc), secret=ipc_token)
+    return {"protocolVersion": "1.0", "ok": True, "result": {"ok": True, "owners": owners, "owner_ids": list(owners), "httpStatus": http_status}}
 
 
 def handle_channel_get_messages(req: dict[str, Any], config: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -429,45 +455,27 @@ def handle_channel_get_messages(req: dict[str, Any], config: dict[str, Any], pay
         cursor = str(raw_cursor).strip() if isinstance(raw_cursor, str) and raw_cursor.strip() else ""
         raw_limit = payload.get("limit") if "limit" in payload else req.get("limit")
         limit = 20 if (raw_limit is None or isinstance(raw_limit, bool)) else max(1, min(int(raw_limit), 100))
-        ipc_body: dict[str, Any] = {"chat_id": chat_id, "limit": limit}
-        if cursor:
-            ipc_body["cursor"] = cursor
-        http_status, ipc_resp = post_ipc_json(
-            ipc_url, "/v1/channels/get_messages", ipc_token, ipc_body,
-            timeout_sec=timeout_sec, max_bytes=2 * 1024 * 1024,
-        )
+        ipc_body: dict[str, Any] = {"chat_id": chat_id, "limit": limit, **({"cursor": cursor} if cursor else {})}
+        http_status, ipc_resp = post_ipc_json(ipc_url, "/v1/channels/get_messages", ipc_token, ipc_body, timeout_sec=timeout_sec, max_bytes=2 * 1024 * 1024)
     except IpcError as exc:
         return _fail_response(exc.remote_code or exc.code, str(exc), secret=ipc_token)
     except Exception as exc:
         return _fail_response("INTERNAL_ERROR", f"企微 channel.get_messages 异常：{exc}", secret=ipc_token)
 
     if ipc_resp.get("ok") is not True or not isinstance(ipc_resp.get("messages"), list):
-        return _fail_response(
-            str(ipc_resp.get("error_code") or ipc_resp.get("code") or "INVALID_IPC_RESPONSE"),
-            str(ipc_resp.get("error") or "wb-wecom /v1/channels/get_messages 返回无效载荷"),
-            secret=ipc_token,
-        )
+        return _fail_response(str(ipc_resp.get("error_code") or ipc_resp.get("code") or "INVALID_IPC_RESPONSE"), str(ipc_resp.get("error") or "wb-wecom /v1/channels/get_messages 返回无效载荷"), secret=ipc_token)
     raw_msgs = ipc_resp.get("messages")
     messages = [{k: v for k, v in m.items() if k != "seq"} for m in raw_msgs if isinstance(m, dict)] if isinstance(raw_msgs, list) else []
     raw_next = ipc_resp.get("next_cursor") if "next_cursor" in ipc_resp else ipc_resp.get("nextCursor")
     next_cursor = str(raw_next).strip() if isinstance(raw_next, str) and raw_next.strip() else None
     raw_end = ipc_resp.get("is_end") if "is_end" in ipc_resp else ipc_resp.get("isEnd")
     is_end = bool(raw_end) if raw_end is not None else (next_cursor is None)
-    return {
-        "protocolVersion": "1.0", "ok": True,
-        "result": {
-            "ok": True,
-            "chat_id": str(ipc_resp.get("chat_id") or ipc_resp.get("chatId") or chat_id).strip(),
-            "messages": messages,
-            "next_cursor": next_cursor,
-            "is_end": is_end,
-            "httpStatus": http_status,
-        },
-    }
+    return {"protocolVersion": "1.0", "ok": True, "result": {"ok": True, "chat_id": str(ipc_resp.get("chat_id") or ipc_resp.get("chatId") or chat_id).strip(), "messages": messages, "next_cursor": next_cursor, "is_end": is_end, "httpStatus": http_status}}
 
 
 __all__ = [
     "CHANNEL_CAPABILITIES", "STATIC_PORT_CAPABILITIES",
     "handle_channel_describe", "handle_channel_get_chat", "handle_channel_get_messages",
-    "handle_channel_get_user", "handle_channel_reply", "handle_channel_send", "handle_channel_update",
+    "handle_channel_get_user", "handle_channel_list_owners", "handle_channel_reply",
+    "handle_channel_send", "handle_channel_update",
 ]

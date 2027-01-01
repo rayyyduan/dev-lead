@@ -73,9 +73,11 @@ def upsert_owner(
                 (ch, sid, dname, clean_note, ts, ts),
             )
         else:
+            ex_note = str(ex["note"] or "")
+            eff_note = clean_note if clean_note else ("" if ex_note == "adapter_cache" else ex_note)
             conn.execute(
                 "UPDATE mc_owners SET display_name = ?, note = ?, updated_at_ms = ? WHERE channel_id = ? AND sender_id = ?",
-                (dname or str(ex["display_name"] or ""), clean_note or str(ex["note"] or ""), ts, ch, sid),
+                (dname or str(ex["display_name"] or ""), eff_note, ts, ch, sid),
             )
         row = conn.execute("SELECT * FROM mc_owners WHERE channel_id = ? AND sender_id = ?", (ch, sid)).fetchone()
     assert row is not None
@@ -392,7 +394,10 @@ def ensure_user_cached(
             res = out.get("result") if (isinstance(out, dict) and isinstance(out.get("result"), dict)) else out
             if isinstance(out, dict) and out.get("ok") is not False and isinstance(res, dict) and res.get("ok") is not False:
                 rname = _s(res.get("name"))
-                return upsert_user(conn, ch, sid, name=rname or (ex["name"] if ex else ""), fetched_at_ms=ts, now_ms_val=ts)
+                rec = upsert_user(conn, ch, sid, name=rname or (ex["name"] if ex else ""), fetched_at_ms=ts, now_ms_val=ts)
+                if isinstance(res.get("is_owner"), bool):
+                    rec["is_owner"] = res["is_owner"]
+                return rec
         except Exception:
             pass
     return ({**ex, "stale": True} if ex is not None else {"channel_id": ch, "sender_id": sid, "name": "", "fetched_at_ms": 0, "updated_at_ms": ts, "stale": True})

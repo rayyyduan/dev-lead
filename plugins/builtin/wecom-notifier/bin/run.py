@@ -29,6 +29,7 @@ from channel_ops import (  # noqa: E402
     handle_channel_get_chat,
     handle_channel_get_messages,
     handle_channel_get_user,
+    handle_channel_list_owners,
     handle_channel_reply,
     handle_channel_send,
     handle_channel_update,
@@ -318,6 +319,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return handle_channel_get_chat(req, config, payload)
     if op == "channel.get_user":
         return handle_channel_get_user(req, config, payload)
+    if op == "channel.list_owners":
+        return handle_channel_list_owners(req, config, payload)
     if op == "channel.get_messages":
         return handle_channel_get_messages(req, config, payload)
     if op == "channel.deliver":
