@@ -90,7 +90,7 @@ PLACEHOLDER_NUMBERED_RE = re.compile(
     re.IGNORECASE,
 )
 
-ALLOWED_STATIC_BRANCHES: frozenset[str] = frozenset({"main", "master", "dev", "HEAD"})
+ALLOWED_STATIC_BRANCHES: frozenset[str] = frozenset({"main", "master", "dev", "gh-pages", "HEAD"})
 BRANCH_NAME_RE = re.compile(
     r"^(feat|fix|refactor|perf|style|ui|polish|docs|test|chore|ci|build|release)/[a-z0-9][a-z0-9._-]{1,62}$"
 )
@@ -278,7 +278,7 @@ def validate_branch_name(branch_name: str) -> CheckResult:
 
     if not BRANCH_NAME_RE.match(name):
         result.errors.append(
-            f"invalid branch name {name!r}; expected 'main', 'master', 'dev', 'HEAD', or "
+            f"invalid branch name {name!r}; expected 'main', 'master', 'dev', 'gh-pages', 'HEAD', or "
             "'<type>/<short-kebab-topic>' matching "
             f"{BRANCH_NAME_RE.pattern}"
         )

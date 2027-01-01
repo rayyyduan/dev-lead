@@ -255,6 +255,7 @@ class TestBranchValidation(unittest.TestCase):
             "main",
             "master",
             "dev",
+            "gh-pages",
             "HEAD",
             "feat/multi-harness",
             "fix/narrow-popover",
