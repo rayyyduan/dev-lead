@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`ChannelPort v1.1` Phase 1–3 全量收口：纯 7 字段入站、独立 `card_action`、渠道自管 Owner、目录短 ID 与旧兼容彻底清除（`runtime/message_center/`、`plugins/builtin/wecom-notifier/`、`scripts/standards_architecture.py`）**：
+  - **Phase 1（出站流式回复与降级）**：新增 `channel_port.py`，支持 `channel.send` / `channel.reply` / `channel.update` 能力探测（3 项 `portCapabilities`）与流式占位更新；缺失入站 `message_id` 时自动降级 `channel.send` 并附有界 `> <摘要>` 引用前缀。
+  - **Phase 2（目录缓存与短 ID）**：新增 `directory_store.py`（SQLite v9 `mc_owners` / `mc_chats` / `mc_users` / `mc_short_ids`），按需拉取 `channel.get_chat` / `channel.get_user` / `channel.get_messages` 并以单调短 ID（`c#`/`u#`/`r#`）注入防注入 Prompt 元信息。
+  - **Phase 3A/3B（纯 7 字段收口与架构禁词加固）**：新增 `inbound_v1.py` 与 `owner_resolver.py`，HTTP 入站（`/v1/channels/<id>/inbound`）与 `channel.sock` 彻底移除过渡兼容层 `inbound_legacy_compat.py`，仅接受纯净 7 字段（`chat_id`/`chat_type`/`message_id`/`sender_id`/`mentioned`/`content` + 可选 `reply_to`，零 `meta`，非合法载荷一律返回 `422 INVALID_ARGS`）与独立 `/v1/channels/<id>/card_action` 回调；入站 `is_owner` 完全由 `owner_resolver.resolve_channel_owner`（`mc_owners` + `channel.list_owners`/`channel.get_user` TTL 缓存）Fail-Closed 裁定，不再采信入站载荷中的任何 `is_owner` 声明；`scripts/standards_architecture.py` 同步纳入旧内部协议词零容忍机检（覆盖 `core/` 与 `runtime/`）。
+
 - **P0 工作流瘦身三件套与 `doctor` 启动 Context Bill 体检（`skills/dev-lead/SKILL.md`、`skills/dev-lead/references/*.md`、`plugins/dev-lead-panel/agents/devlead_{worker,reviewer}.md`、`hooks/dev-lead-hook.py`、`hooks/messages.py`、`runtime/context_bill.py`、`runtime/cli_handlers.py`、`runtime/mcp_server.py`）**：
   - **主技能瘦身与按需卡片拆分**：将常驻 `skills/dev-lead/SKILL.md` 从 150 行 / 30,064 B / ~9,310 tokens 压薄至 54 行 / 6,191 B / ~1,890 tokens（节省 79.7% 常驻上下文），同步精炼 4 条 Hook SSOT 恢复锚点（~984 → ~504 tokens，省 48.8%）；将低频细则按阶段拆入 `skills/dev-lead/references/{setup-guide,worker-rules,review-and-routing,advanced-ops}.md`（按需加载、不计入启动常驻）。
   - **新增专职写码代理 `devlead_worker.md` 并升级 `devlead_reviewer.md`**：`devlead_worker.md` 固化 `WHERE`/`DON'T` 白名单、先查复用、「改动审查三问」、禁提交/禁嵌套常驻监听与双文件交付，Claude Code 安装器（`devlead_*.md`）与 Antigravity 插件自动生效；`devlead_reviewer.md` 新增「实证 Blocker 铁律」（`P0/P1` 必附 `file:line` + 复现/探针证据，禁凭 `P3 Nit` 或范围外旧债打回，禁盲跑无关全仓慢测）与「1 轮收敛与分级收口」（新增 `APPROVE_WITH_NITS` 轻修直收，2 轮硬封顶转 `P#` 拍板）。

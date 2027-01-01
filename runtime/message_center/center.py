@@ -25,7 +25,7 @@ from .channel_port import enrich_reply_outbound_route
 from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDeliverer
 from .inbound_context import build_inbound_envelope_docs, is_passive_inbound, prepare_inbound_event
 from .inbound_v1 import CHANNEL_PORT_V1_SCHEMA
-from .owner_resolver import resolve_inbound_is_owner
+from .owner_resolver import resolve_channel_owner
 from .models import (
     DEFAULT_CHAT_TTL_MS, DEFAULT_CONSULT_TTL_MS, DEFAULT_NO_REPLY_KINDS,
     ERR_BINDING_REVOKED, ERR_CHANNEL_NOT_FOUND, ERR_CYCLE_DETECTED, ERR_DUPLICATE_TERMINAL,
@@ -192,17 +192,14 @@ class MessageCenter:
         sender_id = norm_event.sender_id
         conv_id = norm_event.conversation_id
         ext_thread_id = norm_event.external_thread_id
-        is_owner = bool(norm_event.is_owner)
 
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
         with self._connection(conn) as db:
             channel = get_channel(db, norm_event.channel_id)
             if channel is None or not channel.enabled:
                 raise KernelError(ERR_CHANNEL_NOT_FOUND, f"Channel {norm_event.channel_id!r} is missing or disabled.")
-            is_owner = resolve_inbound_is_owner(
+            is_owner = resolve_channel_owner(
                 db, self.home, channel, sender_id,
-                is_v1=(is_v1 or norm_event.event_type == "card.action"),
-                legacy_is_owner=bool(norm_event.is_owner),
                 deliverer=self.channel_deliverer, now_ms_val=ts,
             )
             with tx(db):

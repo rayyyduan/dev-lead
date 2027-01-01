@@ -122,7 +122,11 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _start_mock_wecom_ipc(expected_token: str) -> tuple[ThreadingHTTPServer, threading.Thread, list[dict[str, Any]]]:
+def _start_mock_wecom_ipc(
+    expected_token: str,
+    *,
+    owners: list[str] | None = None,
+) -> tuple[ThreadingHTTPServer, threading.Thread, list[dict[str, Any]]]:
     received: list[dict[str, Any]] = []
     lock = threading.Lock()
 
@@ -135,6 +139,19 @@ def _start_mock_wecom_ipc(expected_token: str) -> tuple[ThreadingHTTPServer, thr
             length = int(self.headers.get("Content-Length") or "0")
             raw = self.rfile.read(length)
             body = json.loads(raw.decode("utf-8")) if raw else {}
+            if self.path == "/v1/channels/list_owners" and owners is not None:
+                if auth != f"Bearer {expected_token}":
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":false,"error":"unauthorized"}')
+                    return
+                resp = json.dumps({"ok": True, "owner_ids": list(owners)}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
             if self.path != "/v1/send/report":
                 self.send_response(404)
                 self.end_headers()
@@ -403,14 +420,16 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
             csrf_token=csrf_secret,
         )
 
-        # Send real WeCom HTTP inbound using real wecom-bridge.json url & token
+        # Send real WeCom HTTP inbound using real wecom-bridge.json url & token (pure 7-field v1)
         status, ingest_resp = _http_post_json(
             bridge_doc["url"],
             {
-                "msg_id": "wx-e2e-msg-001",
-                "from_userid": "rayyyduan",
-                "text": "请汇报全链路集成进度",
-                "source": "wecom",
+                "chat_id": "rayyyduan",
+                "chat_type": "direct",
+                "message_id": "wx-e2e-msg-001",
+                "sender_id": "rayyyduan",
+                "mentioned": True,
+                "content": {"text": "请汇报全链路集成进度"},
             },
             token=bridge_doc["token"],
         )
@@ -456,16 +475,16 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         self.assertNotIn("\\color", md)
         self.assertNotIn("file://", md)
 
-        # Group chat inbound -> center -> dispatcher -> wecom-notifier MUST reply back with group chatid (not from_userid)
+        # Group chat inbound -> center -> dispatcher -> wecom-notifier MUST reply back with group chat_id
         grp_status, grp_ingest = _http_post_json(
             bridge_doc["url"],
             {
-                "msg_id": "wx-e2e-group-001",
-                "from_userid": "rayyyduan",
-                "chatid": "wrGroupE2E999",
-                "chattype": "group",
-                "text": "群聊提问：请确认回复发回原群",
-                "source": "wecom",
+                "chat_id": "wrGroupE2E999",
+                "chat_type": "group",
+                "message_id": "wx-e2e-group-001",
+                "sender_id": "rayyyduan",
+                "mentioned": True,
+                "content": {"text": "群聊提问：请确认回复发回原群"},
             },
             token=bridge_doc["token"],
         )
@@ -543,7 +562,14 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         bridge_doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
         status, resp = _http_post_json(
             bridge_doc["url"],
-            {"msg_id": "wx-offline-001", "from_userid": "rayyyduan", "text": "离线排队测试消息"},
+            {
+                "chat_id": "rayyyduan",
+                "chat_type": "direct",
+                "message_id": "wx-offline-001",
+                "sender_id": "rayyyduan",
+                "mentioned": True,
+                "content": {"text": "离线排队测试消息"},
+            },
             token=bridge_doc["token"],
         )
         self.assertEqual(status, 202)
@@ -933,7 +959,14 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         t0 = time.monotonic()
         status, ingest_resp = _http_post_json(
             bridge_doc["url"],
-            {"msg_id": "wx-s6-001", "from_userid": "rayyyduan", "text": "验证零环境 reply_token 与非阻塞"},
+            {
+                "chat_id": "rayyyduan",
+                "chat_type": "direct",
+                "message_id": "wx-s6-001",
+                "sender_id": "rayyyduan",
+                "mentioned": True,
+                "content": {"text": "验证零环境 reply_token 与非阻塞"},
+            },
             token=bridge_doc["token"],
         )
         http_elapsed_s = time.monotonic() - t0
@@ -1029,7 +1062,14 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         bridge_doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
         status, ingest_resp = _http_post_json(
             bridge_doc["url"],
-            {"msg_id": "wx-s7-001", "from_userid": "rayyyduan", "text": "验证单实例锁不误杀活跃 invocation"},
+            {
+                "chat_id": "rayyyduan",
+                "chat_type": "direct",
+                "message_id": "wx-s7-001",
+                "sender_id": "rayyyduan",
+                "mentioned": True,
+                "content": {"text": "验证单实例锁不误杀活跃 invocation"},
+            },
             token=bridge_doc["token"],
         )
         self.assertEqual(status, 202)
@@ -1153,7 +1193,7 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
     def test_scenario_8_t27_group_is_owner_identity_and_skipped_attachments(self) -> None:
         self._seed_lead("dev-lead-core", "sess-ag-t27", role="lead")
         ipc_token = "e2e-wecom-t27-tok"
-        ipc_srv, _, ipc_received = _start_mock_wecom_ipc(ipc_token)
+        ipc_srv, _, ipc_received = _start_mock_wecom_ipc(ipc_token, owners=["rayyyduan"])
         self._http_servers.append(ipc_srv)
         wecom_cfg_path = self.root / "wecom-t27.json"
         wecom_cfg_path.write_text(
@@ -1188,17 +1228,16 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         )
         lead_mcp = DevLeadMCPServer(self.home, actor_env={"ANTIGRAVITY_CONVERSATION_ID": "sess-ag-t27"})
 
-        # 1. Group message from owner (`is_owner: true`) -> prompt shows owner + is_owner=true, reply returns to group chatid
+        # 1. Group message from owner (resolved via adapter `POST /v1/channels/list_owners`) -> prompt shows owner + is_owner=true
         st1, r1 = _http_post_json(
             bridge_doc["url"],
             {
-                "msg_id": "wx-t27-owner-1",
-                "from_userid": "rayyyduan",
-                "chatid": "wrGroupT27E2E",
-                "chattype": "group",
-                "is_owner": True,
-                "text": "主人群里确认状态",
-                "source": "wecom",
+                "chat_id": "wrGroupT27E2E",
+                "chat_type": "group",
+                "message_id": "wx-t27-owner-1",
+                "sender_id": "rayyyduan",
+                "mentioned": True,
+                "content": {"text": "主人群里确认状态"},
             },
             token=bridge_doc["token"],
         )
@@ -1217,24 +1256,24 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         _wait_until(lambda: len(ipc_received) >= 1, timeout_s=5.0, label="t27 owner group reply")
         self.assertEqual(ipc_received[0]["body"]["chatid"], "wrGroupT27E2E")
 
-        # 2. Group message from non-owner (`is_owner: false`) + skipped attachment -> clearly annotated, no error, reply returns to group chatid
+        # 2. Group message from non-owner + skipped attachment -> clearly annotated, no error, reply returns to group chatid
         st2, r2 = _http_post_json(
             bridge_doc["url"],
             {
-                "msg_id": "wx-t27-member-1",
-                "from_userid": "teammate_wu",
-                "chatid": "wrGroupT27E2E",
-                "chattype": "group",
-                "is_owner": False,
-                "text": "同事群里发图咨询",
-                "attachments": [
-                    {
-                        "skipped": True,
-                        "skipped_reason": "non_owner_media_disabled",
-                        "from_owner": False,
-                    }
-                ],
-                "source": "wecom",
+                "chat_id": "wrGroupT27E2E",
+                "chat_type": "group",
+                "message_id": "wx-t27-member-1",
+                "sender_id": "teammate_wu",
+                "mentioned": True,
+                "content": {
+                    "text": "同事群里发图咨询",
+                    "attachments": [
+                        {
+                            "skipped": True,
+                            "skipped_reason": "non_owner_media_disabled",
+                        }
+                    ],
+                },
             },
             token=bridge_doc["token"],
         )
@@ -1252,16 +1291,17 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         _wait_until(lambda: len(ipc_received) >= 2, timeout_s=5.0, label="t27 member group reply")
         self.assertEqual(ipc_received[1]["body"]["chatid"], "wrGroupT27E2E")
 
-        # 3. Missing / spoofed `is_owner: "true"` in single chat fails closed to non-owner
+        # 3. Spoofed `is_owner: True` in direct chat fails closed to non-owner
         st3, r3 = _http_post_json(
             bridge_doc["url"],
             {
-                "msg_id": "wx-t27-spoof-1",
-                "from_userid": "spoof_user",
-                "chattype": "single",
-                "is_owner": "true",
-                "text": "尝试字符串伪造 owner",
-                "source": "wecom",
+                "chat_id": "spoof_user",
+                "chat_type": "direct",
+                "message_id": "wx-t27-spoof-1",
+                "sender_id": "spoof_user",
+                "mentioned": True,
+                "is_owner": True,
+                "content": {"text": "尝试伪造 owner"},
             },
             token=bridge_doc["token"],
         )

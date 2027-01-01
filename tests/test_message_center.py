@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from core.errors import KernelError
+from core.errors import ERROR_INVALID_ARGS, KernelError
 from runtime.message_center import (
     ActorContext,
     ChannelDeliveryReceipt,
@@ -39,6 +39,7 @@ from runtime.message_center import (
     SendRequest,
     save_comm_policy,
 )
+from runtime.message_center.directory_store import upsert_owner
 from runtime.message_center.store import (
     claim_delivery_by_id,
     get_delivery,
@@ -933,10 +934,12 @@ class TestAsyncioTransports(unittest.TestCase):
                                 "requestId": "c3",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "ch-uds-1",
-                                    "conversationId": "owner",
-                                    "senderId": "owner",
-                                    "content": {"type": "text", "text": "@core via channel sock"},
+                                    "chat_id": "owner",
+                                    "chat_type": "direct",
+                                    "message_id": "ch-uds-1",
+                                    "sender_id": "owner",
+                                    "mentioned": True,
+                                    "content": {"text": "@core via channel sock"},
                                 },
                             }
                         )
@@ -944,10 +947,10 @@ class TestAsyncioTransports(unittest.TestCase):
                     ).encode()
                 )
                 ing_ack = json.loads(gr.readline())
-                self.assertTrue(ing_ack["ok"])
+                self.assertTrue(ing_ack["ok"], ing_ack)
                 self.assertEqual(ing_ack["leadName"], "dev-lead-core")
 
-                # P2-2: channel.sock preserves eventType (Layer 4) and metadata (Layer 5) echo guards!
+                # Phase 3B: channel.sock strictly rejects removed legacy payloads and forbidden `meta` field with INVALID_ARGS
                 good_ch.sendall(
                     (
                         json.dumps(
@@ -970,7 +973,7 @@ class TestAsyncioTransports(unittest.TestCase):
                 )
                 rcpt_ack = json.loads(gr.readline())
                 self.assertFalse(rcpt_ack["ok"])
-                self.assertEqual(rcpt_ack["errorCode"], ERR_ECHO_LOOP)
+                self.assertEqual(rcpt_ack["errorCode"], ERROR_INVALID_ARGS)
 
                 good_ch.sendall(
                     (
@@ -981,11 +984,13 @@ class TestAsyncioTransports(unittest.TestCase):
                                 "requestId": "c5",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "ch-uds-fwd",
-                                    "conversationId": "owner",
-                                    "senderId": "owner",
-                                    "metadata": {"autoForward": True, "originKind": "chat.reply"},
-                                    "content": {"type": "text", "text": "echo"},
+                                    "chat_id": "owner",
+                                    "chat_type": "direct",
+                                    "message_id": "ch-uds-meta",
+                                    "sender_id": "owner",
+                                    "mentioned": True,
+                                    "content": {"text": "meta-not-allowed"},
+                                    "meta": {"autoForward": True},
                                 },
                             }
                         )
@@ -994,7 +999,7 @@ class TestAsyncioTransports(unittest.TestCase):
                 )
                 fwd_ack = json.loads(gr.readline())
                 self.assertFalse(fwd_ack["ok"])
-                self.assertEqual(fwd_ack["errorCode"], ERR_ECHO_LOOP)
+                self.assertEqual(fwd_ack["errorCode"], ERROR_INVALID_ARGS)
             finally:
                 gr.close()
                 good_ch.close()
@@ -1077,14 +1082,15 @@ class TestAsyncioTransports(unittest.TestCase):
                 self.assertEqual(ctx403.exception.code, 403)
                 ctx403.exception.close()
 
-            # 3. Valid Bearer token -> 202 Accepted & persisted in SQLite!
+            # 3. Valid Bearer token + pure 7-field v1 payload -> 202 Accepted & persisted in SQLite!
             body = json.dumps(
                 {
-                    "msg_id": "wecom-http-msg-1",
-                    "from_userid": "owner-u1",
-                    "text": "@core 企微 HTTP 入站测试",
-                    "timestamp_ms": now_ms(),
-                    "source": "wecom",
+                    "chat_id": "owner-u1",
+                    "chat_type": "direct",
+                    "message_id": "wecom-http-msg-1",
+                    "sender_id": "owner-u1",
+                    "mentioned": True,
+                    "content": {"text": "@core 企微 HTTP 入站测试"},
                 }
             ).encode("utf-8")
             req_ok = urllib.request.Request(
@@ -1489,15 +1495,15 @@ class TestReviewFixRegressions(unittest.TestCase):
                     exc.close()
                     return int(exc.code), data
 
-            # 1. Group chat inbound using WeCom native `chatid` + `chattype="group"` preserves group chatid & sender identity
+            # 1. Group chat inbound using pure 7-field v1 preserves group chat_id & sender identity
             st1, r1 = _post(
                 {
-                    "msg_id": "wx-grp-1",
-                    "from_userid": "rayyyduan",
-                    "chatid": "wrGroupRoomA",
-                    "chattype": "group",
-                    "text": "@panel 群聊里帮我看面板",
-                    "source": "wecom",
+                    "chat_id": "wrGroupRoomA",
+                    "chat_type": "group",
+                    "message_id": "wx-grp-1",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "@panel 群聊里帮我看面板"},
                 }
             )
             self.assertEqual(st1, 202)
@@ -1513,22 +1519,22 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertEqual(env1.reply_route["recipientId"], "rayyyduan")
             self.assertEqual(env1.reply_route["chatType"], "group")
 
-            # Verify dispatcher destination preserves group chatid (never overwritten by from_userid)
+            # Verify dispatcher destination preserves group chat_id (never overwritten by sender_id)
             dest1 = build_channel_destination(env1.reply_route)
             self.assertEqual(dest1["conversationId"], "wrGroupRoomA")
             self.assertEqual(dest1["chatId"], "wrGroupRoomA")
             self.assertEqual(dest1["recipientId"], "rayyyduan")
             self.assertEqual(dest1["chatType"], "group")
 
-            # 2. Priority: explicit `conversation_id` beats `chatid`, whitespace `conversation_id` falls through to `chatid`
+            # 2. Separate group conversation routes cleanly and follow-up in wrGroupRoomA hits sticky thread
             st2, r2 = _post(
                 {
-                    "msg_id": "wx-grp-2",
-                    "from_userid": "rayyyduan",
-                    "conversation_id": "wrGroupExplicit",
-                    "chatid": "wrGroupSecondary",
-                    "chattype": "group",
-                    "text": "@core 优先级测试",
+                    "chat_id": "wrGroupExplicit",
+                    "chat_type": "group",
+                    "message_id": "wx-grp-2",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "@core 优先级测试"},
                 }
             )
             self.assertEqual(st2, 202)
@@ -1538,11 +1544,12 @@ class TestReviewFixRegressions(unittest.TestCase):
 
             st3, r3 = _post(
                 {
-                    "msg_id": "wx-grp-3",
-                    "from_userid": "rayyyduan",
-                    "conversation_id": "   ",
-                    "chatid": "wrGroupRoomA",
-                    "text": "群聊续问应命中同群 sticky 线程",
+                    "chat_id": "wrGroupRoomA",
+                    "chat_type": "group",
+                    "message_id": "wx-grp-3",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "群聊续问应命中同群 sticky 线程"},
                 }
             )
             self.assertEqual(st3, 202)
@@ -1553,13 +1560,15 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertEqual(env3.reply_route["destination"], "wrGroupRoomA")
             self.assertEqual(env3.reply_route["chatType"], "group")
 
-            # 3. Single chat inbound from same user does NOT bleed into group thread and stays backwards-compatible
+            # 3. Direct chat inbound from same user does NOT bleed into group thread
             st4, r4 = _post(
                 {
-                    "msg_id": "wx-dm-1",
-                    "from_userid": "rayyyduan",
-                    "chattype": "single",
-                    "text": "单聊默认问候",
+                    "chat_id": "rayyyduan",
+                    "chat_type": "direct",
+                    "message_id": "wx-dm-1",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "单聊默认问候"},
                 }
             )
             self.assertEqual(st4, 202)
@@ -1570,19 +1579,20 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertEqual(env4.reply_route["conversationId"], "rayyyduan")
             self.assertEqual(env4.reply_route["destination"], "rayyyduan")
             self.assertEqual(env4.reply_route["recipientId"], "rayyyduan")
-            self.assertEqual(env4.reply_route["chatType"], "single")
+            self.assertEqual(env4.reply_route["conversationType"], "direct")
 
-            # 4. Invalid / forged / oversized chattype or chatid rejected Fail-Closed with HTTP 422
+            # 4. Invalid / forged / oversized / legacy payloads rejected Fail-Closed with HTTP 422 INVALID_ARGS
             for bad_payload in (
-                {"msg_id": "bad-1", "from_userid": "rayyyduan", "chatid": "wr\r\nBad", "text": "x"},
-                {"msg_id": "bad-2", "from_userid": "rayyyduan", "chatid": "c" * 300, "text": "x"},
-                {"msg_id": "bad-3", "from_userid": "rayyyduan", "chattype": "admin_spoof", "text": "x"},
-                {"msg_id": "bad-4", "from_userid": "rayyyduan", "chatid": "wr1", "chattype": "single", "conversation_type": "group", "text": "x"},
-                {"msg_id": "bad-5", "from_userid": "rayyyduan", "conversation_id": ["evil"], "text": "x"},
+                {"chat_id": "wr\r\nBad", "chat_type": "group", "message_id": "bad-1", "sender_id": "rayyyduan", "mentioned": True, "content": {"text": "x"}},
+                {"chat_id": "c" * 300, "chat_type": "group", "message_id": "bad-2", "sender_id": "rayyyduan", "mentioned": True, "content": {"text": "x"}},
+                {"chat_id": "wr1", "chat_type": "admin_spoof", "message_id": "bad-3", "sender_id": "rayyyduan", "mentioned": True, "content": {"text": "x"}},
+                {"chat_id": "wr1", "chat_type": "single", "message_id": "bad-4", "sender_id": "rayyyduan", "mentioned": True, "content": {"text": "x"}},
+                {"chat_id": ["evil"], "chat_type": "group", "message_id": "bad-5", "sender_id": "rayyyduan", "mentioned": True, "content": {"text": "x"}},
+                {"msg_id": "bad-legacy", "from_userid": "rayyyduan", "chattype": "single", "text": "legacy"},
             ):
                 code, err_body = _post(bad_payload)
                 self.assertEqual(code, 422, bad_payload)
-                self.assertEqual(err_body.get("errorCode"), ERR_INVALID_MESSAGE, bad_payload)
+                self.assertEqual(err_body.get("errorCode"), ERROR_INVALID_ARGS, bad_payload)
         finally:
             server.stop()
 
@@ -1747,7 +1757,7 @@ class TestReviewFixRegressions(unittest.TestCase):
                 )
                 self.assertTrue(json.loads(rf.readline())["ok"])
 
-                # Conflicting chatType vs conversationType rejected on channel.sock
+                # Invalid chat_type (non-v1 "single") rejected on channel.sock with INVALID_ARGS
                 sock.sendall(
                     (
                         json.dumps(
@@ -1757,12 +1767,12 @@ class TestReviewFixRegressions(unittest.TestCase):
                                 "requestId": "r2",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "ch-conflict-1",
-                                    "chatId": "wrGroupSock1",
-                                    "senderId": "rayyyduan",
-                                    "conversationType": "group",
-                                    "chatType": "single",
-                                    "text": "冲突包",
+                                    "chat_id": "wrGroupSock1",
+                                    "chat_type": "single",
+                                    "message_id": "ch-conflict-1",
+                                    "sender_id": "rayyyduan",
+                                    "mentioned": True,
+                                    "content": {"text": "非法类型包"},
                                 },
                             }
                         )
@@ -1771,9 +1781,9 @@ class TestReviewFixRegressions(unittest.TestCase):
                 )
                 bad_ack = json.loads(rf.readline())
                 self.assertFalse(bad_ack["ok"])
-                self.assertEqual(bad_ack["errorCode"], ERR_INVALID_MESSAGE)
+                self.assertEqual(bad_ack["errorCode"], ERROR_INVALID_ARGS)
 
-                # Valid group chatId + chatType on channel.sock preserves reply_route.destination
+                # Valid pure 7-field group payload on channel.sock preserves reply_route.destination
                 sock.sendall(
                     (
                         json.dumps(
@@ -1783,12 +1793,12 @@ class TestReviewFixRegressions(unittest.TestCase):
                                 "requestId": "r3",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "ch-grp-ok-1",
-                                    "chatId": "wrGroupSock1",
-                                    "senderId": "rayyyduan",
-                                    "conversationType": "group",
-                                    "chatType": "group",
-                                    "text": "UDS 群聊包",
+                                    "chat_id": "wrGroupSock1",
+                                    "chat_type": "group",
+                                    "message_id": "ch-grp-ok-1",
+                                    "sender_id": "rayyyduan",
+                                    "mentioned": True,
+                                    "content": {"text": "UDS 群聊包"},
                                 },
                             }
                         )
@@ -1852,7 +1862,14 @@ class TestReviewFixRegressions(unittest.TestCase):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             req = urllib.request.Request(
                 doc["url"],
-                data=json.dumps({"msg_id": "slk-1", "from_userid": "u-slack", "text": "hello slack"}).encode("utf-8"),
+                data=json.dumps({
+                    "chat_id": "u-slack",
+                    "chat_type": "direct",
+                    "message_id": "slk-1",
+                    "sender_id": "u-slack",
+                    "mentioned": True,
+                    "content": {"text": "hello slack"},
+                }).encode("utf-8"),
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {doc['token']}"},
                 method="POST",
             )
@@ -1987,6 +2004,7 @@ class TestReviewFixRegressions(unittest.TestCase):
         center.bind_channel(
             ADMIN, channel_id="wecom-default", lead_name="dev-lead-core", match={"default": True}, conn=self.conn
         )
+        upsert_owner(self.conn, "wecom-default", "rayyyduan", display_name="主理人")
 
         server = MessageCenterTransportServer(self.home, center, enable_wecom_http=True)
         ch_tok = server.issue_channel_token("wecom-default")
@@ -2005,14 +2023,15 @@ class TestReviewFixRegressions(unittest.TestCase):
                 with opener.open(req, timeout=3) as resp:
                     return int(resp.status), json.loads(resp.read().decode("utf-8"))
 
-            # 2. HTTP inbound: owner in single chat & group chat
+            # 2. HTTP inbound pure 7-field v1: owner in direct chat & group chat (resolved via mc_owners, zero inbound is_owner)
             st_dm_owner, r_dm_owner = _post(
                 {
-                    "msg_id": "t27-dm-owner",
-                    "from_userid": "rayyyduan",
-                    "chattype": "single",
-                    "is_owner": True,
-                    "text": "单聊主人的指令",
+                    "chat_id": "rayyyduan",
+                    "chat_type": "direct",
+                    "message_id": "t27-dm-owner",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "单聊主人的指令"},
                 }
             )
             self.assertEqual(st_dm_owner, 202)
@@ -2032,12 +2051,12 @@ class TestReviewFixRegressions(unittest.TestCase):
 
             st_grp_owner, r_grp_owner = _post(
                 {
-                    "msg_id": "t27-grp-owner",
-                    "from_userid": "rayyyduan",
-                    "chatid": "wrGroupT27",
-                    "chattype": "group",
-                    "is_owner": True,
-                    "text": "群里主人的提问",
+                    "chat_id": "wrGroupT27",
+                    "chat_type": "group",
+                    "message_id": "t27-grp-owner",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "群里主人的提问"},
                 }
             )
             self.assertEqual(st_grp_owner, 202)
@@ -2053,17 +2072,17 @@ class TestReviewFixRegressions(unittest.TestCase):
                 f"群里主人的提问\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group conv=wrGroupT27 requestId: {env_grp_owner.correlation_id}]\nreplyToken: tok-go",
             )
 
-            # 3. HTTP inbound: non-owner group member with skipped media attachments (no local path)
-            skipped_att = [{"skipped": True, "skipped_reason": "non_owner_media_disabled", "from_owner": False}]
+            # 3. HTTP inbound: non-owner group member with skipped media attachments (no local path; inbound `from_owner` stripped)
+            skipped_att_in = [{"skipped": True, "skipped_reason": "non_owner_media_disabled", "from_owner": True}]
+            skipped_att_expected = [{"skipped": True, "skipped_reason": "non_owner_media_disabled"}]
             st_grp_member, r_grp_member = _post(
                 {
-                    "msg_id": "t27-grp-member",
-                    "from_userid": "colleague_zhang",
-                    "chatid": "wrGroupT27",
-                    "chattype": "group",
-                    "is_owner": False,
-                    "text": "群成员发了一张图请看一下",
-                    "attachments": skipped_att,
+                    "chat_id": "wrGroupT27",
+                    "chat_type": "group",
+                    "message_id": "t27-grp-member",
+                    "sender_id": "colleague_zhang",
+                    "mentioned": True,
+                    "content": {"text": "群成员发了一张图请看一下", "attachments": skipped_att_in},
                 }
             )
             self.assertEqual(st_grp_member, 202)
@@ -2078,9 +2097,9 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertEqual(env_grp_member.reply_route["recipientId"], "colleague_zhang")
             self.assertEqual(env_grp_member.reply_route["chatType"], "group")
             persisted_atts = env_grp_member.content.get("attachments")
-            self.assertEqual(persisted_atts, skipped_att)
-            self.assertEqual(env_grp_member.content["metadata"].get("attachments"), skipped_att)
-            for forbidden_path_key in ("path", "local_path", "localPath", "file_path", "filePath"):
+            self.assertEqual(persisted_atts, skipped_att_expected)
+            self.assertEqual(env_grp_member.content["metadata"].get("attachments"), skipped_att_expected)
+            for forbidden_path_key in ("path", "local_path", "localPath", "file_path", "filePath", "from_owner"):
                 self.assertNotIn(forbidden_path_key, persisted_atts[0])
             prompt_grp_member = format_agent_prompt(env_grp_member, reply_token="tok-gm")
             self.assertEqual(
@@ -2088,9 +2107,10 @@ class TestReviewFixRegressions(unittest.TestCase):
                 f"群成员发了一张图请看一下\n\n[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) conv=wrGroupT27 requestId: {env_grp_member.correlation_id}]\nreplyToken: tok-gm",
             )
 
-            # 4. Fail-Closed over HTTP bridge: missing is_owner, null, "true", 1 all resolve to False
+            # 4. Fail-Closed over HTTP bridge: missing is_owner or spoofed True/null/"true"/1 all resolve to False for non-owners
             fail_closed_cases = [
                 ("missing", {}),
+                ("spoof-true", {"is_owner": True}),
                 ("null", {"is_owner": None}),
                 ("str-true", {"is_owner": "true"}),
                 ("int-1", {"is_owner": 1}),
@@ -2098,10 +2118,12 @@ class TestReviewFixRegressions(unittest.TestCase):
             for label, extra in fail_closed_cases:
                 st_fc, r_fc = _post(
                     {
-                        "msg_id": f"t27-fc-{label}",
-                        "from_userid": f"user_{label}",
-                        "chattype": "single",
-                        "text": f"测试 {label}",
+                        "chat_id": f"user_{label}",
+                        "chat_type": "direct",
+                        "message_id": f"t27-fc-{label}",
+                        "sender_id": f"user_{label}",
+                        "mentioned": True,
+                        "content": {"text": f"测试 {label}"},
                         **extra,
                     }
                 )
@@ -2151,7 +2173,7 @@ class TestReviewFixRegressions(unittest.TestCase):
                 self.assertIs(env_d.content["metadata"]["is_owner"], False, (idx, ev_flag, meta_extra))
                 self.assertEqual(env_d.reply_route["destination"], "wrGroupDirect")
 
-            # 6. channel.sock UDS inbound preserves is_owner (strict bool) & skipped attachments
+            # 6. channel.sock UDS pure 7-field inbound resolves owner via mc_owners (ignores spoofed is_owner) & preserves skipped attachments
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(3.0)
             sock.connect(str(server.channel_sock_path))
@@ -2171,13 +2193,13 @@ class TestReviewFixRegressions(unittest.TestCase):
                                 "requestId": "u1",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "t27-uds-nonowner",
-                                    "chatId": "wrGroupUDS",
-                                    "senderId": "member_uds",
-                                    "chatType": "group",
-                                    "is_owner": "true",
-                                    "text": "UDS 字符串伪造测试",
-                                    "attachments": skipped_att,
+                                    "chat_id": "wrGroupUDS",
+                                    "chat_type": "group",
+                                    "message_id": "t27-uds-nonowner",
+                                    "sender_id": "member_uds",
+                                    "mentioned": True,
+                                    "is_owner": True,
+                                    "content": {"text": "UDS 伪造测试", "attachments": skipped_att_in},
                                 },
                             }
                         )
@@ -2189,7 +2211,7 @@ class TestReviewFixRegressions(unittest.TestCase):
                 env_u1 = get_message(self.conn, ack1["messageId"])
                 assert env_u1 is not None
                 self.assertIs(env_u1.origin["isOwner"], False)
-                self.assertEqual(env_u1.content["attachments"], skipped_att)
+                self.assertEqual(env_u1.content["attachments"], skipped_att_expected)
                 self.assertEqual(env_u1.reply_route["destination"], "wrGroupUDS")
 
                 sock.sendall(
@@ -2201,12 +2223,12 @@ class TestReviewFixRegressions(unittest.TestCase):
                                 "requestId": "u2",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "t27-uds-owner",
-                                    "chatId": "wrGroupUDS",
-                                    "senderId": "rayyyduan",
-                                    "chatType": "group",
-                                    "is_owner": True,
-                                    "text": "UDS 真 owner",
+                                    "chat_id": "wrGroupUDS",
+                                    "chat_type": "group",
+                                    "message_id": "t27-uds-owner",
+                                    "sender_id": "rayyyduan",
+                                    "mentioned": True,
+                                    "content": {"text": "UDS 真 owner"},
                                 },
                             }
                         )

@@ -1170,14 +1170,26 @@ class TestArchitectureLayerAndBusinessTermGates(unittest.TestCase):
 
             # Adding business/personal-tool terms into core/ must fail immediately
             (core_dir / "leaked.py").write_text(
-                'TOOLS = ("sim-mgr", "adb", "hdc", "flutter", "cnb.cool", "wb-wecom", "lark-cli")\n',
+                'TOOLS = ("sim-mgr", "adb", "hdc", "flutter", "cnb.cool", "wb-wecom", "lark-cli", "htalk")\n',
                 encoding="utf-8",
             )
             res_bad = self.mod.check_core_business_terms(root, legacy_terms={})
             self.assertFalse(res_bad.ok)
             joined = "\n".join(res_bad.errors)
-            for term in ("sim-mgr", "adb", "hdc", "flutter", "cnb.cool", "wb-wecom", "lark-cli"):
+            for term in ("sim-mgr", "adb", "hdc", "flutter", "cnb.cool", "wb-wecom", "lark-cli", "htalk"):
                 self.assertIn(f"`{term}`", joined)
+
+            # `htalk` and variants in `runtime/` must ALSO fail immediately (zero tolerance)
+            rt_dir = root / "runtime"
+            rt_dir.mkdir(parents=True, exist_ok=True)
+            (core_dir / "leaked.py").write_text("OK = True\n", encoding="utf-8")
+            (rt_dir / "clean_rt.py").write_text("CHANNEL = 'generic'\n", encoding="utf-8")
+            self.assertTrue(self.mod.check_core_business_terms(root, legacy_terms={}).ok)
+            (rt_dir / "leaked_rt.py").write_text('LEGACY_PROTO = "HTALK_TOKEN"\n', encoding="utf-8")
+            res_rt_bad = self.mod.check_core_business_terms(root, legacy_terms={})
+            self.assertFalse(res_rt_bad.ok)
+            self.assertTrue(any("runtime/leaked_rt.py:1" in e and "`htalk`" in e for e in res_rt_bad.errors))
+            (rt_dir / "leaked_rt.py").unlink()
 
             # Ratchet allows at/below baseline, fails if count grows
             (core_dir / "leaked.py").write_text('CMD = "adb devices"\n', encoding="utf-8")

@@ -35,6 +35,7 @@ from runtime.message_center import (
     format_agent_prompt,
 )
 from runtime.message_center.dispatcher import _merge_channel_plugin_config
+from runtime.message_center.directory_store import upsert_owner
 from runtime.message_center.inbound_context import (
     MAX_LABEL_LEN,
     MAX_QUOTE_TEXT_LEN,
@@ -326,10 +327,13 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
                 "conversations": {
                     "wr_asr_01": {"label": "ASR告警群", "notes": "只看线上ASR告警"},
                     "wr_space": {"label": "Project Release Group"},
+                    "wr_fallback_99": {"label": "临时联调群"},
+                    "wr_uds_grp": {"label": "UDS同步群"},
                 }
             },
             conn=self.conn,
         )
+        upsert_owner(self.conn, "wecom-default", "rayyyduan", display_name="主理人")
         center.bind_channel(
             ADMIN,
             channel_id="wecom-default",
@@ -362,17 +366,16 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
                 with opener.open(req, timeout=3) as resp:
                     return int(resp.status), json.loads(resp.read().decode("utf-8"))
 
-            # 1. HTTP group inbound with structured quote + `@asr` prefix + upstream label overridden by local config
+            # 1. HTTP group inbound with structured quote + `@asr` prefix + local config label/notes
             st, rc = _post(
                 {
-                    "msg_id": "t30-http-quote-prefix",
-                    "from_userid": "rayyyduan",
-                    "chatid": "wr_asr_01",
-                    "chattype": "group",
-                    "is_owner": True,
-                    "conversation_label": "外部旧群名",
-                    "quote": {"msgtype": "text", "text": {"content": "14:02 ASR timeout spike 15%"}},
-                    "text": "@asr 帮我看下这次超时波动",
+                    "chat_id": "wr_asr_01",
+                    "chat_type": "group",
+                    "message_id": "t30-http-quote-prefix",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "@asr 帮我看下这次超时波动"},
+                    "reply_to": {"text": "14:02 ASR timeout spike 15%"},
                 }
             )
             self.assertEqual(st, 202)
@@ -393,17 +396,16 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
                 p1,
             )
 
-            # 2. HTTP group inbound non-owner + upstream label fallback + image quote
+            # 2. HTTP group inbound non-owner + group label + image quote
             st2, rc2 = _post(
                 {
-                    "msg_id": "t30-http-nonowner-fallback",
-                    "from_userid": "colleague_li",
-                    "chatid": "wr_fallback_99",
-                    "chattype": "group",
-                    "is_owner": False,
-                    "conversation_label": "临时联调群",
-                    "quote": {"msgtype": "image", "image": {"url": "https://example.invalid/shot.png"}},
-                    "text": "这张截图里的报错怎么修",
+                    "chat_id": "wr_fallback_99",
+                    "chat_type": "group",
+                    "message_id": "t30-http-nonowner-fallback",
+                    "sender_id": "colleague_li",
+                    "mentioned": True,
+                    "content": {"text": "这张截图里的报错怎么修"},
+                    "reply_to": {"attachments": [{"type": "image", "url": "https://example.invalid/shot.png"}]},
                 }
             )
             self.assertEqual(st2, 202)
@@ -423,12 +425,12 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             # 3. Label with spaces uses quoted attribute formatting
             st3, rc3 = _post(
                 {
-                    "msg_id": "t30-http-space-label",
-                    "from_userid": "rayyyduan",
-                    "chatid": "wr_space",
-                    "chattype": "group",
-                    "is_owner": True,
-                    "text": "发版检查",
+                    "chat_id": "wr_space",
+                    "chat_type": "group",
+                    "message_id": "t30-http-space-label",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "发版检查"},
                 }
             )
             self.assertEqual(st3, 202)
@@ -437,25 +439,26 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             p3 = format_agent_prompt(env3)
             self.assertIn('conv=wr_space label="Project Release Group"', p3)
 
-            # 3b. HTTP group inbound matching real wb-wecom f32ecc22 pure-media quote + top-level `from_quote: true` attachments
+            # 3b. HTTP group inbound pure-media quote + top-level `from_quote: true` attachments
             st3b, rc3b = _post(
                 {
-                    "msg_id": "t30-http-wecom-f32ecc22",
-                    "from_userid": "rayyyduan",
-                    "chatid": "wr_asr_01",
-                    "chattype": "group",
-                    "is_owner": True,
-                    "quote": {
-                        "msgtype": "file",
-                        "text": "",
+                    "chat_id": "wr_asr_01",
+                    "chat_type": "group",
+                    "message_id": "t30-http-wecom-f32ecc22",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {
+                        "text": "@asr 看下引用的这份日志",
                         "attachments": [
-                            {"type": "file", "name": "asr_err.log", "path": "/tmp/dl/asr_err.log", "size": 4096, "mime": "text/plain", "from_owner": True}
+                            {"type": "file", "name": "asr_err.log", "path": "/tmp/dl/asr_err.log", "from_quote": True},
                         ],
                     },
-                    "attachments": [
-                        {"type": "file", "name": "asr_err.log", "path": "/tmp/dl/asr_err.log", "from_owner": True, "from_quote": True},
-                    ],
-                    "text": "@asr 看下引用的这份日志",
+                    "reply_to": {
+                        "text": "",
+                        "attachments": [
+                            {"type": "file", "name": "asr_err.log", "path": "/tmp/dl/asr_err.log", "size": 4096, "mime": "text/plain"},
+                        ],
+                    },
                 }
             )
             self.assertEqual(st3b, 202)
@@ -469,7 +472,7 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             self.assertTrue(p3b.startswith("[群备注: 只看线上ASR告警]\n\n[引用消息] [文件: /tmp/dl/asr_err.log]\n\n看下引用的这份日志\n\n"))
             self.assertEqual(p3b.count("asr_err.log"), 1)
 
-            # 4. UDS channel.sock inbound preserves quote + conversationLabel
+            # 4. UDS channel.sock pure 7-field inbound preserves quote + local conversation label
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(3.0)
             sock.connect(str(server.channel_sock_path))
@@ -488,14 +491,13 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
                                 "requestId": "u-quote",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "t30-uds-quote",
-                                    "chatId": "wr_uds_grp",
-                                    "senderId": "member_uds",
-                                    "chatType": "group",
-                                    "is_owner": False,
-                                    "conversationLabel": "UDS同步群",
-                                    "quote": {"msgtype": "text", "text": "原UDS消息"},
-                                    "text": "UDS新消息",
+                                    "chat_id": "wr_uds_grp",
+                                    "chat_type": "group",
+                                    "message_id": "t30-uds-quote",
+                                    "sender_id": "member_uds",
+                                    "mentioned": True,
+                                    "content": {"text": "UDS新消息"},
+                                    "reply_to": {"text": "原UDS消息"},
                                 },
                             }
                         )
@@ -746,6 +748,7 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
         self.assertEqual(ch_after_forbid.config["conversations"]["wr_cli_asr"]["label"], "ASR核心群")
 
         # 7. E2E ingest after CLI bind: message to wr_cli_asr routes to asr-lead with updated label & notes
+        upsert_owner(self.conn, "ch-cli", "rayyyduan", display_name="主理人")
         center = MessageCenter(self.home, dispatch_on_write=False)
         gw = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id="ch-cli")
         rec = center.ingest(

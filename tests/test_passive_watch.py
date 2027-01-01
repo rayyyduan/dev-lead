@@ -33,6 +33,7 @@ from runtime.message_center import (
     ReplyRequest,
     format_agent_prompt,
 )
+from runtime.message_center.directory_store import upsert_owner, upsert_user
 from runtime.message_center.inbound_context import (
     MAX_SENDER_NAME_LEN,
     extract_inbound_trigger,
@@ -594,6 +595,9 @@ class TestPassiveWatchInbound(unittest.TestCase):
             ADMIN, channel_id="wecom-default", lead_name="asr-lead",
             match={"conversationIds": ["wr_asr_01"], "conversationTypes": ["group"]}, conn=self.conn,
         )
+        upsert_owner(self.conn, "wecom-default", "rayyyduan", display_name="主理人")
+        upsert_user(self.conn, "wecom-default", "colleague_zhang", name="张三 [开发]", fetched_at_ms=now_ms())
+        upsert_user(self.conn, "wecom-default", "member_li", name="李四", fetched_at_ms=now_ms())
 
         server = MessageCenterTransportServer(self.home, center, enable_http_bridge=True)
         ch_tok = server.issue_channel_token("wecom-default")
@@ -612,21 +616,16 @@ class TestPassiveWatchInbound(unittest.TestCase):
                 with opener.open(req, timeout=3) as resp:
                     return int(resp.status), json.loads(resp.read().decode("utf-8"))
 
-            # 1. HTTP bridge passive-watch payload matching upstream contract (with sender_name + unknown extra fields)
+            # 1. HTTP bridge pure 7-field passive-watch payload (directory resolves sanitized user name)
             st, rc = _post(
                 {
-                    "msg_id": "t33-http-pw-1",
-                    "from_userid": "colleague_zhang",
-                    "sender_name": "张三 [开发]",
-                    "chatid": "wr_asr_01",
-                    "chattype": "group",
-                    "is_owner": False,
-                    "is_mention": False,
-                    "trigger": "passive_watch",
-                    "quote": {"msgtype": "text", "text": "刚才发布完版本"},
-                    "text": "@王五 帮我核对一下监控曲线",
-                    "ext_group_id": "opaque-group-999",
-                    "ext_seq": 42,
+                    "chat_id": "wr_asr_01",
+                    "chat_type": "group",
+                    "message_id": "t33-http-pw-1",
+                    "sender_id": "colleague_zhang",
+                    "mentioned": False,
+                    "content": {"text": "@王五 帮我核对一下监控曲线"},
+                    "reply_to": {"text": "刚才发布完版本"},
                 }
             )
             self.assertEqual(st, 202)
@@ -635,7 +634,6 @@ class TestPassiveWatchInbound(unittest.TestCase):
             assert env is not None
             self.assertIs(env.origin["isMention"], False)
             self.assertEqual(env.origin["trigger"], "passive_watch")
-            self.assertEqual(env.origin["senderName"], "张三 开发")
             self.assertEqual(env.reply_policy, "reply_expected")
             self.assertEqual(env.content["text"], "@王五 帮我核对一下监控曲线")
 
@@ -650,30 +648,31 @@ class TestPassiveWatchInbound(unittest.TestCase):
                 )
             )
             self.assertIn(
-                f'[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) sender="张三 开发" conv=wr_asr_01 label=ASR告警群 trigger=passive_watch is_mention=false requestId: {env.correlation_id}]',
+                f"[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) conv=wr_asr_01 label=ASR告警群 trigger=passive_watch is_mention=false requestId: {env.correlation_id}]",
                 p_http,
             )
+            self.assertIn('张三 开发', p_http)
 
-            # 2. Legacy HTTP bridge payload (no is_mention/trigger/sender_name) adds zero extra keys to origin
+            # 2. Normal mentioned v1 payload (mentioned=True) adds zero passive trigger keys to origin and resolves owner via mc_owners
             st2, rc2 = _post(
                 {
-                    "msg_id": "t33-http-legacy-1",
-                    "from_userid": "rayyyduan",
-                    "chatid": "wr_asr_01",
-                    "chattype": "group",
-                    "is_owner": True,
-                    "text": "正常消息",
+                    "chat_id": "wr_asr_01",
+                    "chat_type": "group",
+                    "message_id": "t33-http-mention-1",
+                    "sender_id": "rayyyduan",
+                    "mentioned": True,
+                    "content": {"text": "正常消息"},
                 }
             )
             self.assertEqual(st2, 202)
             env2 = get_message(self.conn, rc2["messageId"])
             assert env2 is not None
+            self.assertIs(env2.origin["isOwner"], True)
             self.assertNotIn("isMention", env2.origin)
             self.assertNotIn("trigger", env2.origin)
-            self.assertNotIn("senderName", env2.origin)
             self.assertFalse(is_passive_inbound(env2))
 
-            # 3. UDS channel.sock passive-watch + senderName passthrough
+            # 3. UDS channel.sock pure 7-field passive-watch passthrough
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(3.0)
             sock.connect(str(server.channel_sock_path))
@@ -692,15 +691,12 @@ class TestPassiveWatchInbound(unittest.TestCase):
                                 "requestId": "u-pw",
                                 "channelId": "wecom-default",
                                 "event": {
-                                    "externalMessageId": "t33-uds-pw-1",
-                                    "chatId": "wr_asr_01",
-                                    "senderId": "member_li",
-                                    "senderName": "李四",
-                                    "chatType": "group",
-                                    "is_owner": False,
-                                    "isMention": False,
-                                    "trigger": "passive_watch",
-                                    "text": "UDS 旁听同步",
+                                    "chat_id": "wr_asr_01",
+                                    "chat_type": "group",
+                                    "message_id": "t33-uds-pw-1",
+                                    "sender_id": "member_li",
+                                    "mentioned": False,
+                                    "content": {"text": "UDS 旁听同步"},
                                 },
                             }
                         )
@@ -713,10 +709,8 @@ class TestPassiveWatchInbound(unittest.TestCase):
                 assert env_u is not None
                 self.assertIs(env_u.origin["isMention"], False)
                 self.assertEqual(env_u.origin["trigger"], "passive_watch")
-                self.assertEqual(env_u.origin["senderName"], "李四")
                 pu = format_agent_prompt(env_u)
                 self.assertIn(PASSIVE_WATCH_PROMPT_HINT, pu)
-                self.assertIn("sender=李四", pu)
                 self.assertIn("trigger=passive_watch is_mention=false", pu)
             finally:
                 rf.close()

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Comprehensive tests for ChannelPort v1.1 Phase 3A:
+"""Comprehensive tests for ChannelPort v1.1 Phase 3B (final pure 7-field closure):
 1. Pure 7-field v1 inbound parsing (zero `meta`, direct/group/passive/attachments/reply_to/validation)
-2. Composite-key `mc_owners(channel_id, sender_id)` Fail-Closed authority (v1 + legacy transition)
+2. Composite-key `mc_owners(channel_id, sender_id)` strict Fail-Closed authority (zero inbound `is_owner` trust)
 3. Dual HTTP inbound routes (`/v1/channels/<channel_id>/inbound` + `/v1/channels/wecom/inbound`),
    traversal/cross-channel rejection, and independent `/v1/channels/<id|provider>/card_action` endpoint
-4. Transitional `inbound_legacy_compat.py` coexistence
+4. Strict rejection (422 / `INVALID_ARGS`) of removed legacy flat inbound payloads on HTTP and `channel.sock`
 5. Outbound `reply_to.message_id` missing fallback -> `channel.send` + bounded `> <summary>`
 """
 
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import tempfile
 import unittest
@@ -55,10 +56,6 @@ from runtime.message_center.channel_port import (
 )
 from runtime.message_center.directory_store import upsert_owner
 from runtime.message_center.http_bridge import is_safe_channel_segment, match_http_bridge_route
-from runtime.message_center.inbound_legacy_compat import (
-    is_legacy_inbound_payload,
-    parse_legacy_inbound_payload,
-)
 from runtime.message_center.inbound_v1 import (
     CHANNEL_PORT_V1_SCHEMA,
     is_v1_inbound_payload,
@@ -363,26 +360,27 @@ class TestChannelPortPhase3(unittest.TestCase):
         self.assertIs(env_b.content["metadata"]["is_owner"], False)
         self.assertIn("from=channel:ch-b/group-member:u_boss is_owner=false (非owner)", drv.submitted[-1].prompt)
 
-        # 2c. Legacy payload on ch-b (no mc_owners rows for ch-b yet) -> falls back to legacy is_owner=True
-        legacy_b = parse_legacy_inbound_payload(
-            {"msg_id": "leg-b-1", "from_userid": "u_legacy", "text": "旧通道过渡", "is_owner": True},
-            "ch-b",
+        # 2c. Direct InboundEvent with is_owner=True on ch-b (no mc_owners rows) -> STRICT Fail-Closed False (no legacy fallback!)
+        direct_b = InboundEvent(
+            channel_id="ch-b", external_message_id="dir-b-1", conversation_id="u_legacy",
+            sender_id="u_legacy", text="直调伪造owner", is_owner=True,
         )
-        ing_leg_b = center.ingest(gw_b, legacy_b, conn=self.conn)
-        env_leg_b = get_message(self.conn, ing_leg_b.message_id)
-        assert env_leg_b is not None
-        self.assertIs(env_leg_b.origin["isOwner"], True)
+        ing_dir_b = center.ingest(gw_b, direct_b, conn=self.conn)
+        env_dir_b = get_message(self.conn, ing_dir_b.message_id)
+        assert env_dir_b is not None
+        self.assertIs(env_dir_b.origin["isOwner"], False)
+        self.assertIs(env_dir_b.content["metadata"]["is_owner"], False)
 
-        # 2d. Legacy payload on ch-a (ch-a HAS mc_owners rows) -> upstream is_owner=True is IGNORED for non-owner!
-        legacy_a_spoof = parse_legacy_inbound_payload(
-            {"msg_id": "leg-a-1", "from_userid": "u_intruder", "text": "旧载荷伪造owner", "is_owner": True},
-            "ch-a",
+        # 2d. Direct InboundEvent with is_owner=True on ch-a (ch-a HAS mc_owners rows) -> non-owner strictly False!
+        direct_a_spoof = InboundEvent(
+            channel_id="ch-a", external_message_id="dir-a-1", conversation_id="u_intruder",
+            sender_id="u_intruder", text="直调伪造owner-a", is_owner=True,
         )
-        ing_leg_a = center.ingest(gw_a, legacy_a_spoof, conn=self.conn)
-        env_leg_a = get_message(self.conn, ing_leg_a.message_id)
-        assert env_leg_a is not None
-        self.assertIs(env_leg_a.origin["isOwner"], False)
-        self.assertIs(env_leg_a.content["metadata"]["is_owner"], False)
+        ing_dir_a = center.ingest(gw_a, direct_a_spoof, conn=self.conn)
+        env_dir_a = get_message(self.conn, ing_dir_a.message_id)
+        assert env_dir_a is not None
+        self.assertIs(env_dir_a.origin["isOwner"], False)
+        self.assertIs(env_dir_a.content["metadata"]["is_owner"], False)
 
     # 3. Dual HTTP inbound paths + traversal/cross-channel guards + independent card_action endpoint E2E
     def test_http_dual_inbound_paths_card_action_and_legacy_compat_e2e(self) -> None:
@@ -415,7 +413,11 @@ class TestChannelPortPhase3(unittest.TestCase):
         upsert_owner(self.conn, "wecom-default", "u_owner_1", display_name="一号老板")
         upsert_owner(self.conn, "wecom-bot-2", "u_owner_2", display_name="二号老板")
 
+        # Phase 3B closure invariant: transitional compat module must be physically deleted
+        self.assertFalse((REPO_ROOT / "runtime" / "message_center" / "inbound_legacy_compat.py").exists())
+
         server = MessageCenterTransportServer(self.home, center, enable_http_bridge=True)
+        ch_tok = server.issue_channel_token("wecom-default")
         server.start()
         try:
             bridge_doc = json.loads((self.home / "wecom-bridge.json").read_text(encoding="utf-8"))
@@ -442,7 +444,7 @@ class TestChannelPortPhase3(unittest.TestCase):
             self.assertIs(env_v1.origin["isOwner"], True)
             self.assertEqual(env_v1.origin["providerMessageId"], "m-http-v1-1")
 
-            # 3b. Legacy bridge alias `/v1/channels/wecom/inbound` accepts BOTH v1 and legacy payloads seamlessly
+            # 3b. Bridge alias `/v1/channels/wecom/inbound` accepts pure 7-field v1 and REJECTS removed legacy flat payloads
             code_v1_alias, res_v1_alias = _http_post_json(
                 f"{base}/v1/channels/wecom/inbound",
                 {
@@ -458,21 +460,48 @@ class TestChannelPortPhase3(unittest.TestCase):
             self.assertEqual(code_v1_alias, 202, res_v1_alias)
             self.assertEqual(res_v1_alias["leadName"], "lead-alpha")
 
-            # Legacy flat payload on `/v1/channels/wecom/inbound` via inbound_legacy_compat
+            # Legacy flat payload (from_userid/msg_id/chattype/is_owner, no content dict) MUST be strictly rejected (422 INVALID_ARGS)
             legacy_body = {
                 "msg_id": "m-http-legacy-1",
                 "from_userid": "u_owner_1",
                 "chattype": "single",
-                "text": "过渡期旧格式消息",
-                "is_owner": False,  # Overridden by mc_owners(wecom-default, u_owner_1) -> True!
+                "text": "已废弃旧格式消息",
+                "is_owner": True,
             }
-            self.assertTrue(is_legacy_inbound_payload(legacy_body))
             self.assertFalse(is_v1_inbound_payload(legacy_body))
-            code_leg, res_leg = _http_post_json(f"{base}/v1/channels/wecom/inbound", legacy_body, token=tok)
-            self.assertEqual(code_leg, 202, res_leg)
-            env_leg = get_message(self.conn, res_leg["messageId"])
-            assert env_leg is not None
-            self.assertIs(env_leg.origin["isOwner"], True)
+            for legacy_path in ("/v1/channels/wecom/inbound", "/v1/channels/wecom-default/inbound"):
+                code_leg, res_leg = _http_post_json(f"{base}{legacy_path}", legacy_body, token=tok)
+                self.assertEqual(code_leg, 422, (legacy_path, res_leg))
+                self.assertEqual(res_leg["errorCode"], ERROR_INVALID_ARGS, (legacy_path, res_leg))
+
+            # channel.sock MUST also strictly reject legacy flat payloads with INVALID_ARGS
+            ch_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            ch_sock.settimeout(3.0)
+            ch_sock.connect(str(server.channel_sock_path))
+            ch_rf = ch_sock.makefile("r", encoding="utf-8")
+            try:
+                ch_sock.sendall(
+                    (json.dumps({"v": 1, "op": "channel.register", "requestId": "reg-p3b", "channelId": "wecom-default", "token": ch_tok}) + "\n").encode()
+                )
+                self.assertTrue(json.loads(ch_rf.readline())["ok"])
+                ch_sock.sendall(
+                    (
+                        json.dumps({
+                            "v": 1,
+                            "op": "channel.ingest",
+                            "requestId": "leg-p3b",
+                            "channelId": "wecom-default",
+                            "event": legacy_body,
+                        })
+                        + "\n"
+                    ).encode()
+                )
+                leg_ack = json.loads(ch_rf.readline())
+                self.assertFalse(leg_ack["ok"])
+                self.assertEqual(leg_ack["errorCode"], ERROR_INVALID_ARGS)
+            finally:
+                ch_rf.close()
+                ch_sock.close()
 
             # 3c. V1 payload with `meta` rejected with 422 INVALID_ARGS
             code_meta, res_meta = _http_post_json(

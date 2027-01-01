@@ -42,22 +42,11 @@ FORBIDDEN_RUNTIME_IMPORT_PREFIXES: tuple[str, ...] = (
 LEGACY_LAYER_VIOLATIONS: dict[str, dict[str, int]] = {}
 
 FORBIDDEN_CORE_BUSINESS_TERMS: tuple[str, ...] = (
-    "sim-mgr",
-    "adb",
-    "hdc",
-    "fastboot",
-    "idevice",
-    "simctl",
-    "xcrun",
-    "flutter",
-    "xcodebuild",
-    "gradle",
-    "cnb.cool",
-    "wb-wecom",
-    "lark-cli",
-    "受保护真机",
-    "受保护测试机",
+    "sim-mgr", "adb", "hdc", "fastboot", "idevice", "simctl", "xcrun",
+    "flutter", "xcodebuild", "gradle", "cnb.cool", "wb-wecom", "lark-cli",
+    "htalk", "受保护真机", "受保护测试机",
 )
+FORBIDDEN_RUNTIME_TERMS: tuple[str, ...] = ("htalk",)
 
 # Shrink-only ratchet for domain/tool terms in `core/` (ZERO exemptions).
 # Any new domain/personal-tool term in `core/` fails CI immediately.
@@ -420,13 +409,16 @@ def check_core_business_terms(
     repo_root: Path,
     *,
     forbidden_terms: tuple[str, ...] = FORBIDDEN_CORE_BUSINESS_TERMS,
+    forbidden_runtime_terms: tuple[str, ...] = FORBIDDEN_RUNTIME_TERMS,
     legacy_terms: dict[str, dict[str, int]] | None = None,
 ) -> CheckResult:
-    """Verify `core/**/*.py` stays free of domain-specific / personal-tool hardcoded terms."""
+    """Verify `core/**/*.py` stays free of domain/tool terms and `runtime/**/*.py` stays free of `forbidden_runtime_terms`."""
     result = CheckResult(name="core-terms")
     effective_legacy = LEGACY_CORE_BUSINESS_TERMS if legacy_terms is None else legacy_terms
     patterns = _compile_term_patterns(forbidden_terms)
+    runtime_patterns = _compile_term_patterns(forbidden_runtime_terms)
     targets = _iter_core_python_files(repo_root)
+    runtime_targets = _iter_runtime_python_files(repo_root)
     seen_files = {rel for rel, _ in targets}
 
     legacy_files_checked = 0
@@ -436,11 +428,9 @@ def check_core_business_terms(
         except (OSError, UnicodeDecodeError) as exc:
             result.errors.append(f"{rel_path}: failed to read file for core-terms check: {exc}")
             continue
-
         allowed_map = effective_legacy.get(rel_path)
         if allowed_map is not None:
             legacy_files_checked += 1
-
         counts: dict[str, int] = {}
         first_line: dict[str, int] = {}
         for lineno, line in enumerate(text.splitlines(), 1):
@@ -449,9 +439,7 @@ def check_core_business_terms(
                 if matches:
                     counts[term_key] = counts.get(term_key, 0) + len(matches)
                     first_line.setdefault(term_key, lineno)
-
         _emit_tighten_warnings(result, rel_path, allowed_map, counts, "core-terms")
-
         for term_key, count in sorted(counts.items()):
             ceiling = (allowed_map or {}).get(term_key, 0)
             if count > ceiling:
@@ -464,32 +452,43 @@ def check_core_business_terms(
                 else:
                     result.errors.append(
                         f"{rel_path}:{lineno}: business/tool term `{term_key}` count {count} "
-                        f"exceeds legacy ratchet baseline {ceiling} (+{count - ceiling}); "
-                        "legacy terms are shrink-only"
+                        f"exceeds legacy ratchet baseline {ceiling} (+{count - ceiling}); legacy terms are shrink-only"
                     )
+
+    for rel_path, abs_path in runtime_targets:
+        try:
+            text = abs_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append(f"{rel_path}: failed to read file for runtime-terms check: {exc}")
+            continue
+        rt_counts: dict[str, int] = {}
+        rt_first_line: dict[str, int] = {}
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for term_key, pat in runtime_patterns:
+                matches = pat.findall(line)
+                if matches:
+                    rt_counts[term_key] = rt_counts.get(term_key, 0) + len(matches)
+                    rt_first_line.setdefault(term_key, lineno)
+        for term_key, count in sorted(rt_counts.items()):
+            result.errors.append(
+                f"{rel_path}:{rt_first_line[term_key]}: forbidden term `{term_key}` in `runtime/` ({count} occurrence(s))"
+            )
 
     for legacy_rel in sorted(effective_legacy):
         if legacy_rel not in seen_files:
-            result.warnings.append(
-                f"{legacy_rel}: stale legacy core-terms ratchet entry (file no longer exists)"
-            )
+            result.warnings.append(f"{legacy_rel}: stale legacy core-terms ratchet entry (file no longer exists)")
 
     if result.ok:
         result.detail = (
-            f"{len(targets)} core file(s) scanned against {len(patterns)} forbidden business/tool term(s) "
+            f"{len(targets)} core + {len(runtime_targets)} runtime file(s) scanned against "
+            f"{len(patterns)} core / {len(runtime_patterns)} runtime forbidden term(s) "
             f"({legacy_files_checked} legacy ratchet entry/entries intact)"
         )
     return result
 
 
 __all__ = [
-    "CORE_SCAN_GLOB",
-    "FORBIDDEN_CORE_BUSINESS_TERMS",
-    "FORBIDDEN_CORE_IMPORT_ROOTS",
-    "FORBIDDEN_RUNTIME_IMPORT_PREFIXES",
-    "LEGACY_CORE_BUSINESS_TERMS",
-    "LEGACY_LAYER_VIOLATIONS",
-    "RUNTIME_SCAN_GLOB",
-    "check_core_business_terms",
-    "check_layer_dependencies",
+    "CORE_SCAN_GLOB", "FORBIDDEN_CORE_BUSINESS_TERMS", "FORBIDDEN_CORE_IMPORT_ROOTS",
+    "FORBIDDEN_RUNTIME_IMPORT_PREFIXES", "FORBIDDEN_RUNTIME_TERMS", "LEGACY_CORE_BUSINESS_TERMS",
+    "LEGACY_LAYER_VIOLATIONS", "RUNTIME_SCAN_GLOB", "check_core_business_terms", "check_layer_dependencies",
 ]

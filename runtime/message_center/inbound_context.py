@@ -15,7 +15,7 @@ from core.utils import jdumps, jloads, now_ms
 
 from .models import (
     ERR_CHANNEL_NOT_FOUND, ERR_INVALID_MESSAGE, Binding, Channel, InboundEvent, ResolvedRoute,
-    extract_is_owner_flag, normalize_chat_type, normalize_inbound_attachments, sanitize_inbound_id,
+    normalize_chat_type, normalize_inbound_attachments, sanitize_inbound_id,
 )
 
 MAX_QUOTE_TEXT_LEN, MAX_LABEL_LEN, MAX_NOTES_LEN = 500, 80, 240
@@ -379,7 +379,8 @@ def prepare_inbound_event(event: InboundEvent) -> tuple[InboundEvent, str]:
         chat_type = conv_type
     elif chat_type == "group" and conv_type == "direct":
         conv_type = "group"
-    is_owner = extract_is_owner_flag(meta, explicit=event.is_owner, has_explicit=(event.is_owner is not None))
+    # Ownership is resolved authoritatively by `owner_resolver.resolve_channel_owner`; never trust inbound claims.
+    is_owner = False
     attachments = normalize_inbound_attachments(event.attachments if event.attachments else meta.get("attachments"))
     top_q_atts = [a for a in attachments if a.get("from_quote") is True]
     norm_quote = normalize_inbound_quote(event.quote if event.quote is not None else meta.get("quote"), fallback_attachments=top_q_atts or None)
@@ -415,7 +416,7 @@ def prepare_inbound_event(event: InboundEvent) -> tuple[InboundEvent, str]:
         event_type=event.event_type, account_id=event.account_id, explicit_lead=event.explicit_lead,
         timestamp_ms=event.timestamp_ms, metadata=meta, is_owner=is_owner, attachments=tuple(attachments),
         quote=norm_quote, conversation_label=norm_label, is_mention=norm_is_mention, trigger=norm_trigger,
-        sender_name=norm_sender_name,
+        sender_name=norm_sender_name, schema_version=event.schema_version,
     ), chat_type
 
 

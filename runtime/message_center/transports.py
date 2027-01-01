@@ -38,13 +38,10 @@ from .http_bridge import (
     match_http_bridge_route,
     resolve_default_http_bridge,
 )
-from .inbound_context import extract_inbound_trigger, normalize_inbound_quote, sanitize_conversation_label, sanitize_sender_name
-from .inbound_legacy_compat import parse_legacy_inbound_payload
-from .inbound_v1 import is_v1_inbound_payload, parse_card_action_payload, parse_v1_inbound_payload
+from .inbound_v1 import parse_card_action_payload, parse_v1_inbound_payload
 from .models import (
-    ERR_FORBIDDEN_ACTOR, ERR_INVALID_MESSAGE, ERR_PAYLOAD_TOO_LARGE, ERR_UNAUTHORIZED, MAX_FRAME_BYTES,
-    ActorContext, InboundEvent, extract_is_owner_flag, normalize_chat_type, normalize_inbound_attachments,
-    sanitize_inbound_id,
+    ERR_FORBIDDEN_ACTOR, ERR_PAYLOAD_TOO_LARGE, ERR_UNAUTHORIZED, MAX_FRAME_BYTES,
+    ActorContext,
 )
 from .store import get_channel
 
@@ -647,58 +644,8 @@ class MessageCenterTransportServer:
                     if req_cid != authed_channel_id:
                         await conn.send_frame({"v": 1, "ok": False, "requestId": req_id, "errorCode": ERR_UNAUTHORIZED})
                         continue
-                    ev = frame.get("event") if isinstance(frame.get("event"), dict) else {}
-                    content = ev.get("content") if isinstance(ev.get("content"), dict) else {}
-                    ev_meta = dict(ev.get("metadata")) if isinstance(ev.get("metadata"), dict) else {}
-                    if "op" in ev and "op" not in ev_meta:
-                        ev_meta["op"] = ev.get("op")
                     try:
-                        ev_sender = sanitize_inbound_id(ev.get("senderId") if "senderId" in ev else ev.get("from_userid"), field="senderId")
-                        ev_conv_explicit = sanitize_inbound_id(ev.get("conversationId"), field="conversationId")
-                        ev_chatid = sanitize_inbound_id(ev.get("chatId") if "chatId" in ev else ev.get("chatid"), field="chatId")
-                        ev_conv_type = normalize_chat_type(ev.get("conversationType"), field="conversationType")
-                        ev_chat_type = normalize_chat_type(ev.get("chatType") if "chatType" in ev else ev.get("chattype"), field="chatType")
-                        if ev_conv_type and ev_chat_type and (ev_conv_type == "group") != (ev_chat_type == "group"):
-                            raise KernelError(ERR_INVALID_MESSAGE, "Conflicting chatType and conversationType.")
-                        meta_chat_type = normalize_chat_type(ev_meta.get("chattype") if "chattype" in ev_meta else ev_meta.get("chatType"), field="chattype")
-                        eff_explicit_type = ev_chat_type or ev_conv_type
-                        if meta_chat_type and eff_explicit_type and (meta_chat_type == "group") != (eff_explicit_type == "group"):
-                            raise KernelError(ERR_INVALID_MESSAGE, "Conflicting metadata chattype and conversationType.")
-                        eff_conv_type = ev_chat_type or ev_conv_type or ("group" if (ev_chatid and ev_chatid != ev_sender) else "direct")
-                        if ev_chat_type:
-                            ev_meta["chattype"] = ev_chat_type
-                        if ev_chatid and "chatid" not in ev_meta:
-                            ev_meta["chatid"] = ev_chatid
-                        ev_is_owner = extract_is_owner_flag(ev, ev_meta)
-                        raw_att = ev.get("attachments") if "attachments" in ev else (content.get("attachments") if "attachments" in content else ev_meta.get("attachments"))
-                        ev_attachments = normalize_inbound_attachments(raw_att)
-                        ev_meta["is_owner"] = ev_is_owner
-                        ev_meta.pop("isOwner", None)
-                        if ev_sender:
-                            ev_meta["from_userid"] = ev_sender
-                        if ev_attachments:
-                            ev_meta["attachments"] = ev_attachments
-                        else:
-                            ev_meta.pop("attachments", None)
-                        raw_quote = ev.get("quote") if "quote" in ev else (content.get("quote") if "quote" in content else ev_meta.get("quote"))
-                        raw_label = ev.get("conversationLabel") if "conversationLabel" in ev else (ev.get("conversation_label") if "conversation_label" in ev else (ev_meta.get("conversationLabel") or ev_meta.get("conversation_label")))
-                        raw_sender_name = ev.get("senderName") if "senderName" in ev else (ev.get("sender_name") if "sender_name" in ev else (ev_meta.get("senderName") or ev_meta.get("sender_name")))
-                        ev_trigger, ev_is_mention = extract_inbound_trigger(ev, ev_meta)
-                        top_q_atts = [a for a in ev_attachments if a.get("from_quote") is True]
-                        inbound = InboundEvent(
-                            channel_id=authed_channel_id, external_message_id=sanitize_inbound_id(ev.get("externalMessageId"), field="externalMessageId"),
-                            conversation_id=ev_conv_explicit or ev_chatid or ev_sender, sender_id=ev_sender,
-                            text=str(content.get("text") if "text" in content else ev.get("text") or ""),
-                            sender_type=str(ev.get("senderType") or "human"), conversation_type=eff_conv_type,
-                            external_thread_id=sanitize_inbound_id(ev.get("externalThreadId"), field="externalThreadId") or None,
-                            reply_to_external_id=sanitize_inbound_id(ev.get("replyToExternalId"), field="replyToExternalId") or None,
-                            event_type=str(ev.get("eventType") or ev.get("event_type") or "message"),
-                            account_id=str(ev.get("accountId") or ev.get("account_id") or ""), timestamp_ms=ev.get("timestampMs"),
-                            metadata=ev_meta, is_owner=ev_is_owner, attachments=tuple(ev_attachments),
-                            quote=normalize_inbound_quote(raw_quote, fallback_attachments=top_q_atts or None),
-                            conversation_label=sanitize_conversation_label(raw_label),
-                            is_mention=ev_is_mention, trigger=ev_trigger, sender_name=sanitize_sender_name(raw_sender_name),
-                        )
+                        inbound = parse_v1_inbound_payload(frame.get("event"), authed_channel_id)
                         actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=authed_channel_id)
                         receipt = await self._run_blocking(self.center.ingest, actor, inbound)
                         await conn.send_frame({"v": 1, "ok": True, "op": "channel.ingest.ack", "requestId": req_id, **receipt.to_dict()})
@@ -832,12 +779,8 @@ class MessageCenterTransportServer:
             try:
                 if route_kind == "card_action":
                     event = parse_card_action_payload(payload, channel_id)
-                elif is_v1_inbound_payload(payload):
-                    event = parse_v1_inbound_payload(payload, channel_id)
                 else:
-                    event = parse_legacy_inbound_payload(
-                        payload, channel_id, allowed_chat_types=cfg.allowed_chat_types, default_source=cfg.default_source,
-                    )
+                    event = parse_v1_inbound_payload(payload, channel_id)
                 actor = ActorContext(actor_type="channel_gateway", authenticated=True, channel_id=channel_id)
                 receipt = await self._run_blocking(self.center.ingest, actor, event)
             except KernelError as exc:
