@@ -18,6 +18,11 @@ from .store_runs import append_outbox_event, check_remaining_teardown_leases, ge
 from .task_dedup import RECENT_TITLE_DEDUP_WINDOW_MS, claim_planned_shell, find_duplicate_or_claimable_task
 from .task_state import TERMINAL_TASK_STATES, normalize_state_note, normalize_task_state, validate_task_transition
 from .task_titles import normalize_short_title
+from .task_tree import (
+    assert_no_open_children_for_done, handle_cancel_with_children_in_tx, handle_reopen_ancestors_in_tx,
+    next_sort_order, notify_parent_on_child_terminal_in_tx, promote_planned_ancestors_in_tx,
+    validate_parent_assignment,
+)
 from .utils import TASK_TYPES, jdumps, jloads, normalize_ext_ref, now_ms
 from .verification import enforce_completion_gate
 
@@ -25,6 +30,8 @@ __all__ = [
     "RECENT_TITLE_DEDUP_WINDOW_MS", "apply_evidence_to_task", "archive_done_tasks",
     "archive_task", "complete_task", "create_task", "row_to_task", "update_task",
 ]
+
+_UNSET = object()
 
 _UPDATABLE_COLS: dict[str, str] = {
     "code": "code", "title": "title", "short_title": "short_title", "agent_id": "agent_id",
@@ -46,11 +53,15 @@ def _check_expected_version(row: sqlite3.Row, task_id: str, cur_state: str, expe
 
 
 def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
-    """Serialize a v12 `tasks` row with authoritative 6-state fields only."""
+    """Serialize a v13 `tasks` row with authoritative 6-state and tree fields."""
     state = normalize_task_state(row["state"])
     archived_at_ms = row["archived_at_ms"]
+    keys = row.keys()
     return {
-        "id": row["id"], "lead_name": row["lead_name"], "code": row["code"], "title": row["title"],
+        "id": row["id"], "lead_name": row["lead_name"],
+        "parent_id": row["parent_id"] if "parent_id" in keys else None,
+        "sort_order": int(row["sort_order"] or 0) if "sort_order" in keys else 0,
+        "code": row["code"], "title": row["title"],
         "short_title": str(row["short_title"] or ""),
         "state": state, "state_note": str(row["state_note"] or ""),
         "version": int(row["version"] or 1),
@@ -108,6 +119,7 @@ def apply_evidence_to_task(
             ts_ms=ts, bump=False,
         )
         append_outbox_event(conn, entity_type="task", entity_id=task_id, op="updated", payload={"taskId": task_id, "state": "working", "verificationLevel": verification_level}, created_at_ms=ts)
+        promote_planned_ancestors_in_tx(conn, home, task_id, ts, project=True)
         schedule_projection(conn, home, lead)
         return True
     conn.execute(
@@ -120,7 +132,8 @@ def apply_evidence_to_task(
 
 def create_task(
     conn: sqlite3.Connection, home: str | Path, lead_name: str, title: str, *,
-    task_id: str | None = None, code: str = "", short_title: str = "",
+    task_id: str | None = None, parent_id: str | None = None, sort_order: int | None = None,
+    code: str = "", short_title: str = "",
     state: str | None = None, state_note: str = "", archived_at_ms: int | None = None,
     task_type: str = "general", verification_level: str = "UNVERIFIED",
     current_run_id: str = "", revision: str = "", ext_ref: str | None = None,
@@ -155,11 +168,13 @@ def create_task(
     eff_source = started_source if started_at_ms is None else (started_source if started_source != "unknown" else "explicit")
     lead = lead_name.strip()
     clean_code, clean_rev = str(code or "").strip(), str(revision or "").strip()
+    clean_parent = str(parent_id).strip() if (parent_id is not None and str(parent_id).strip()) else None
 
     with tx(conn):
         if not allow_duplicate and eff_state not in TERMINAL_TASK_STATES:
             dup = find_duplicate_or_claimable_task(
                 conn, lead, clean_code, clean_title, norm_ref, (task_id or "").strip(), eff_state, ts,
+                parent_id=clean_parent,
             )
             if dup is not None:
                 dup_row, dup_reason, should_claim = dup
@@ -176,20 +191,24 @@ def create_task(
                     )
                     if was_claimed:
                         existing["claimed"] = True
+                        if existing.get("state") == "working":
+                            promote_planned_ancestors_in_tx(conn, home, str(existing["id"]), ts, project=project)
                 else:
                     existing = row_to_task(dup_row)
                 existing["deduped"] = True
                 existing["dedupReason"] = dup_reason
                 return existing
+        parent_info = validate_parent_assignment(conn, tid, clean_parent) if clean_parent else {"split_warning": ""}
+        eff_sort = int(sort_order) if sort_order is not None else (next_sort_order(conn, clean_parent) if clean_parent else 0)
         conn.execute(
             "INSERT INTO tasks ("
-            "id, lead_name, code, title, short_title, state, state_note, version, archived_at_ms, "
+            "id, lead_name, parent_id, sort_order, code, title, short_title, state, state_note, version, archived_at_ms, "
             "task_type, verification_level, current_run_id, revision, "
             "ext_ref, agent_id, model_tier, summary_path, depends_on_json, "
             "raw_text, started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                tid, lead, clean_code, clean_title, clean_short_title, eff_state, eff_note, eff_archived,
+                tid, lead, clean_parent, eff_sort, clean_code, clean_title, clean_short_title, eff_state, eff_note, eff_archived,
                 clean_type, str(verification_level or "UNVERIFIED").strip(), str(current_run_id or "").strip(),
                 clean_rev, norm_ref or None, str(agent_id or "").strip(), str(model_tier or "").strip(),
                 str(summary_path or "").strip(), jdumps(clean_deps),
@@ -197,20 +216,26 @@ def create_task(
                 ts if eff_state in TERMINAL_TASK_STATES else None,
             ),
         )
+        if clean_parent and eff_state == "working":
+            promote_planned_ancestors_in_tx(conn, home, tid, ts, project=project)
         _emit_task_mutation(
             conn, home, lead, tid, "created",
-            {"leadName": lead, "code": clean_code, "title": clean_title, "shortTitle": clean_short_title, "taskType": clean_type, "state": eff_state, "version": 1},
+            {"leadName": lead, "parentId": clean_parent, "sortOrder": eff_sort, "code": clean_code, "title": clean_title, "shortTitle": clean_short_title, "taskType": clean_type, "state": eff_state, "version": 1},
             ts, expected_revision=clean_rev, bump=bump, project=project,
         )
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
-    return row_to_task(row)
+    out = row_to_task(row)
+    if parent_info.get("split_warning"):
+        out["splitWarning"] = parent_info["split_warning"]
+    return out
 
 
 def update_task(
     conn: sqlite3.Connection, home: str | Path, task_id: str, *,
     state: str | None = None, state_note: str | None = None,
-    expected_version: int | None = None, reopen: bool = False,
-    allow_system_transition: bool = False, lease_epoch: int | None = None,
+    parent_id: Any = _UNSET, sort_order: int | None = None,
+    expected_version: int | None = None, reopen: bool = False, reopen_ancestors: bool = False,
+    cascade: bool = False, allow_system_transition: bool = False, lease_epoch: int | None = None,
     project: bool = True, **fields: Any,
 ) -> dict[str, Any] | None:
     """Update a task with strict 6-state validation, optimistic `expected_version`, and `version + 1`."""
@@ -260,9 +285,31 @@ def update_task(
                 details={"taskId": task_id, "state": "waiting"},
             )
         is_reopen = cur_state == "done" and next_state == "working"
+        cur_parent = str(row["parent_id"]).strip() if row["parent_id"] else None
+        parent_changed = False
+        new_parent = cur_parent
+        if parent_id is not _UNSET:
+            new_parent = str(parent_id).strip() if (parent_id is not None and str(parent_id).strip()) else None
+            if new_parent != cur_parent:
+                validate_parent_assignment(conn, task_id, new_parent)
+                parent_changed = True
+        reopened_ancestors = (
+            handle_reopen_ancestors_in_tx(conn, home, task_id, ts, parent_id=new_parent, reopen_ancestors=reopen_ancestors, project=project)
+            if is_reopen else []
+        )
+        cascade_canceled = (
+            handle_cancel_with_children_in_tx(conn, home, row, ts, cascade=cascade, project=project)
+            if (next_state == "canceled" and cur_state != "canceled") else []
+        )
 
         sets = ["state = ?", "version = version + 1", "updated_at_ms = ?"]
         vals: list[Any] = [next_state, ts]
+        if parent_changed:
+            sets.append("parent_id = ?"); vals.append(new_parent)
+            if sort_order is None and new_parent is not None:
+                sets.append("sort_order = ?"); vals.append(next_sort_order(conn, new_parent))
+        if sort_order is not None:
+            sets.append("sort_order = ?"); vals.append(int(sort_order))
         if state_note is not None or eff_note != cur_note:
             sets.append("state_note = ?"); vals.append(eff_note)
         for key, col in _UPDATABLE_COLS.items():
@@ -280,11 +327,16 @@ def update_task(
         conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
         if next_state == "canceled" and cur_state != "canceled":
             cascade_cancel_task_decisions(conn, task_id, ts)
+        if next_state == "working" and (cur_state != "working" or parent_changed):
+            promote_planned_ancestors_in_tx(conn, home, task_id, ts, project=project)
         updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if next_state == "canceled" and cur_state != "canceled":
+            notify_parent_on_child_terminal_in_tx(conn, home, updated, ts)
         _emit_task_mutation(
             conn, home, row["lead_name"], task_id, "updated",
             {
-                "leadName": updated["lead_name"], "code": updated["code"], "title": updated["title"],
+                "leadName": updated["lead_name"], "parentId": updated["parent_id"], "sortOrder": int(updated["sort_order"] or 0),
+                "code": updated["code"], "title": updated["title"],
                 "shortTitle": str(updated["short_title"] or ""),
                 "state": next_state, "version": int(updated["version"] or 1),
                 "taskType": updated["task_type"],
@@ -293,14 +345,19 @@ def update_task(
             },
             ts, epoch=int(lease_epoch or 0), expected_revision=str(updated["revision"] or ""), project=project,
         )
-    return row_to_task(updated)
+    out = row_to_task(updated)
+    if reopened_ancestors:
+        out["reopenedAncestors"] = reopened_ancestors
+    if cascade_canceled:
+        out["cascadeCanceled"] = cascade_canceled
+    return out
 
 
 def complete_task(
     conn: sqlite3.Connection, home: str | Path, task_id: str, *,
     state: str = "done", state_note: str | None = None,
     expected_version: int | None = None, current_revision: str = "",
-    force: bool = False, lease_epoch: int | None = None, project: bool = True,
+    force: bool = False, cascade: bool = False, lease_epoch: int | None = None, project: bool = True,
 ) -> dict[str, Any] | None:
     """Complete (`done`) or cancel (`canceled`) a task through strict 6-state & evidence gates."""
     target_state = normalize_task_state(state, default="done")
@@ -319,8 +376,13 @@ def complete_task(
         cur_state = normalize_task_state(row["state"])
         _check_expected_version(row, task_id, cur_state, expected_version)
         if target_state == "done":
+            assert_no_open_children_for_done(conn, task_id)
             assert_no_pending_decisions_for_task(conn, task_id)
         validate_task_transition(cur_state, target_state, allow_complete=True, task_id=task_id)
+        cascade_canceled = (
+            handle_cancel_with_children_in_tx(conn, home, row, ts, cascade=cascade, project=project)
+            if (target_state == "canceled" and cur_state != "canceled") else []
+        )
 
         next_level = str(row["verification_level"] or "UNVERIFIED")
         eff_rev = str(current_revision or "").strip() or str(row["revision"] or "")
@@ -341,7 +403,12 @@ def complete_task(
         if task_lease is not None and int(task_lease["expires_at_ms"]) > ts:
             release_lease(conn, home, "task", task_id, epoch=lease_epoch, force=(lease_epoch is None), now_ms_val=ts)
         remaining_leases, teardown_warning = check_remaining_teardown_leases(conn, str(row["lead_name"] or ""), now_ms_val=ts)
-        updated_dict = row_to_task(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+        updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if cur_state not in TERMINAL_TASK_STATES:
+            notify_parent_on_child_terminal_in_tx(conn, home, updated_row, ts)
+        updated_dict = row_to_task(updated_row)
+        if cascade_canceled:
+            updated_dict["cascadeCanceled"] = cascade_canceled
         if remaining_leases:
             updated_dict["remainingLeases"] = remaining_leases
             updated_dict["teardownWarning"] = teardown_warning

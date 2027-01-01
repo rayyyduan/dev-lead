@@ -65,7 +65,10 @@ def _set_task_state_in_tx(conn: sqlite3.Connection, task_row: sqlite3.Row, next_
     return upd
 
 
-def resume_bound_task_in_tx(conn: sqlite3.Connection, task_id: str, ts: int, *, target_state: str = "working") -> tuple[str, sqlite3.Row | None, bool]:
+def resume_bound_task_in_tx(
+    conn: sqlite3.Connection, task_id: str, ts: int, *,
+    target_state: str = "working", home: str | Path | None = None, project: bool = True,
+) -> tuple[str, sqlite3.Row | None, bool]:
     """Move a `needs_you` task to `target_state` (`working`/`canceled`) once zero pending decisions remain."""
     tid = str(task_id or "").strip()
     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone() if tid else None
@@ -78,7 +81,11 @@ def resume_bound_task_in_tx(conn: sqlite3.Connection, task_id: str, ts: int, *, 
     if norm_t not in ("working", "canceled"):
         raise KernelError(ERROR_INVALID_ARGS, f"Unsupported post-decision target task state: {target_state!r}")
     validate_task_transition("needs_you", norm_t, allow_system_transition=True, task_id=tid)
-    return prev, _set_task_state_in_tx(conn, row, norm_t, ts), True
+    updated = _set_task_state_in_tx(conn, row, norm_t, ts)
+    if norm_t == "working" and home is not None:
+        from .task_tree import promote_planned_ancestors_in_tx
+        promote_planned_ancestors_in_tx(conn, home, tid, ts, project=project)
+    return prev, updated, True
 
 
 def open_bound_decision(
@@ -196,7 +203,7 @@ def submit_and_resolve_decision(
         prev_t, task_after, t_moved = "", None, False
         if resolve:
             conn.execute("UPDATE decisions SET status = 'resolved', resolved_option = ?, resolved_note = ?, resolved_at_ms = ?, snoozed_until_ms = NULL, snooze_duration = '', pending_ack_json = NULL, version = ?, delivery_state = ?, updated_at_ms = ? WHERE id = ?", (opt, clean_note, ref_ms, next_ver, init_state, ref_ms, row["id"]))
-            prev_t, task_after, t_moved = resume_bound_task_in_tx(conn, btid, ref_ms, target_state=target_task_state)
+            prev_t, task_after, t_moved = resume_bound_task_in_tx(conn, btid, ref_ms, target_state=target_task_state, home=home, project=project)
             append_outbox_event(conn, entity_type="decision", entity_id=str(row["id"]), op="resolved", payload={"leadName": row["lead_name"], "decisionId": row["decision_id"], "key": dec_key, "taskId": btid, "status": "resolved", "version": next_ver, "resolvedOption": opt, "resolvedNote": clean_note}, created_at_ms=ref_ms)
         else:
             ack = {"sentAtMs": ref_ms, "expiresAtMs": ref_ms + PENDING_ACK_TTL_MS, "delivery": del_mode, "deliveryId": del_id, "requestId": req_id, "undoUntilMs": undo_until, "selectedOption": opt, "note": clean_note, "owner": str(owner or "").strip(), "harness": norm_h}
@@ -307,7 +314,7 @@ def resolve_bound_decision(
         conn.execute("UPDATE decisions SET status = ?, resolved_option = ?, resolved_note = ?, resolved_at_ms = ?, snoozed_until_ms = NULL, snooze_duration = '', pending_ack_json = NULL, delivery_state = ?, version = version + 1, updated_at_ms = ? WHERE id = ?", (norm_st, opt, clean_note, ts, next_del, ts, row["id"]))
         conn.execute("UPDATE decision_deliveries SET state = ?, claim_expires_at_ms = NULL, updated_at_ms = ? WHERE decision_uuid = ? AND state IN ('queued', 'claimed', 'executing')", (next_del, ts, row["id"]))
         _consume_compat_inbox_for_decision(conn, row["lead_name"], row["decision_id"], ts)
-        task_after = resume_bound_task_in_tx(conn, btid, ts, target_state=target_task_state)[1] if btid else None
+        task_after = resume_bound_task_in_tx(conn, btid, ts, target_state=target_task_state, home=home, project=project)[1] if btid else None
         upd = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
         append_outbox_event(conn, entity_type="decision", entity_id=str(row["id"]), op=norm_st, payload={"leadName": upd["lead_name"], "decisionId": upd["decision_id"], "key": dec_key, "taskId": btid, "title": upd["title"], "status": upd["status"], "version": int(upd["version"] or 1), "deliveryState": upd["delivery_state"], "resolvedOption": upd["resolved_option"], "resolvedNote": upd["resolved_note"]}, created_at_ms=ts)
         bump_rev(conn, home)

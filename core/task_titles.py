@@ -245,12 +245,14 @@ def build_unified_instance_tasks(
     scanned_summaries: list[dict[str, Any]],
     *,
     pending_dec_by_task: dict[str, str] | None = None,
+    subtree_stats: dict[str, dict[str, Any]] | None = None,
     terminal_limit: int = 5,
     orphan_limit: int = 4,
 ) -> dict[str, Any]:
     """Build task-centric overview `tasks[]`, `completedTaskCount`, and `orphanSummaries[]`."""
     health_by_id = {str(h.get("id") or ""): h for h in health_tasks if h.get("id")}
     dec_map = pending_dec_by_task or {}
+    stats_map = subtree_stats or {}
     completed_count = sum(1 for t in all_tasks if _resolve_authoritative_state(t) == "done")
 
     active_rows = [t for t in all_tasks if _resolve_authoritative_state(t) not in TERMINAL_TASK_STATES]
@@ -331,6 +333,9 @@ def build_unified_instance_tasks(
         tasks_out.append({
             "id": tid,
             "taskId": task_id,
+            "parentId": task.get("parent_id"),
+            "sortOrder": int(task.get("sort_order") or 0),
+            "childStats": stats_map.get(tid),
             "title": display_title,
             "fullTitle": full_title,
             "state": state,

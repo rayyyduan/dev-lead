@@ -176,8 +176,8 @@ class TestSchemaV12(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_v11_to_v12_rebuild_backup_lossless_data_fk_preservation_and_active_ext_ref(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 12)
-        self.assertEqual(MIN_READER_SCHEMA_VERSION, 12)
+        self.assertGreaterEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
 
         ts = 1_780_000_000_000
         db_path = self.home / DB_FILENAME
@@ -185,16 +185,16 @@ class TestSchemaV12(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 12)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertEqual(int(conn.execute("PRAGMA foreign_keys").fetchone()[0]), 1)
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(
                 conn.execute("SELECT value FROM meta_kv WHERE key = 'schema_version'").fetchone()["value"],
-                "12",
+                str(SCHEMA_VERSION),
             )
             self.assertEqual(
                 conn.execute("SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'").fetchone()["value"],
-                "12",
+                str(MIN_READER_SCHEMA_VERSION),
             )
 
             # 0600 `.bak-v11` hot backup preserved at v11 with all legacy columns intact
@@ -210,11 +210,11 @@ class TestSchemaV12(unittest.TestCase):
             finally:
                 bak_conn.close()
 
-            # Upgraded v12 `tasks` table physically has ZERO legacy columns and exact clean v12 schema
+            # Upgraded `tasks` table physically has ZERO legacy columns and includes all v12 columns
             v12_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             for legacy_col in V12_LEGACY_TASK_COLUMNS:
                 self.assertNotIn(legacy_col, v12_cols, f"legacy column {legacy_col} still exists!")
-            self.assertEqual(v12_cols, set(_V12_REQUIRED_TASK_COLUMNS))
+            self.assertTrue(_V12_REQUIRED_TASK_COLUMNS.issubset(v12_cols))
 
             # All 7 tasks migrated 100% losslessly with exact state/note/version/archive/depends/ext_ref
             all_tasks = list_tasks(conn, "lead-v11")
@@ -271,8 +271,8 @@ class TestSchemaV12(unittest.TestCase):
         for old_ver in (1, 11):
             with self.assertRaises(SchemaVersionError) as ctx:
                 open_db(self.home, kernel_schema_version=old_ver)
-            self.assertEqual(ctx.exception.db_version, 12)
-            self.assertEqual(ctx.exception.min_reader_version, 12)
+            self.assertEqual(ctx.exception.db_version, SCHEMA_VERSION)
+            self.assertEqual(ctx.exception.min_reader_version, MIN_READER_SCHEMA_VERSION)
             self.assertEqual(ctx.exception.kernel_version, old_ver)
 
         # Rewinding user_version to 11 and reopening is idempotent and preserves all rows
@@ -283,7 +283,7 @@ class TestSchemaV12(unittest.TestCase):
             raw.close()
         conn2 = open_db(self.home)
         try:
-            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 12)
+            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertEqual(len(list_tasks(conn2, "lead-v11")), 9)
             self.assertIsNotNone(get_run(conn2, "run-keep-1"))
         finally:
@@ -292,7 +292,7 @@ class TestSchemaV12(unittest.TestCase):
     def test_fresh_v12_db_and_removed_legacy_cli_aliases_fail_cleanly(self) -> None:
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 12)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertFalse((self.home / f"{DB_FILENAME}.bak-v0").exists())
             cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             self.assertTrue(set(V12_LEGACY_TASK_COLUMNS).isdisjoint(cols))

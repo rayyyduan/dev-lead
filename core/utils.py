@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 KERNEL_VERSION = "0.0.1"
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MIN_READER_SCHEMA_VERSION = SCHEMA_VERSION
 DB_FILENAME = "dev-lead.db"
 REV_FILENAME = ".rev"

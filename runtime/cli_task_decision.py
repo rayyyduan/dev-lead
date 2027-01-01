@@ -14,9 +14,9 @@ from core.decision_binding import open_bound_decision, resolve_bound_decision
 from core.errors import ERROR_NOT_FOUND, KernelError
 from core.schema import open_db
 from core.store import (
-    ACTIVE_TASK_STATES, archive_task, complete_task, create_task, delete_decision,
-    delete_task, get_instance, get_task, list_decisions, list_tasks,
-    update_decision, update_task,
+    ACTIVE_TASK_STATES, archive_task, complete_task, compute_subtree_stats, create_task, delete_decision,
+    delete_task, get_instance, get_task, get_task_breadcrumb, get_task_tree, get_task_tree_config,
+    list_decisions, list_tasks, set_task_tree_config, update_decision, update_task,
 )
 from core.utils import parse_timestamp_ms
 from core.verification import build_task_receipt, compute_workspace_revision
@@ -38,47 +38,74 @@ def _split_csv(items: list[str] | None) -> list[str]:
 
 
 def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    """Execute `task <create|update|complete|deliver|archive|delete|get|list|receipt>` CLI subcommands."""
+    """Execute `task <create|update|complete|deliver|archive|delete|get|list|receipt|tree|config>` CLI subcommands."""
     conn = open_db(home)
     try:
         act = args.action
+        tid = (getattr(args, "task_id", "") or getattr(args, "target_id", "") or "").strip()
+        if act == "config":
+            cfg = set_task_tree_config(
+                conn,
+                max_task_depth=getattr(args, "max_task_depth", None),
+                max_direct_children=getattr(args, "max_direct_children", None),
+                max_tree_nodes=getattr(args, "max_tree_nodes", None),
+            )
+            return {"ok": True, "config": cfg}
+        if act == "tree":
+            tree = get_task_tree(conn, tid, compact=not bool(getattr(args, "full", False)))
+            return {"ok": tree is not None, "tree": tree, "breadcrumb": get_task_breadcrumb(conn, tid) if tree else []}
         if act == "list":
             raw_state = str(getattr(args, "state", None) or "").strip()
+            roots_only = bool(getattr(args, "roots_only", False))
+            parent_filter = getattr(args, "parent_id", None)
             if raw_state:
-                tasks = list_tasks(conn, args.lead or None, state=raw_state)
+                tasks = list_tasks(conn, args.lead or None, state=raw_state, parent_id=parent_filter, roots_only=roots_only)
             elif getattr(args, "all", False):
-                tasks = list_tasks(conn, args.lead or None)
+                tasks = list_tasks(conn, args.lead or None, parent_id=parent_filter, roots_only=roots_only)
             else:
-                tasks = list_tasks(conn, args.lead or None, state=ACTIVE_TASK_STATES)
-            return {"ok": True, "tasks": tasks if getattr(args, "full", False) else compact_tasks_view(tasks, include_lead=not bool((args.lead or "").strip()))}
+                tasks = list_tasks(conn, args.lead or None, state=ACTIVE_TASK_STATES, parent_id=parent_filter, roots_only=roots_only)
+            stats_by_id = compute_subtree_stats(conn, [str(t["id"]) for t in tasks]) if tasks else {}
+            if getattr(args, "full", False):
+                full_tasks = [({**t, "child_stats": stats_by_id[t["id"]]} if t["id"] in stats_by_id else t) for t in tasks]
+                return {"ok": True, "tasks": full_tasks}
+            return {
+                "ok": True,
+                "tasks": compact_tasks_view(
+                    tasks, include_lead=not bool((args.lead or "").strip()), stats_by_id=stats_by_id,
+                ),
+            }
         if act == "get":
-            task = get_task(conn, args.task_id)
+            task = get_task(conn, tid)
             return {"ok": task is not None, "task": task}
         if act == "delete":
-            return {"ok": True, "deleted": delete_task(conn, home, args.task_id)}
+            return {"ok": True, "deleted": delete_task(conn, home, tid)}
         if act == "receipt":
             cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
-            return build_task_receipt(conn, args.task_id, current_revision=cur_rev)
+            return build_task_receipt(conn, tid, current_revision=cur_rev)
         if act == "archive":
-            task = archive_task(conn, home, args.task_id, expected_version=getattr(args, "expected_version", None))
+            task = archive_task(conn, home, tid, expected_version=getattr(args, "expected_version", None))
             return {"ok": task is not None, "task": task}
         if act in ("complete", "deliver"):
             cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
             task = complete_task(
-                conn, home, args.task_id,
+                conn, home, tid,
                 state=getattr(args, "state", None) or "done", state_note=getattr(args, "state_note", None),
                 expected_version=getattr(args, "expected_version", None),
-                current_revision=cur_rev, force=bool(args.force), lease_epoch=args.lease_epoch,
+                current_revision=cur_rev, force=bool(args.force), cascade=bool(getattr(args, "cascade", False)),
+                lease_epoch=args.lease_epoch,
             )
             out: dict[str, Any] = {"ok": task is not None, "task": task}
             if task and task.get("remainingLeases"):
                 out["remainingLeases"], out["teardownWarning"] = task["remainingLeases"], task.get("teardownWarning", "")
+            if task and task.get("cascadeCanceled"):
+                out["cascadeCanceled"] = task["cascadeCanceled"]
             return out
         started_ms = parse_timestamp_ms(args.started_at) if args.started_at else None
         if act == "create":
             task = create_task(
-                conn, home, args.lead, args.title, task_id=args.task_id or None, code=args.code or "",
-                short_title=args.short_title or "", state=getattr(args, "state", None),
+                conn, home, args.lead, args.title, task_id=tid or None,
+                parent_id=getattr(args, "parent_id", None), sort_order=getattr(args, "sort_order", None),
+                code=args.code or "", short_title=args.short_title or "", state=getattr(args, "state", None),
                 state_note=getattr(args, "state_note", None) or "",
                 task_type=args.task_type or "general",
                 revision=(args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else ""),
@@ -92,16 +119,24 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 out_create["dedupReason"] = task.get("dedupReason", "")
             if task.get("claimed"):
                 out_create["claimed"] = True
+            if task.get("splitWarning"):
+                out_create["splitWarning"] = task["splitWarning"]
             return out_create
         fields = {k: v for k in ("code", "title", "short_title", "task_type", "revision", "agent_id", "model_tier", "summary_path", "ext_ref") if (v := getattr(args, k, None)) is not None}
         if args.depends_on is not None:
             fields["depends_on"] = _split_csv(args.depends_on)
         if started_ms is not None:
             fields["started_at_ms"] = started_ms
+        if getattr(args, "parent_id", None) is not None:
+            fields["parent_id"] = args.parent_id
+        if getattr(args, "sort_order", None) is not None:
+            fields["sort_order"] = args.sort_order
         task = update_task(
-            conn, home, args.task_id, state=getattr(args, "state", None),
+            conn, home, tid, state=getattr(args, "state", None),
             state_note=getattr(args, "state_note", None), expected_version=getattr(args, "expected_version", None),
-            reopen=bool(getattr(args, "reopen", False)), lease_epoch=args.lease_epoch, **fields,
+            reopen=bool(getattr(args, "reopen", False)),
+            reopen_ancestors=bool(getattr(args, "reopen_ancestors", False)),
+            cascade=bool(getattr(args, "cascade", False)), lease_epoch=args.lease_epoch, **fields,
         )
         return {"ok": task is not None, "task": task}
     finally:
@@ -153,13 +188,17 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     ext_ref = str(args.get("ext_ref") or "").strip() or None
     agent_id, model_tier, summary_path = str(args.get("agent_id") or "").strip(), str(args.get("model_tier") or "").strip(), str(args.get("summary_path") or "").strip()
     cwd, started_at = str(args.get("cwd") or "").strip(), str(args.get("started_at") or "").strip()
+    parent_id = str(args.get("parent_id") or "").strip() or None
+    sort_order = int(args["sort_order"]) if args.get("sort_order") is not None else None
     allow_duplicate = bool(args.get("allow_duplicate", False))
     depends_on = [str(d).strip() for d in (args.get("depends_on") or []) if str(d).strip()]
 
     cli_args = ["task", "create", "--lead", lead, "--title", title, "--type", task_type]
-    for flag, val in (("--code", code), ("--short-title", short_title), ("--state", state or ""), ("--state-note", state_note), ("--ext-ref", ext_ref or ""), ("--agent-id", agent_id), ("--model-tier", model_tier), ("--summary-path", summary_path), ("--cwd", cwd), ("--started-at", started_at)):
+    for flag, val in (("--parent-id", parent_id or ""), ("--code", code), ("--short-title", short_title), ("--state", state or ""), ("--state-note", state_note), ("--ext-ref", ext_ref or ""), ("--agent-id", agent_id), ("--model-tier", model_tier), ("--summary-path", summary_path), ("--cwd", cwd), ("--started-at", started_at)):
         if val:
             cli_args.extend([flag, val])
+    if sort_order is not None:
+        cli_args.extend(["--sort-order", str(sort_order)])
     if allow_duplicate:
         cli_args.append("--allow-duplicate")
     for dep in depends_on:
@@ -170,13 +209,15 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
         try:
             if get_instance(conn, lead) is None:
                 raise KernelError(ERROR_NOT_FOUND, f"Instance not found: {lead}")
-            task = create_task(conn, server.home, lead, title, code=code, short_title=short_title, state=state, state_note=state_note, task_type=task_type, revision=compute_workspace_revision(cwd) if cwd else "", ext_ref=ext_ref, agent_id=agent_id, model_tier=model_tier, summary_path=summary_path, depends_on=depends_on, started_at_ms=parse_timestamp_ms(started_at) if started_at else None, allow_duplicate=allow_duplicate)
+            task = create_task(conn, server.home, lead, title, parent_id=parent_id, sort_order=sort_order, code=code, short_title=short_title, state=state, state_note=state_note, task_type=task_type, revision=compute_workspace_revision(cwd) if cwd else "", ext_ref=ext_ref, agent_id=agent_id, model_tier=model_tier, summary_path=summary_path, depends_on=depends_on, started_at_ms=parse_timestamp_ms(started_at) if started_at else None, allow_duplicate=allow_duplicate)
             out: dict[str, Any] = {"ok": True, "task": task}
             if task.get("deduped"):
                 out["deduped"] = True
                 out["dedupReason"] = task.get("dedupReason", "")
             if task.get("claimed"):
                 out["claimed"] = True
+            if task.get("splitWarning"):
+                out["splitWarning"] = task["splitWarning"]
             return out
         finally:
             conn.close()
@@ -187,10 +228,13 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
 def mcp_task_update(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     task_id = str(args["task_id"]).strip()
     cli_args, fields = ["task", "update", "--task-id", task_id], {}
-    for key, flag in (("code", "--code"), ("title", "--title"), ("short_title", "--short-title"), ("state", "--state"), ("state_note", "--state-note"), ("task_type", "--type"), ("revision", "--revision"), ("agent_id", "--agent-id"), ("model_tier", "--model-tier"), ("summary_path", "--summary-path"), ("ext_ref", "--ext-ref")):
+    for key, flag in (("parent_id", "--parent-id"), ("code", "--code"), ("title", "--title"), ("short_title", "--short-title"), ("state", "--state"), ("state_note", "--state-note"), ("task_type", "--type"), ("revision", "--revision"), ("agent_id", "--agent-id"), ("model_tier", "--model-tier"), ("summary_path", "--summary-path"), ("ext_ref", "--ext-ref")):
         if key in args and args[key] is not None:
             fields[key] = args[key]
             cli_args.extend([flag, str(args[key])])
+    if args.get("sort_order") is not None:
+        fields["sort_order"] = int(args["sort_order"])
+        cli_args.extend(["--sort-order", str(int(args["sort_order"]))])
     if args.get("depends_on") is not None:
         fields["depends_on"] = [str(d).strip() for d in args["depends_on"] if str(d).strip()]
         for dep in fields["depends_on"]:
@@ -201,6 +245,12 @@ def mcp_task_update(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     if args.get("reopen"):
         fields["reopen"] = True
         cli_args.append("--reopen")
+    if args.get("reopen_ancestors"):
+        fields["reopen_ancestors"] = True
+        cli_args.append("--reopen-ancestors")
+    if args.get("cascade"):
+        fields["cascade"] = True
+        cli_args.append("--cascade")
     lease_epoch = args.get("lease_epoch")
     if lease_epoch is not None:
         cli_args.extend(["--lease-epoch", str(int(lease_epoch))])
@@ -226,7 +276,10 @@ def mcp_task_complete(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     state = str(args.get("state") or "done").strip()
     state_note = str(args["state_note"]).strip() if args.get("state_note") is not None else None
     expected_version = int(args["expected_version"]) if args.get("expected_version") is not None else None
-    cwd, revision, force, lease_epoch = str(args.get("cwd") or "").strip(), str(args.get("revision") or "").strip(), bool(args.get("force", False)), args.get("lease_epoch")
+    cwd, revision, force, cascade, lease_epoch = (
+        str(args.get("cwd") or "").strip(), str(args.get("revision") or "").strip(),
+        bool(args.get("force", False)), bool(args.get("cascade", False)), args.get("lease_epoch"),
+    )
 
     cli_args = ["task", "complete", "--task-id", task_id, "--state", state]
     for flag, val in (("--cwd", cwd), ("--revision", revision)):
@@ -238,6 +291,8 @@ def mcp_task_complete(server: Any, args: dict[str, Any]) -> dict[str, Any]:
         cli_args.extend(["--expected-version", str(expected_version)])
     if force:
         cli_args.append("--force")
+    if cascade:
+        cli_args.append("--cascade")
     if lease_epoch is not None:
         cli_args.extend(["--lease-epoch", str(int(lease_epoch))])
 
@@ -248,6 +303,8 @@ def mcp_task_complete(server: Any, args: dict[str, Any]) -> dict[str, Any]:
         rec_args = ["task", "receipt", "--task-id", task_id, *(["--cwd", cwd] if cwd else []), *(["--revision", revision] if revision else [])]
         receipt = server._cli_via_uds_or_local(rec_args, lambda: server._build_local_receipt(task_id, cwd, revision))
         out: dict[str, Any] = {"ok": True, "task": uds_res.get("task"), "receipt": receipt}
+        if uds_res.get("cascadeCanceled"):
+            out["cascadeCanceled"] = uds_res["cascadeCanceled"]
         if receipt.get("remainingLeases"):
             out["remainingLeases"], out["teardownWarning"] = receipt["remainingLeases"], receipt.get("teardownWarning", "")
         return out
@@ -255,11 +312,13 @@ def mcp_task_complete(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     conn = open_db(server.home)
     try:
         cur_rev = revision or (compute_workspace_revision(cwd) if cwd else "")
-        task = complete_task(conn, server.home, task_id, state=state, state_note=state_note, expected_version=expected_version, current_revision=cur_rev, force=force, lease_epoch=lease_epoch)
+        task = complete_task(conn, server.home, task_id, state=state, state_note=state_note, expected_version=expected_version, current_revision=cur_rev, force=force, cascade=cascade, lease_epoch=lease_epoch)
         if task is None:
             raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
         receipt = build_task_receipt(conn, task_id, current_revision=cur_rev)
         out = {"ok": True, "task": task, "receipt": receipt}
+        if task.get("cascadeCanceled"):
+            out["cascadeCanceled"] = task["cascadeCanceled"]
         if receipt.get("remainingLeases"):
             out["remainingLeases"], out["teardownWarning"] = receipt["remainingLeases"], receipt.get("teardownWarning", "")
         return out

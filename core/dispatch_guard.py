@@ -16,6 +16,7 @@ from .schema import bump_rev, schedule_projection, tx
 from .store_comms import append_event as _append_event_raw
 from .store_runs import append_outbox_event
 from .task_state import normalize_task_state
+from .task_tree import promote_planned_ancestors_in_tx
 from .utils import now_ms
 
 __all__ = [
@@ -166,6 +167,7 @@ def handle_subagent_dispatch(
                 },
                 created_at_ms=ts,
             )
+            promote_planned_ancestors_in_tx(conn, home, tid, ts, project=True)
             bump_rev(conn, home)
             schedule_projection(conn, home, clean_lead)
         return {

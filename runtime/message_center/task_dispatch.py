@@ -47,10 +47,13 @@ def _split_depends(items: list[str] | tuple[str, ...] | None) -> list[str]:
 
 
 def _build_dispatch_text(
-    title: str, body: str, *, task_id: str, code: str = "", ext_ref: str = "", depends_on: list[str] | None = None,
+    title: str, body: str, *, task_id: str, code: str = "", ext_ref: str = "",
+    parent_id: str = "", depends_on: list[str] | None = None,
 ) -> str:
     prefix = f"[总管派单 {ext_ref}]" if ext_ref else "[总管派单]"
     meta = [f"task_id={task_id}"]
+    if parent_id:
+        meta.append(f"parent_id={parent_id}")
     if code:
         meta.append(f"code={code}")
     if ext_ref:
@@ -114,6 +117,7 @@ def _mc_result_fields(receipt: Any, final_state: str, woke: bool, wake_mode: str
 def _ensure_dispatch_task(
     conn: sqlite3.Connection, home_path: Path, *, dst: str, title: str, body: str,
     code: str, task_type: str, norm_ref: str, raw_task_id: str, deps: list[str],
+    parent_id: str = "", sort_order: int | None = None,
 ) -> tuple[str, str, dict[str, Any] | None]:
     if norm_ref:
         existing = get_active_task_by_ext_ref(conn, norm_ref)
@@ -138,7 +142,8 @@ def _ensure_dispatch_task(
             return existing_task["id"], str(existing_task.get("code") or code), None
 
     created = create_task(
-        conn, home_path, dst, title, code=code or raw_task_id, state="planned", task_type=task_type,
+        conn, home_path, dst, title, parent_id=parent_id or None, sort_order=sort_order,
+        code=code or raw_task_id, state="planned", task_type=task_type,
         ext_ref=norm_ref or None, depends_on=deps,
         raw_text=f"{title}\n{body}".strip(), bump=False, project=False,
     )
@@ -147,7 +152,8 @@ def _ensure_dispatch_task(
 
 def dispatch_task_with_wakeup(
     home: str | Path, *, to_lead: str, title: str, from_lead: str | None = None, body: str = "",
-    ext_ref: str | None = None, task_id: str = "", code: str = "", task_type: str = "general",
+    ext_ref: str | None = None, task_id: str = "", parent_id: str = "", sort_order: int | None = None,
+    code: str = "", task_type: str = "general",
     depends_on: list[str] | tuple[str, ...] | None = None, reply_expected: bool | None = None,
     wake: bool = True, session_id: str = "", harness: str = "", socket_path: str | Path | None = None,
     supervisor: MessageCenterSupervisor | None = None, center: MessageCenter | None = None,
@@ -158,6 +164,7 @@ def dispatch_task_with_wakeup(
     home_path = resolve_home(home)
     dst, clean_title = str(to_lead or "").strip(), str(title or "").strip()
     clean_body, clean_code, raw_task_id = str(body or "").strip(), str(code or "").strip(), str(task_id or "").strip()
+    clean_parent = str(parent_id or "").strip()
     clean_type, deps = str(task_type or "general").strip().lower(), _split_depends(depends_on)
     if not dst or not clean_title:
         raise KernelError(ERROR_INVALID_ARGS, "to_lead and title must not be empty.")
@@ -178,6 +185,7 @@ def dispatch_task_with_wakeup(
             {
                 "op": "comm_task_dispatch", "actor": actor_to_dict(actor), "from_lead": src, "to_lead": dst,
                 "title": clean_title, "body": clean_body, "ext_ref": norm_ref or None, "task_id": raw_task_id,
+                "parent_id": clean_parent, "sort_order": sort_order,
                 "code": clean_code, "task_type": clean_type, "depends_on": deps,
                 "reply_expected": reply_expected, "wake": True,
             },
@@ -197,13 +205,14 @@ def dispatch_task_with_wakeup(
             created_task_id, created_task_code, early = _ensure_dispatch_task(
                 conn, home_path, dst=dst, title=clean_title, body=clean_body, code=clean_code,
                 task_type=clean_type, norm_ref=norm_ref, raw_task_id=raw_task_id, deps=deps,
+                parent_id=clean_parent, sort_order=sort_order,
             )
             if early is not None:
                 return early
 
             msg_text = _build_dispatch_text(
                 clean_title, clean_body, task_id=created_task_id, code=created_task_code,
-                ext_ref=norm_ref, depends_on=deps,
+                ext_ref=norm_ref, parent_id=clean_parent, depends_on=deps,
             )
             receipt = write_center.send(
                 actor,
@@ -211,9 +220,9 @@ def dispatch_task_with_wakeup(
                     to_lead=dst, kind="task.dispatch", text=msg_text, reply_policy=reply_policy,
                     task_id=created_task_id, expires_in_ms=DEFAULT_CHAT_TTL_MS,
                     metadata={
-                        "source": "task_dispatch", "taskId": created_task_id, "taskCode": created_task_code,
-                        "taskType": clean_type, "extRef": norm_ref, "title": clean_title,
-                        "body": clean_body, "dependsOn": deps, "fromLead": src,
+                        "source": "task_dispatch", "taskId": created_task_id, "parentId": clean_parent,
+                        "taskCode": created_task_code, "taskType": clean_type, "extRef": norm_ref,
+                        "title": clean_title, "body": clean_body, "dependsOn": deps, "fromLead": src,
                     },
                 ),
                 conn=conn,
@@ -223,7 +232,7 @@ def dispatch_task_with_wakeup(
                 {
                     "id": receipt.message_id, "messageId": receipt.message_id, "deliveryId": receipt.delivery_id,
                     "requestId": receipt.correlation_id, "sender": src, "title": clean_title,
-                    "taskId": created_task_id, "extRef": norm_ref, "dependsOn": deps,
+                    "taskId": created_task_id, "parentId": clean_parent, "extRef": norm_ref, "dependsOn": deps,
                 },
                 bump=False,
             )
@@ -237,6 +246,7 @@ def dispatch_task_with_wakeup(
         return {
             "ok": True, "deduped": False, "collision": False, "id": receipt.message_id,
             "from_lead": src, "to_lead": dst, "title": clean_title, "task_id": created_task_id,
+            "parent_id": clean_parent or None,
             "task_code": created_task_code, "task_type": clean_type, "ext_ref": norm_ref,
             **_mc_result_fields(receipt, final_state, woke, wake_mode, wake_reason),
         }

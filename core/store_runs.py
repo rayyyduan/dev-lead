@@ -254,6 +254,9 @@ def start_run(
             """,
             (rid, eff_rev, eff_rev, ts, ts, tid),
         )
+        if str(task_row["state"] or "") in ("planned", "waiting"):
+            from .task_tree import promote_planned_ancestors_in_tx
+            promote_planned_ancestors_in_tx(conn, home, tid, ts, project=project)
         conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, eff_lead))
         append_outbox_event(
             conn,

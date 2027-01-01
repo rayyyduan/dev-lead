@@ -40,6 +40,11 @@ from .task_state import (
     ACTIVE_TASK_STATES, ALLOWED_TASK_TRANSITIONS, TASK_STATES, TERMINAL_TASK_STATES,
     normalize_task_state, validate_task_transition,
 )
+from .task_tree import (
+    compute_subtree_stats, get_max_direct_children, get_max_task_depth, get_max_tree_nodes,
+    get_task_breadcrumb, get_task_tree, get_task_tree_config, reorder_task,
+    set_task_tree_config, validate_parent_assignment,
+)
 from .utils import (
     DEFAULT_HARNESS, ROLE_LEAD, ext_refs_match, is_valid_instance_name, jdumps, jloads,
     ms_to_local_minute, normalize_ext_ref, normalize_harness, normalize_role, now_ms,
@@ -50,19 +55,21 @@ __all__ = [
     "ack_delivery", "acquire_lease", "append_event", "append_outbox_event",
     "archive_done_tasks", "archive_task", "assert_no_pending_decisions_for_task", "bind_session",
     "cascade_cancel_task_decisions", "claim_deliveries",
-    "claim_owner", "clear_pending_ack", "complete_task", "create_decision", "create_task",
+    "claim_owner", "clear_pending_ack", "complete_task", "compute_subtree_stats", "create_decision", "create_task",
     "delete_decision", "delete_instance", "delete_task",
     "drain_inbox", "enqueue_inbox", "finish_delivery", "finish_run",
-    "get_active_task_by_ext_ref", "get_decision", "get_instance", "get_lease", "get_meta",
-    "get_owner", "get_run", "get_session_binding", "get_task", "heartbeat_run",
+    "get_active_task_by_ext_ref", "get_decision", "get_instance", "get_lease",
+    "get_max_direct_children", "get_max_task_depth", "get_max_tree_nodes", "get_meta",
+    "get_owner", "get_run", "get_session_binding", "get_task",
+    "get_task_breadcrumb", "get_task_tree", "get_task_tree_config", "heartbeat_run",
     "list_decisions", "list_deliveries", "list_events", "list_inbox", "list_instances",
     "list_leases", "list_outbox_events", "list_runs", "list_tasks", "lint_decision", "mark_session_renamed",
     "normalize_decision_title", "normalize_task_state", "open_bound_decision", "open_decision",
-    "release_lease", "renew_lease", "resolve_bound_decision", "resolve_decision",
-    "retry_expired_deliveries", "set_meta", "set_pending_ack", "snooze_decision",
+    "release_lease", "renew_lease", "reorder_task", "resolve_bound_decision", "resolve_decision",
+    "retry_expired_deliveries", "set_meta", "set_pending_ack", "set_task_tree_config", "snooze_decision",
     "start_run", "submit_and_resolve_decision", "submit_decision_delivery",
     "undo_bound_decision", "undo_decision_delivery", "unsnooze_decision",
-    "update_decision", "update_task", "upsert_instance", "validate_task_transition",
+    "update_decision", "update_task", "upsert_instance", "validate_parent_assignment", "validate_task_transition",
     "verify_lease",
 ]
 
@@ -258,6 +265,10 @@ def delete_instance(conn: sqlite3.Connection, home: str | Path, name: str) -> bo
             int(inbox_max or 0),
             *(ts for _, _, ts in child_entries),
         )
+        conn.execute(
+            "UPDATE tasks SET parent_id = NULL WHERE lead_name = ? OR parent_id IN (SELECT id FROM tasks WHERE lead_name = ?)",
+            (clean_name, clean_name),
+        )
         conn.execute("DELETE FROM instances WHERE name = ?", (clean_name,))
         record_sync_tombstones(conn, [("instance", clean_name, inst_ts), *child_entries], now_ms_val=inst_ts)
         bump_rev(conn, home)
@@ -369,12 +380,19 @@ def list_tasks(
     *,
     state: str | Iterable[str] | None = None,
     include_archived: bool = True,
+    parent_id: str | None = None,
+    roots_only: bool = False,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
     if lead_name:
         clauses.append("lead_name = ?")
         params.append(lead_name.strip())
+    if roots_only:
+        clauses.append("parent_id IS NULL")
+    elif parent_id is not None and str(parent_id).strip():
+        clauses.append("parent_id = ?")
+        params.append(str(parent_id).strip())
     if state is not None:
         if isinstance(state, str):
             clauses.append("state = ?")
@@ -389,5 +407,5 @@ def list_tasks(
     if not include_archived:
         clauses.append("archived_at_ms IS NULL")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = conn.execute(f"SELECT * FROM tasks {where} ORDER BY created_at_ms ASC, id ASC", params).fetchall()
+    rows = conn.execute(f"SELECT * FROM tasks {where} ORDER BY sort_order ASC, created_at_ms ASC, id ASC", params).fetchall()
     return [_row_to_task(r) for r in rows]

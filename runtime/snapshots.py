@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.schema import open_db
-from core.store import TERMINAL_TASK_STATES, get_session_binding, list_decisions, list_events, list_instances, list_tasks
+from core.store import TERMINAL_TASK_STATES, compute_subtree_stats, get_session_binding, list_decisions, list_events, list_instances, list_tasks
 from core.task_titles import build_unified_instance_tasks, enrich_recent_summaries
 from core.utils import (
     DEFAULT_HARNESS,
@@ -361,6 +361,7 @@ def build_overview_snapshot(
     conn: sqlite3.Connection | None = open_db(home_path) if db_path_for(home_path).is_file() else None
     try:
         instances = list_instances(conn) if conn is not None else []
+        subtree_stats = compute_subtree_stats(conn) if conn is not None else {}
         harness_specs = _build_harness_specs(conn, home_path)
         current_lead, match_source = _resolve_current_lead(conn, instances, conversation_id)
         scope, active_filter = _resolve_scope(current_lead, scope_param, lead_param)
@@ -402,6 +403,7 @@ def build_overview_snapshot(
             scanned_summaries = read_recent_summaries(home_path, name, limit=30)
             unified = build_unified_instance_tasks(
                 all_tasks, health["tasks"], scanned_summaries, pending_dec_by_task=pending_dec_by_task,
+                subtree_stats=subtree_stats,
             )
             scoped_instances.append({
                 "name": name,

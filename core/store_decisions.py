@@ -671,7 +671,7 @@ def finish_delivery(
             if bound_tid:
                 from .decision_binding import resume_bound_task_in_tx
 
-                resume_bound_task_in_tx(conn, bound_tid, ref_ms, target_state="working")
+                resume_bound_task_in_tx(conn, bound_tid, ref_ms, target_state="working", home=home, project=project)
             if project:
                 schedule_projection(conn, home, str(row["lead_name"]))
         else:

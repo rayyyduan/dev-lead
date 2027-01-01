@@ -66,6 +66,11 @@ def _shell_matches_ext_ref(row: sqlite3.Row, norm_ref: str) -> bool:
     return len(title_refs) == 1 and ext_refs_match(title_refs[0], norm_ref)
 
 
+def _row_parent(row: sqlite3.Row) -> str | None:
+    raw = row["parent_id"] if "parent_id" in row.keys() else None
+    return str(raw).strip() if (raw is not None and str(raw).strip()) else None
+
+
 def find_duplicate_or_claimable_task(
     conn: sqlite3.Connection,
     lead: str,
@@ -75,11 +80,15 @@ def find_duplicate_or_claimable_task(
     explicit_task_id: str,
     eff_state: str,
     ts: int,
+    *,
+    parent_id: str | None = None,
 ) -> tuple[sqlite3.Row, str, bool] | None:
     """Locate a same-lead active duplicate or claimable uncoded `planned` shell.
 
     Returns `(row, reason, should_claim)` or `None`. Never matches across leads.
+    Title/code deduplication is scoped by `parent_id` so sibling trees stay isolated.
     """
+    clean_parent = str(parent_id).strip() if (parent_id is not None and str(parent_id).strip()) else None
     if norm_ref:
         ext_owner = conn.execute(
             "SELECT id, lead_name FROM tasks WHERE ext_ref = ? AND state NOT IN ('done', 'canceled') LIMIT 1",
@@ -88,15 +97,18 @@ def find_duplicate_or_claimable_task(
         if ext_owner is not None and str(ext_owner["lead_name"] or "") != lead:
             return None
 
-    # 1. Exact active code match on the same lead (preserves coded-task dedup semantics).
+    # 1. Exact active code match on the same lead & parent (preserves coded-task dedup semantics).
     if clean_code:
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') "
-            "AND LOWER(TRIM(code)) = LOWER(?) ORDER BY updated_at_ms DESC, created_at_ms DESC LIMIT 1",
+            "AND LOWER(TRIM(code)) = LOWER(?) ORDER BY updated_at_ms DESC, created_at_ms DESC",
             (lead, clean_code),
-        ).fetchone()
-        if row is not None and not (norm_ref and (row["ext_ref"] or "") != norm_ref):
-            return row, "active_code", False
+        ).fetchall()
+        for row in rows:
+            if _row_parent(row) != clean_parent:
+                continue
+            if not (norm_ref and (row["ext_ref"] or "") != norm_ref):
+                return row, "active_code", False
 
     # 2. Explicit task_id targeting an uncoded `planned` shell of the same lead.
     if explicit_task_id:
@@ -129,6 +141,9 @@ def find_duplicate_or_claimable_task(
         for row in recent_rows:
             if normalize_dedup_title(str(row["title"] or "")) != norm_title:
                 continue
+            rp = _row_parent(row)
+            if rp != clean_parent:
+                continue
             if is_uncoded_planned_shell(row):
                 if _ext_refs_conflict(row["ext_ref"], norm_ref):
                     continue
@@ -149,6 +164,8 @@ def find_duplicate_or_claimable_task(
             ).fetchall()
             for row in shells:
                 if normalize_dedup_title(str(row["title"] or "")) != norm_title:
+                    continue
+                if _row_parent(row) != clean_parent:
                     continue
                 if _ext_refs_conflict(row["ext_ref"], norm_ref):
                     continue

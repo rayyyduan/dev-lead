@@ -56,11 +56,30 @@ def _prune_empty_dict(data: dict[str, Any], *, drop_keys: frozenset[str] = froze
     return out
 
 
-def compact_task_view(task: dict[str, Any], *, include_lead: bool = False) -> dict[str, Any]:
+def _compact_child_stats(stats: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(stats, dict) or int(stats.get("total") or 0) <= 0:
+        return None
+    out: dict[str, Any] = {"done": int(stats.get("done") or 0), "total": int(stats.get("total") or 0)}
+    for k in ("working", "waiting", "needs_you", "planned", "canceled"):
+        if (cnt := int(stats.get(k) or 0)) > 0:
+            out[k] = cnt
+    if stats.get("has_stalled_or_failed"):
+        out["has_stalled_or_failed"] = True
+    return out
+
+
+def compact_task_view(
+    task: dict[str, Any],
+    *,
+    include_lead: bool = False,
+    child_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Project a task record to the compact `task list` CLI view."""
     out: dict[str, Any] = {"id": _s(task.get("id"))}
     if include_lead:
         out["lead_name"] = _s(task.get("lead_name"))
+    if (parent_id := _s(task.get("parent_id"))):
+        out["parent_id"] = parent_id
     out.update({
         "code": _s(task.get("code")),
         "state": _s(task.get("state")),
@@ -73,11 +92,22 @@ def compact_task_view(task: dict[str, Any], *, include_lead: bool = False) -> di
     })
     if (state_note := _s(task.get("state_note"))):
         out["state_note"] = state_note
+    if (children := _compact_child_stats(child_stats or task.get("child_stats"))):
+        out["children"] = children
     return out
 
 
-def compact_tasks_view(tasks: list[dict[str, Any]], *, include_lead: bool = False) -> list[dict[str, Any]]:
-    return [compact_task_view(t, include_lead=include_lead) for t in tasks if isinstance(t, dict)]
+def compact_tasks_view(
+    tasks: list[dict[str, Any]],
+    *,
+    include_lead: bool = False,
+    stats_by_id: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    stats_map = stats_by_id or {}
+    return [
+        compact_task_view(t, include_lead=include_lead, child_stats=stats_map.get(_s(t.get("id"))))
+        for t in tasks if isinstance(t, dict)
+    ]
 
 
 def compact_decision_option(option: Any) -> str:
