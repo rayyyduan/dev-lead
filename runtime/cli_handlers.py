@@ -9,23 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from core.gate import evaluate_pre_tool_use
-from .cli_views import compact_decisions_view, compact_tasks_view
+from .cli_task_decision import handle_decision_cli, handle_task_cli
 from .router import intake
 from core.schema import open_db
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
 from core.store import (
-    ack_delivery, acquire_lease, append_event, archive_task, bind_session, claim_deliveries,
-    claim_owner, clear_pending_ack, complete_task, create_decision, create_task,
-    delete_decision, delete_instance, delete_task, drain_inbox, enqueue_inbox,
-    finish_delivery, get_decision, get_instance, get_owner, get_task, list_decisions,
-    list_deliveries, list_events, list_instances, list_leases, list_tasks,
-    mark_session_renamed, release_lease, renew_lease, resolve_decision,
-    retry_expired_deliveries, set_pending_ack, snooze_decision, submit_decision_delivery,
-    undo_decision_delivery, unsnooze_decision, update_decision, update_task,
-    upsert_instance, verify_lease,
+    ack_delivery, acquire_lease, append_event, bind_session, claim_deliveries,
+    claim_owner, clear_pending_ack, delete_instance, drain_inbox, enqueue_inbox,
+    finish_delivery, get_decision, get_instance, get_owner,
+    list_deliveries, list_events, list_instances, list_leases,
+    mark_session_renamed, release_lease, renew_lease,
+    retry_expired_deliveries, snooze_decision, submit_decision_delivery,
+    undo_decision_delivery, unsnooze_decision, upsert_instance, verify_lease,
 )
-from core.utils import DEFAULT_HARNESS, DEFAULT_UNDO_WINDOW_MS, format_decision_message, parse_timestamp_ms
-from core.verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
+from core.utils import DEFAULT_HARNESS, DEFAULT_UNDO_WINDOW_MS, format_decision_message
+from core.verification import run_and_record_evidence
 
 
 def _jparse(raw: str | None, default: Any) -> Any:
@@ -82,7 +80,7 @@ def _cmd_decision_submit(home: Path, args: argparse.Namespace) -> dict[str, Any]
             )
             del_rec = res["delivery"]
             dec_rec = res["decision"] or dec
-            return {
+            out: dict[str, Any] = {
                 "ok": True,
                 "idempotent": bool(res.get("idempotent")),
                 "leadName": lead_name or None,
@@ -93,10 +91,14 @@ def _cmd_decision_submit(home: Path, args: argparse.Namespace) -> dict[str, Any]
                 "deliveryId": del_rec["delivery_id"],
                 "requestId": del_rec["request_id"],
                 "version": int(dec_rec.get("version") or 1),
+                "status": dec_rec.get("status"),
                 "deliveryState": del_rec["state"],
                 "undoUntilMs": int(del_rec.get("undo_until_ms") or 0),
                 "inboxId": res.get("inbox_id"),
             }
+            if res.get("task") is not None:
+                out["task"] = res["task"]
+            return out
 
         inbox_id = None
         if want_inbox and lead_name:
@@ -134,12 +136,15 @@ def _cmd_decision_undo(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             lead_name=args.lead or None,
             reason=args.reason or "",
         )
-        return {
+        out: dict[str, Any] = {
             "ok": True,
             "alreadyUndone": bool(res.get("alreadyUndone")),
             "delivery": res["delivery"],
             "decision": res["decision"],
         }
+        if res.get("task") is not None:
+            out["task"] = res["task"]
+        return out
     finally:
         conn.close()
 
@@ -339,64 +344,7 @@ def _cmd_instance(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_task(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    conn = open_db(home)
-    try:
-        act = args.action
-        if act == "list":
-            eff_status = (args.status or "").strip() or (None if getattr(args, "all", False) else "active")
-            tasks = list_tasks(conn, args.lead or None, status=eff_status)
-            return {"ok": True, "tasks": tasks if getattr(args, "full", False) else compact_tasks_view(tasks, include_lead=not bool((args.lead or "").strip()))}
-        if act == "get":
-            task = get_task(conn, args.task_id)
-            return {"ok": task is not None, "task": task}
-        if act == "delete":
-            return {"ok": True, "deleted": delete_task(conn, home, args.task_id)}
-        if act == "receipt":
-            cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
-            return build_task_receipt(conn, args.task_id, current_revision=cur_rev)
-        if act == "archive":
-            task = archive_task(conn, home, args.task_id)
-            return {"ok": task is not None, "task": task}
-        if act in ("complete", "deliver"):
-            cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
-            task = complete_task(
-                conn, home, args.task_id, status=args.status or "done",
-                current_revision=cur_rev, force=bool(args.force), lease_epoch=args.lease_epoch,
-            )
-            out: dict[str, Any] = {"ok": task is not None, "task": task}
-            if task and task.get("remainingLeases"):
-                out["remainingLeases"] = task["remainingLeases"]
-                out["teardownWarning"] = task.get("teardownWarning", "")
-            return out
-        started_ms = parse_timestamp_ms(args.started_at) if args.started_at else None
-        if act == "create":
-            task = create_task(
-                conn, home, args.lead, args.title, task_id=args.task_id or None, code=args.code or "",
-                short_title=args.short_title or "",
-                task_type=args.task_type or "general", lifecycle_state=args.lifecycle_state,
-                revision=(args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else ""),
-                ext_ref=args.ext_ref or None, agent_id=args.agent_id or "", model_tier=args.model_tier or "",
-                summary_path=args.summary_path or "", depends_on=_split_csv(args.depends_on),
-                sublines=args.subline or [], queued=bool(args.queued), started_at_ms=started_ms,
-            )
-            return {"ok": True, "task": task}
-        fields: dict[str, Any] = {}
-        for k in ("code", "title", "short_title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref"):
-            v = getattr(args, k, None)
-            if v is not None:
-                fields[k] = v
-        if args.depends_on is not None:
-            fields["depends_on"] = _split_csv(args.depends_on)
-        if args.subline is not None:
-            fields["sublines"] = args.subline
-        if args.queued is not None:
-            fields["queued"] = bool(args.queued)
-        if started_ms is not None:
-            fields["started_at_ms"] = started_ms
-        task = update_task(conn, home, args.task_id, lease_epoch=args.lease_epoch, **fields)
-        return {"ok": task is not None, "task": task}
-    finally:
-        conn.close()
+    return handle_task_cli(home, args)
 
 
 _OPT_KEY_RE = re.compile(
@@ -411,8 +359,8 @@ def _next_opt_key(used_keys: set[str]) -> str:
     idx = 0
     while True:
         candidate = chr(ord("A") + idx) if idx < 26 else f"OPT{idx + 1}"
-        if candidate not in used_keys:
-            used_keys.add(candidate)
+        if candidate.lower() not in used_keys:
+            used_keys.add(candidate.lower())
             return candidate
         idx += 1
 
@@ -433,7 +381,7 @@ def parse_decision_opts(raw_opts: list[str]) -> list[dict[str, Any]]:
         match = _OPT_KEY_RE.match(head)
         if match:
             key = match.group(1)
-            used_keys.add(key)
+            used_keys.add(key.lower())
             recommended = bool(match.group(2))
             label_part = match.group(3).strip()
         else:
@@ -475,40 +423,7 @@ def _resolve_decision_options(args: argparse.Namespace, *, default: Any) -> Any:
 
 
 def _cmd_decision(home: Path, args: argparse.Namespace) -> dict[str, Any]:
-    conn = open_db(home)
-    try:
-        act = args.action
-        if act == "list":
-            decs = list_decisions(conn, args.lead or None, status=args.status or None)
-            return {"ok": True, "decisions": decs if getattr(args, "full", False) else compact_decisions_view(decs, include_lead=not bool((args.lead or "").strip()))}
-        if act == "delete":
-            return {"ok": True, "deleted": delete_decision(conn, home, args.decision_id, lead_name=args.lead or None)}
-        if act == "resolve":
-            dec = resolve_decision(conn, home, args.decision_id, lead_name=args.lead or None, selected_option=args.option or "", note=args.note or "")
-            return {"ok": dec is not None, "decision": dec}
-        if act == "create":
-            options = _resolve_decision_options(args, default=[])
-            dec = create_decision(
-                conn, home, args.lead, args.title, decision_id=args.decision_id or None,
-                body=args.body or "", issue_id=args.issue_id or "", issue_url=args.issue_url or "",
-                options=options, evidences=_jparse(args.evidences_json, []),
-                since_ms=args.since_ms,
-            )
-            return {"ok": True, "decision": dec}
-        fields: dict[str, Any] = {}
-        for k in ("title", "body", "issue_id", "issue_url", "status"):
-            v = getattr(args, k, None)
-            if v is not None:
-                fields[k] = v
-        options = _resolve_decision_options(args, default=None)
-        if options is not None:
-            fields["options"] = options
-        if args.evidences_json is not None:
-            fields["evidences"] = _jparse(args.evidences_json, [])
-        dec = update_decision(conn, home, args.decision_id, lead_name=args.lead or None, **fields)
-        return {"ok": dec is not None, "decision": dec}
-    finally:
-        conn.close()
+    return handle_decision_cli(home, args, _resolve_decision_options)
 
 
 def _cmd_events(home: Path, args: argparse.Namespace) -> dict[str, Any]:

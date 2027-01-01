@@ -30,6 +30,9 @@ if __package__ in (None, ""):
     __package__ = "runtime"
 
 from .cli_handlers import _cmd_doctor
+from .cli_task_decision import (
+    mcp_decision_open, mcp_decision_resolve, mcp_task_capture, mcp_task_complete, mcp_task_update,
+)
 from core.context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError, classify_error_code
 from core.extensions import DEFAULT_IDLE_MINUTES, require_session_provider
@@ -37,7 +40,7 @@ from .mcp_message_tools import MESSAGE_TOOL_NAMES, handle_message_tool
 from .mcp_recall_tools import RECALL_TOOL_NAMES, handle_recall_tool
 from .mcp_tools import (
     LEAD_CONTEXT_URI_TEMPLATE, OVERVIEW_URI, RESOURCE_TEMPLATES, STATIC_RESOURCES,
-    TOOLS as _BASE_TOOLS, normalize_decision_options, validate_args_against_schema,
+    TOOLS as _BASE_TOOLS, validate_args_against_schema,
 )
 from .message_center.task_dispatch import (
     TASK_DISPATCH_TOOL_DEF, TASK_DISPATCH_TOOL_NAME, handle_task_dispatch_mcp_tool,
@@ -46,7 +49,6 @@ from core.memory import DEFAULT_MEMORY_TOKEN_BUDGET, add_memory, search_memories
 from core.schema import open_db
 from .service import send_service_request, socket_path_for
 from .snapshots import build_decisions_snapshot, build_overview_snapshot
-from core.store import complete_task, create_decision, create_task, get_instance, resolve_decision, update_task
 from core.utils import KERNEL_VERSION, parse_timestamp_ms, resolve_home
 from core.verification import build_task_receipt, compute_workspace_revision, run_and_record_evidence
 
@@ -176,176 +178,13 @@ class DevLeadMCPServer:
         return result
 
     def _tool_task_capture(self, args: dict[str, Any]) -> dict[str, Any]:
-        lead = str(args["lead"]).strip()
-        title = str(args["title"]).strip()
-        short_title = str(args.get("short_title") or "").strip()
-        code = str(args.get("code") or "").strip()
-        task_type = str(args.get("task_type") or "general").strip()
-        ext_ref = str(args.get("ext_ref") or "").strip() or None
-        agent_id = str(args.get("agent_id") or "").strip()
-        model_tier = str(args.get("model_tier") or "").strip()
-        summary_path = str(args.get("summary_path") or "").strip()
-        cwd = str(args.get("cwd") or "").strip()
-        started_at = str(args.get("started_at") or "").strip()
-        queued = bool(args.get("queued", False))
-        depends_on = [str(d).strip() for d in (args.get("depends_on") or []) if str(d).strip()]
-
-        cli_args = ["task", "create", "--lead", lead, "--title", title, "--type", task_type]
-        for flag, val in (
-            ("--code", code),
-            ("--short-title", short_title),
-            ("--ext-ref", ext_ref or ""),
-            ("--agent-id", agent_id),
-            ("--model-tier", model_tier),
-            ("--summary-path", summary_path),
-            ("--cwd", cwd),
-            ("--started-at", started_at),
-        ):
-            if val:
-                cli_args.extend([flag, val])
-        if queued:
-            cli_args.append("--queued")
-        for dep in depends_on:
-            cli_args.extend(["--depends-on", dep])
-
-        def _local() -> dict[str, Any]:
-            conn = open_db(self.home)
-            try:
-                if get_instance(conn, lead) is None:
-                    raise KernelError(ERROR_NOT_FOUND, f"Instance not found: {lead}")
-                rev = compute_workspace_revision(cwd) if cwd else ""
-                started_ms = parse_timestamp_ms(started_at) if started_at else None
-                task = create_task(
-                    conn,
-                    self.home,
-                    lead,
-                    title,
-                    code=code,
-                    short_title=short_title,
-                    task_type=task_type,
-                    revision=rev,
-                    ext_ref=ext_ref,
-                    agent_id=agent_id,
-                    model_tier=model_tier,
-                    summary_path=summary_path,
-                    depends_on=depends_on,
-                    queued=queued,
-                    started_at_ms=started_ms,
-                )
-                return {"ok": True, "task": task}
-            finally:
-                conn.close()
-
-        return self._cli_via_uds_or_local(cli_args, _local)
+        return mcp_task_capture(self, args)
 
     def _tool_task_update(self, args: dict[str, Any]) -> dict[str, Any]:
-        task_id = str(args["task_id"]).strip()
-        cli_args = ["task", "update", "--task-id", task_id]
-        fields: dict[str, Any] = {}
-        for key, flag in (
-            ("code", "--code"),
-            ("title", "--title"),
-            ("short_title", "--short-title"),
-            ("status", "--status"),
-            ("task_type", "--type"),
-            ("lifecycle_state", "--lifecycle-state"),
-            ("revision", "--revision"),
-            ("agent_id", "--agent-id"),
-            ("model_tier", "--model-tier"),
-            ("summary_path", "--summary-path"),
-            ("ext_ref", "--ext-ref"),
-        ):
-            if key in args and args[key] is not None:
-                fields[key] = args[key]
-                cli_args.extend([flag, str(args[key])])
-        if "depends_on" in args and args["depends_on"] is not None:
-            deps = [str(d).strip() for d in args["depends_on"] if str(d).strip()]
-            fields["depends_on"] = deps
-            for dep in deps:
-                cli_args.extend(["--depends-on", dep])
-        if "sublines" in args and args["sublines"] is not None:
-            subs = [str(s) for s in args["sublines"]]
-            fields["sublines"] = subs
-            for sub in subs:
-                cli_args.extend(["--subline", sub])
-        if "queued" in args and args["queued"] is not None:
-            fields["queued"] = bool(args["queued"])
-            cli_args.append("--queued" if args["queued"] else "--no-queued")
-        lease_epoch = args.get("lease_epoch")
-        if lease_epoch is not None:
-            cli_args.extend(["--lease-epoch", str(int(lease_epoch))])
-
-        def _local() -> dict[str, Any]:
-            conn = open_db(self.home)
-            try:
-                task = update_task(conn, self.home, task_id, lease_epoch=lease_epoch, **fields)
-                if task is None:
-                    raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
-                return {"ok": True, "task": task}
-            finally:
-                conn.close()
-
-        res = self._cli_via_uds_or_local(cli_args, _local)
-        if not res.get("ok") and res.get("task") is None:
-            raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
-        return res
+        return mcp_task_update(self, args)
 
     def _tool_task_complete(self, args: dict[str, Any]) -> dict[str, Any]:
-        task_id = str(args["task_id"]).strip()
-        status = str(args.get("status") or "done").strip()
-        cwd = str(args.get("cwd") or "").strip()
-        revision = str(args.get("revision") or "").strip()
-        force = bool(args.get("force", False))
-        lease_epoch = args.get("lease_epoch")
-
-        cli_args = ["task", "complete", "--task-id", task_id, "--status", status]
-        if cwd:
-            cli_args.extend(["--cwd", cwd])
-        if revision:
-            cli_args.extend(["--revision", revision])
-        if force:
-            cli_args.append("--force")
-        if lease_epoch is not None:
-            cli_args.extend(["--lease-epoch", str(int(lease_epoch))])
-
-        uds_res = self._call_uds({"op": "cli", "args": cli_args})
-        if uds_res is not None:
-            if not uds_res.get("ok") and uds_res.get("task") is None:
-                raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
-            rec_args = ["task", "receipt", "--task-id", task_id]
-            if cwd:
-                rec_args.extend(["--cwd", cwd])
-            if revision:
-                rec_args.extend(["--revision", revision])
-            receipt = self._cli_via_uds_or_local(rec_args, lambda: self._build_local_receipt(task_id, cwd, revision))
-            out: dict[str, Any] = {"ok": True, "task": uds_res.get("task"), "receipt": receipt}
-            if receipt.get("remainingLeases"):
-                out["remainingLeases"] = receipt["remainingLeases"]
-                out["teardownWarning"] = receipt.get("teardownWarning", "")
-            return out
-
-        conn = open_db(self.home)
-        try:
-            cur_rev = revision or (compute_workspace_revision(cwd) if cwd else "")
-            task = complete_task(
-                conn,
-                self.home,
-                task_id,
-                status=status,
-                current_revision=cur_rev,
-                force=force,
-                lease_epoch=lease_epoch,
-            )
-            if task is None:
-                raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
-            receipt = build_task_receipt(conn, task_id, current_revision=cur_rev)
-            out = {"ok": True, "task": task, "receipt": receipt}
-            if receipt.get("remainingLeases"):
-                out["remainingLeases"] = receipt["remainingLeases"]
-                out["teardownWarning"] = receipt.get("teardownWarning", "")
-            return out
-        finally:
-            conn.close()
+        return mcp_task_complete(self, args)
 
     def _build_local_receipt(self, task_id: str, cwd: str, revision: str) -> dict[str, Any]:
         conn = open_db(self.home)
@@ -356,87 +195,10 @@ class DevLeadMCPServer:
             conn.close()
 
     def _tool_decision_open(self, args: dict[str, Any]) -> dict[str, Any]:
-        lead = str(args["lead"]).strip()
-        title = str(args["title"]).strip()
-        body = str(args.get("body") or "")
-        decision_id = str(args.get("decision_id") or "").strip() or None
-        issue_id = str(args.get("issue_id") or "").strip()
-        issue_url = str(args.get("issue_url") or "").strip()
-        options = normalize_decision_options(args.get("options"))
-        evidences = list(args.get("evidences") or [])
-
-        cli_args = ["decision", "create", "--lead", lead, "--title", title]
-        if decision_id:
-            cli_args.extend(["--decision-id", decision_id])
-        if body:
-            cli_args.extend(["--body", body])
-        if issue_id:
-            cli_args.extend(["--issue-id", issue_id])
-        if issue_url:
-            cli_args.extend(["--issue-url", issue_url])
-        if options:
-            cli_args.extend(["--options-json", json.dumps(options, ensure_ascii=False)])
-        if evidences:
-            cli_args.extend(["--evidences-json", json.dumps(evidences, ensure_ascii=False)])
-
-        def _local() -> dict[str, Any]:
-            conn = open_db(self.home)
-            try:
-                if get_instance(conn, lead) is None:
-                    raise KernelError(ERROR_NOT_FOUND, f"Instance not found: {lead}")
-                dec = create_decision(
-                    conn,
-                    self.home,
-                    lead,
-                    title,
-                    decision_id=decision_id,
-                    body=body,
-                    issue_id=issue_id,
-                    issue_url=issue_url,
-                    options=options,
-                    evidences=evidences,
-                )
-                return {"ok": True, "decision": dec}
-            finally:
-                conn.close()
-
-        res = self._cli_via_uds_or_local(cli_args, _local)
-        dec = res.get("decision") or {}
-        return {
-            "ok": True,
-            "decision_id": dec.get("decision_id", ""),
-            "key": dec.get("key", ""),
-            "decision": dec,
-        }
+        return mcp_decision_open(self, args)
 
     def _tool_decision_resolve(self, args: dict[str, Any]) -> dict[str, Any]:
-        dec_id = str(args["decision_id"]).strip()
-        lead = str(args.get("lead") or "").strip()
-        option = str(args.get("option") or "").strip()
-        note = str(args.get("note") or "").strip()
-
-        cli_args = ["decision", "resolve", "--decision-id", dec_id]
-        if lead:
-            cli_args.extend(["--lead", lead])
-        if option:
-            cli_args.extend(["--option", option])
-        if note:
-            cli_args.extend(["--note", note])
-
-        def _local() -> dict[str, Any]:
-            conn = open_db(self.home)
-            try:
-                dec = resolve_decision(conn, self.home, dec_id, lead_name=lead or None, selected_option=option, note=note)
-                if dec is None:
-                    raise KernelError(ERROR_NOT_FOUND, f"Decision not found: {dec_id}")
-                return {"ok": True, "decision": dec}
-            finally:
-                conn.close()
-
-        res = self._cli_via_uds_or_local(cli_args, _local)
-        if not res.get("ok") and res.get("decision") is None:
-            raise KernelError(ERROR_NOT_FOUND, f"Decision not found: {dec_id}")
-        return res
+        return mcp_decision_resolve(self, args)
 
     def _tool_run_evidence(self, args: dict[str, Any]) -> dict[str, Any]:
         conn = open_db(self.home)

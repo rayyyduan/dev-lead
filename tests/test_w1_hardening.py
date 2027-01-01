@@ -241,10 +241,10 @@ class TestW1Hardening(unittest.TestCase):
             core.upsert_instance(conn_b, home_b, "work", scope="研发", updated_at_ms=1000)
 
             # Both machines offline create `P12` with DIFFERENT stable UUIDs
-            d_a = core.create_decision(conn_a, home_a, "work", "今天是否发布新版本", decision_id="P12", since_ms=1000)
+            d_a = core.create_decision(conn_a, home_a, "work", "今天是否发布新版本", decision_id="P12", body="主干测试已全部通过，确认今天是否执行发布", allow_freeform=True, since_ms=1000)
             conn_a.execute("UPDATE decisions SET created_at_ms = 1000, updated_at_ms = 1000 WHERE id = ?", (d_a["id"],))
 
-            d_b = core.create_decision(conn_b, home_b, "work", "是否接受数据库迁移方案", decision_id="P12", since_ms=2000)
+            d_b = core.create_decision(conn_b, home_b, "work", "是否接受数据库迁移方案", decision_id="P12", body="需要确认离线双机场景下的数据库迁移方案", allow_freeform=True, since_ms=2000)
             conn_b.execute("UPDATE decisions SET created_at_ms = 2000, updated_at_ms = 2000 WHERE id = ?", (d_b["id"],))
 
             from plugins.extensions.sync import apply_remote_snapshot, export_snapshot
@@ -347,7 +347,7 @@ class TestW1Hardening(unittest.TestCase):
             try:
                 core.upsert_instance(conn, self.home, "ops", scope="运维")
                 # 1) create_decision emits `decision_created`
-                core.create_decision(conn, self.home, "ops", "是否开启灰度")
+                core.create_decision(conn, self.home, "ops", "是否开启灰度", body="新版本已完成压测，确认是否开启小流量灰度", allow_freeform=True)
                 # 2) complete_task emits `task_completed`
                 t1 = core.create_task(conn, self.home, "ops", "修复监控脚本", code="T1")
                 core.complete_task(conn, self.home, t1["id"])

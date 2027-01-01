@@ -201,7 +201,7 @@ class HardKernelTests(unittest.TestCase):
                     )
                     run = start_run(wconn, self.home, task["id"], session_id=f"sess-{tid}")
                     heartbeat_run(wconn, self.home, run["run_id"], activity=True, progress=True)
-                    dec = create_decision(wconn, self.home, "stress", f"Decision {tid}-{i}")
+                    dec = create_decision(wconn, self.home, "stress", f"Decision {tid}-{i}", body="Concurrent stress test decision background", allow_freeform=True)
                     sub = submit_decision_delivery(
                         wconn, self.home, dec["id"], option_id="Approve",
                         request_id=f"req-{tid}-{i}", enqueue_inbox_compat=False,
@@ -444,7 +444,7 @@ class HardKernelTests(unittest.TestCase):
         conn = open_db(self.home)
         try:
             upsert_instance(conn, self.home, "pay", scope="payments")
-            dec = create_decision(conn, self.home, "pay", "Choose rollout strategy?", decision_id="P1")
+            dec = create_decision(conn, self.home, "pay", "Choose rollout strategy?", decision_id="P1", body="Select canary vs full rollout for payment gateway", options=[{"key": "A", "label": "Canary 10% rollout", "recommended": True}, {"key": "B", "label": "Full immediate rollout"}])
             t0 = 1_766_700_000_000
 
             # 1. Submit option A with request_id + expected_version=1.
@@ -637,7 +637,7 @@ class HardKernelTests(unittest.TestCase):
         try:
             upsert_instance(conn, self.home, "hk", scope="hook delivery")
             core.claim_owner(conn, self.home, "hk", "sess-hk-1", harness="claude")
-            dec = create_decision(conn, self.home, "hk", "Deploy canary?", decision_id="P1")
+            dec = create_decision(conn, self.home, "hk", "Deploy canary?", decision_id="P1", body="Confirm canary deployment schedule for hook test", options=[{"key": "A", "label": "Go canary", "recommended": True}, {"key": "B", "label": "Hold release"}])
             sub = submit_decision_delivery(
                 conn, self.home, dec["id"], option_id="Go canary", request_id="req-hk-1",
                 delivery="inbox_queued", enqueue_inbox_compat=True,

@@ -249,7 +249,7 @@ describe('server.mjs — full HTTP, SQLite WAL snapshots, SSE .rev, Snooze, Deci
     ]);
     runKernelCli(devLeadHome, [
       'decision', 'create', '--lead=frontend', '--decision-id=P2',
-      '--title=是否升级图标库版本？',
+      '--title=是否升级图标库版本？', '--body=升级图标库需要核对现有页面尺寸与对齐。',
       `--since-ms=${Date.parse('2026-12-24T12:00:00Z')}`,
       `--options-json=${JSON.stringify([{ label: '升级', recommended: false }, { label: '暂缓', recommended: false }])}`,
     ]);
@@ -1013,7 +1013,7 @@ describe('server.mjs — Phase 4 plugin proxy (/api/plugins, /api/plugins/:id/ac
       runKernelCli(devLeadHome, ['plugin', 'sync']);
       runKernelCli(devLeadHome, ['instance', 'upsert', '--name=fe', `--workspace=${mockRepo}`]);
       runKernelCli(devLeadHome, ['instance', 'claim-owner', '--name=fe', '--session-id=conv-fe-01', '--harness=antigravity']);
-      runKernelCli(devLeadHome, ['decision', 'create', '--lead=fe', '--decision-id=P1', '--title=是否合并 PR #42？']);
+      runKernelCli(devLeadHome, ['decision', 'create', '--lead=fe', '--decision-id=P1', '--title=是否合并 PR #42？', '--body=CI 已全绿，确认是否现在合并主干。', '--allow-freeform']);
 
       // Seed all 4 slots + a tripped plugin + a future unknown-kind (`chart_v2`) card directly in SQLite
       const seedPy = `
@@ -1196,7 +1196,7 @@ finally:
       cli(['instance', 'upsert', '--name=ws-lead']);
       // Short non-Antigravity session id `ws` (would fail isValidConvId if washed back to antigravity!) + alias `codeium` -> owner harness `windsurf`.
       cli(['instance', 'claim-owner', '--name=ws-lead', '--session-id=ws', '--harness=codeium']);
-      cli(['decision', 'create', '--lead=ws-lead', '--decision-id=P1', '--title=是否发布第 5 客户端？']);
+      cli(['decision', 'create', '--lead=ws-lead', '--decision-id=P1', '--title=是否发布第 5 客户端？', '--body=第 5 客户端适配已验证，确认是否对外发布。', '--allow-freeform']);
 
       started = startServer({
         devLeadHome,
@@ -1302,7 +1302,7 @@ finally:
       runCli(['instance', 'claim-owner', '--name', 'mobile-demo', '--session-id', 'sess-mobile-1', '--harness', 'claude']);
       runCli([
         'decision', 'create', '--lead', 'mobile-demo', '--decision-id', 'P1',
-        '--title', '是否启用新版本？', '--body', '背景1\n背景2',
+        '--title', '是否启用新版本？', '--body', '当前回归测试全部通过\n确认是否立即切换新版本',
         '--opt', 'A*: 立即启用 | 测试全绿', '--opt', 'B: 暂缓',
       ]);
 

@@ -226,7 +226,7 @@ class TestSchemaAndProjection(unittest.TestCase):
             # Decision stable id survives title edit without breaking snooze/pending_ack.
             dec = create_decision(
                 conn, self.home, "web", "是否启用极简主题",
-                decision_id="P1", body="对比两套方案",
+                decision_id="P1", body="对比极简主题与现有主题的维护成本与视觉一致性",
                 options=[{"label": "方案 A", "recommended": True}, {"label": "方案 B", "recommended": False}],
                 since_ms=1_700_000_000_000,
             )
@@ -286,7 +286,11 @@ class TestWatchdog(unittest.TestCase):
             complete_task(conn, self.home, t_done["id"], status="done")
 
             # Pending decision P1 for dependency check.
-            create_decision(conn, self.home, "core-lead", "等待拍板", decision_id="P1", since_ms=t0)
+            create_decision(
+                conn, self.home, "core-lead", "等待拍板确认发布窗口",
+                decision_id="P1", body="需确认本轮核心改动是否随今日窗口一起发布",
+                allow_freeform=True, since_ms=t0,
+            )
 
             # 1. ready_to_collect (summary file exists on disk — wins even after 3h!)
             create_task(conn, self.home, "core-lead", "简报已落盘", code="T1", agent_id="a1", started_at_ms=t0, created_at_ms=t0)
@@ -720,7 +724,7 @@ class TestCliEndToEnd(unittest.TestCase):
         self.assertTrue(t_res["ok"])
         d_res = self._run_cli(
             "decision", "create", "--lead", "web", "--decision-id", "P1", "--title", "是否发布 v0.5",
-            "--body", "内核全绿", "--issue-id", "#15", "--issue-url", "https://github.com/org/repo/issues/15",
+            "--body", "内核全量回归测试已绿，确认是否立即发布", "--issue-id", "#15", "--issue-url", "https://github.com/org/repo/issues/15",
             "--options-json", json.dumps([{"label": "立即发布", "recommended": True}, {"label": "延后", "recommended": False}]),
         )
         self.assertTrue(d_res["ok"])
@@ -794,18 +798,17 @@ class TestCliEndToEnd(unittest.TestCase):
         self.assertTrue(self._run_cli("instance", "upsert", "--name", "api", "--scope", "后端")["ok"])
 
         # 1) Omitting --decision-id starts at P1 and parses --opt variants cleanly.
-        d1 = self._run_cli(
-            "decision", "create", "--lead", "web", "--title", "选择构建方案",
-            "--opt", "A*: 推荐方案标题 | 可选详细说明",
-            "--opt", "B: 备选方案",
-            "--opt", "C*：中文冒号推荐 | 细节",
-            "--opt", "D：中文普通",
-            "--opt", "E: 带后缀标记（推荐）",
-            "--opt", "F: English tag (recommended) | extra",
-        )
-        self.assertEqual(d1["decision"]["decision_id"], "P1")
+        from runtime.cli_handlers import parse_decision_opts
+
         self.assertEqual(
-            d1["decision"]["options"],
+            parse_decision_opts([
+                "A*: 推荐方案标题 | 可选详细说明",
+                "B: 备选方案",
+                "C*：中文冒号推荐 | 细节",
+                "D：中文普通",
+                "E: 带后缀标记（推荐）",
+                "F: English tag (recommended) | extra",
+            ]),
             [
                 {"key": "A", "label": "推荐方案标题", "detail": "可选详细说明", "recommended": True},
                 {"key": "B", "label": "备选方案", "detail": "", "recommended": False},
@@ -815,10 +818,29 @@ class TestCliEndToEnd(unittest.TestCase):
                 {"key": "F", "label": "English tag", "detail": "extra", "recommended": True},
             ],
         )
+        d1 = self._run_cli(
+            "decision", "create", "--lead", "web", "--title", "选择构建方案",
+            "--body", "当前构建耗时偏长，请确认优先采用哪套构建方案",
+            "--opt", "A*: 推荐方案标题 | 可选详细说明",
+            "--opt", "B: 备选方案",
+            "--opt", "C：中文冒号普通 | 细节",
+            "--opt", "D: English option | extra",
+        )
+        self.assertEqual(d1["decision"]["decision_id"], "P1")
+        self.assertEqual(
+            d1["decision"]["options"],
+            [
+                {"key": "A", "label": "推荐方案标题", "detail": "可选详细说明", "recommended": True},
+                {"key": "B", "label": "备选方案", "detail": "", "recommended": False},
+                {"key": "C", "label": "中文冒号普通", "detail": "细节", "recommended": False},
+                {"key": "D", "label": "English option", "detail": "extra", "recommended": False},
+            ],
+        )
 
         # 2) Omitting key prefix auto-assigns A, B, C... and keeps colon in non-key text.
         d2 = self._run_cli(
             "decision", "create", "--lead", "web", "--title", "省略前缀测试",
+            "--body", "验证省略选项前缀时自动分配字母键并保留文案冒号",
             "--opt", "直接写文案",
             "--opt", "*直接写推荐文案",
             "--opt", "保留现有逻辑：不改接口 | 说明",
@@ -835,13 +857,13 @@ class TestCliEndToEnd(unittest.TestCase):
 
         # 3) Resolved P1 + explicit P5 -> next auto ID is P6 (never collides with resolved/pending).
         self.assertTrue(self._run_cli("decision", "resolve", "--lead", "web", "--decision-id", "P1", "--option", "推荐方案标题")["ok"])
-        d5 = self._run_cli("decision", "create", "--lead", "web", "--decision-id", "P5", "--title", "显式 P5")
+        d5 = self._run_cli("decision", "create", "--lead", "web", "--decision-id", "P5", "--title", "显式 P5 编号确认", "--body", "验证显式指定 P5 编号时后续自动递增跳过已有编号", "--allow-freeform")
         self.assertEqual(d5["decision"]["decision_id"], "P5")
-        d6 = self._run_cli("decision", "create", "--lead", "web", "--title", "自动递增到 P6")
+        d6 = self._run_cli("decision", "create", "--lead", "web", "--title", "自动递增到 P6", "--body", "验证自动编号在 P5 之后继续递增分配到 P6", "--allow-freeform")
         self.assertEqual(d6["decision"]["decision_id"], "P6")
 
         # 4) Another instance starts independently at P1.
-        api_d1 = self._run_cli("decision", "create", "--lead", "api", "--title", "后端首个拍板")
+        api_d1 = self._run_cli("decision", "create", "--lead", "api", "--title", "后端首个拍板", "--body", "验证不同管家实例拥有各自独立的 P1 编号序列", "--allow-freeform")
         self.assertEqual(api_d1["decision"]["decision_id"], "P1")
 
         # 5) Mutual exclusion: --opt + --options-json fails cleanly with non-zero exit code.

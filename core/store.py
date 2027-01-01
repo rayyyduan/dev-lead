@@ -16,9 +16,14 @@ from .store_comms import (
     get_session_binding, list_events, list_inbox, list_sync_tombstones, mark_session_renamed,
     record_sync_tombstone, record_sync_tombstones, set_meta,
 )
+from .decision_binding import (
+    assert_no_pending_decisions_for_task, cascade_cancel_task_decisions,
+    open_bound_decision, resolve_bound_decision, submit_and_resolve_decision, undo_bound_decision,
+)
+from .decision_lint import lint_decision, normalize_decision_title
 from .store_decisions import (
     ack_delivery, claim_deliveries, clear_pending_ack, create_decision, delete_decision,
-    finish_delivery, get_decision, list_decisions, list_deliveries, resolve_decision,
+    finish_delivery, get_decision, list_decisions, list_deliveries, open_decision, resolve_decision,
     retry_expired_deliveries, set_pending_ack, snooze_decision, submit_decision_delivery,
     undo_decision_delivery, unsnooze_decision, update_decision,
 )
@@ -43,17 +48,20 @@ from .utils import (
 __all__ = [
     "ACTIVE_TASK_STATES", "ALLOWED_TASK_TRANSITIONS", "TASK_STATES", "TERMINAL_TASK_STATES",
     "ack_delivery", "acquire_lease", "append_event", "append_outbox_event",
-    "archive_done_tasks", "archive_task", "bind_session", "claim_deliveries",
+    "archive_done_tasks", "archive_task", "assert_no_pending_decisions_for_task", "bind_session",
+    "cascade_cancel_task_decisions", "claim_deliveries",
     "claim_owner", "clear_pending_ack", "complete_task", "create_decision", "create_task",
     "delete_decision", "delete_instance", "delete_task", "derive_legacy_mirrors",
     "drain_inbox", "enqueue_inbox", "finish_delivery", "finish_run",
     "get_active_task_by_ext_ref", "get_decision", "get_instance", "get_lease", "get_meta",
     "get_owner", "get_run", "get_session_binding", "get_task", "heartbeat_run",
     "list_decisions", "list_deliveries", "list_events", "list_inbox", "list_instances",
-    "list_leases", "list_outbox_events", "list_runs", "list_tasks", "mark_session_renamed",
-    "normalize_task_state", "release_lease", "renew_lease", "resolve_decision",
+    "list_leases", "list_outbox_events", "list_runs", "list_tasks", "lint_decision", "mark_session_renamed",
+    "normalize_decision_title", "normalize_task_state", "open_bound_decision", "open_decision",
+    "release_lease", "renew_lease", "resolve_bound_decision", "resolve_decision",
     "retry_expired_deliveries", "set_meta", "set_pending_ack", "snooze_decision",
-    "start_run", "submit_decision_delivery", "undo_decision_delivery", "unsnooze_decision",
+    "start_run", "submit_and_resolve_decision", "submit_decision_delivery",
+    "undo_bound_decision", "undo_decision_delivery", "unsnooze_decision",
     "update_decision", "update_task", "upsert_instance", "validate_task_transition",
     "verify_lease",
 ]

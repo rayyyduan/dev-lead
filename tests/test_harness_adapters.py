@@ -471,7 +471,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
         )
         conn = core.open_db(self.home)
         try:
-            core.create_decision(conn, self.home, "c-proj", "升级到 SQLite 内核", decision_id="P7")
+            core.create_decision(conn, self.home, "c-proj", "升级到 SQLite 内核", decision_id="P7", body="确认是否将该项目全面切换至单机 SQLite 状态内核", allow_freeform=True)
         finally:
             conn.close()
 
@@ -735,7 +735,7 @@ class HarnessPluginRegistryTest(unittest.TestCase):
             owner = core.get_owner(conn, "ws-fifth")
             self.assertIsNotNone(owner)
             self.assertEqual(owner["owner_harness"], "windsurf")
-            core.create_decision(conn, self.home, "ws-fifth", "验证第 5 端快照", decision_id="P1")
+            core.create_decision(conn, self.home, "ws-fifth", "验证第 5 端快照", decision_id="P1", body="确认第 5 客户端接入后的快照渲染与状态回传正确", allow_freeform=True)
         finally:
             conn.close()
 

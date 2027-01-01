@@ -11,6 +11,7 @@ from typing import Any
 from .errors import (
     ERROR_DECISION_CONFLICT,
     ERROR_INVALID_ARGS,
+    ERROR_INVALID_STATE_TRANSITION,
     ERROR_LEASE_EXPIRED,
     ERROR_NOT_FOUND,
     KernelError,
@@ -39,6 +40,7 @@ def row_to_decision(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["id"],
         "lead_name": row["lead_name"],
         "decision_id": row["decision_id"],
+        "task_id": str(row["task_id"] or "") if "task_id" in keys else "",
         "key": f"{row['lead_name']}::{row['decision_id']}",
         "title": row["title"],
         "body": row["body"],
@@ -125,12 +127,13 @@ def _next_decision_id(conn: sqlite3.Connection, lead_name: str) -> str:
     return f"P{max_n + 1}"
 
 
-def create_decision(
+def open_decision(
     conn: sqlite3.Connection,
     home: str | Path,
     lead_name: str,
     title: str,
     *,
+    task_id: str = "",
     decision_id: str | None = None,
     id: str | None = None,
     body: str = "",
@@ -142,81 +145,53 @@ def create_decision(
     raw_markdown: str = "",
     since_ms: int | None = None,
     since_source: str = "explicit",
+    replace_pending: bool = True,
+    allow_freeform: bool = False,
     project: bool = True,
 ) -> dict[str, Any]:
-    clean_title = str(title or "").strip()
-    if not clean_title:
-        raise ValueError("Decision title must not be empty")
-    ts = now_ms()
-    stable_id = (id or "").strip() or f"dec-{uuid.uuid4().hex[:12]}"
-    lines = body_lines if body_lines is not None else [ln.strip() for ln in str(body or "").splitlines() if ln.strip()]
-    body_text = body if body else "\n".join(lines)
-    lead = lead_name.strip()
-    with tx(conn):
-        dec_code = (decision_id or "").strip() or _next_decision_id(conn, lead)
-        conn.execute(
-            """
-            INSERT INTO decisions (
-                id, lead_name, decision_id, title, body, body_lines_json, issue_id, issue_url,
-                options_json, evidences_json, raw_markdown, status, since_ms, since_source,
-                created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
-            """,
-            (
-                stable_id, lead, dec_code, clean_title, body_text, jdumps(lines),
-                str(issue_id or "").strip(), str(issue_url or "").strip(), jdumps(options or []),
-                jdumps(evidences or []), str(raw_markdown or ""),
-                int(since_ms) if since_ms is not None else ts, since_source, ts, ts,
-            ),
-        )
-        conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, lead))
-        _append_event_raw(
-            conn,
-            home,
-            lead,
-            "decision_created",
-            {
-                "id": stable_id,
-                "decisionId": dec_code,
-                "key": f"{lead}::{dec_code}",
-                "title": clean_title,
-                "issueId": str(issue_id or "").strip(),
-                "optionCount": len(options or []),
-            },
-            ts_ms=ts,
-            bump=False,
-        )
-        append_outbox_event(
-            conn,
-            entity_type="decision",
-            entity_id=stable_id,
-            op="created",
-            payload={
-                "leadName": lead,
-                "decisionId": dec_code,
-                "key": f"{lead}::{dec_code}",
-                "title": clean_title,
-                "body": body_text,
-                "bodyLines": lines,
-                "issueId": str(issue_id or "").strip(),
-                "issueUrl": str(issue_url or "").strip(),
-                "options": options or [],
-                "evidences": evidences or [],
-                "status": "pending",
-                "version": 1,
-                "sinceMs": int(since_ms) if since_ms is not None else ts,
-            },
-            created_at_ms=ts,
-        )
-        bump_rev(conn, home)
-        if project:
-            schedule_projection(conn, home, lead)
-        row = conn.execute("SELECT * FROM decisions WHERE id = ?", (stable_id,)).fetchone()
-    if not conn.in_transaction:
-        from .extensions import trigger_async_pump_if_registered
+    """Open (or upsert) a linted decision bound optionally to `task_id`."""
+    from .decision_binding import open_bound_decision
 
-        trigger_async_pump_if_registered(home, conn=conn)
-    return row_to_decision(row)
+    return open_bound_decision(
+        conn, home, lead_name, title,
+        task_id=task_id, decision_id=decision_id, id=id, body=body, body_lines=body_lines,
+        issue_id=issue_id, issue_url=issue_url, options=options, evidences=evidences,
+        raw_markdown=raw_markdown, since_ms=since_ms, since_source=since_source,
+        replace_pending=replace_pending, allow_freeform=allow_freeform, project=project,
+    )
+
+
+def create_decision(
+    conn: sqlite3.Connection,
+    home: str | Path,
+    lead_name: str,
+    title: str,
+    *,
+    task_id: str = "",
+    decision_id: str | None = None,
+    id: str | None = None,
+    body: str = "",
+    body_lines: list[str] | None = None,
+    issue_id: str = "",
+    issue_url: str = "",
+    options: list[dict[str, Any]] | None = None,
+    evidences: list[dict[str, Any]] | None = None,
+    raw_markdown: str = "",
+    since_ms: int | None = None,
+    since_source: str = "explicit",
+    replace_pending: bool = True,
+    allow_freeform: bool = False,
+    project: bool = True,
+) -> dict[str, Any]:
+    """Create (or upsert) a linted decision and return the decision record."""
+    res = open_decision(
+        conn, home, lead_name, title,
+        task_id=task_id, decision_id=decision_id, id=id, body=body, body_lines=body_lines,
+        issue_id=issue_id, issue_url=issue_url, options=options, evidences=evidences,
+        raw_markdown=raw_markdown, since_ms=since_ms, since_source=since_source,
+        replace_pending=replace_pending, allow_freeform=allow_freeform, project=project,
+    )
+    return res["decision"]
 
 
 def update_decision(
@@ -225,16 +200,39 @@ def update_decision(
     decision_ref: str,
     *,
     lead_name: str | None = None,
+    allow_freeform: bool | None = None,
     project: bool = True,
     **fields: Any,
 ) -> dict[str, Any] | None:
+    from .decision_lint import lint_decision
+
     ts = now_ms()
     with tx(conn):
         row = find_decision_row(conn, decision_ref, lead_name=lead_name)
         if row is None:
             return None
-        sets, vals = ["updated_at_ms = ?"], [ts]
-        for key in ("title", "body", "issue_id", "issue_url", "raw_markdown", "status"):
+        if "status" in fields and fields["status"] is not None:
+            req_st = str(fields["status"]).strip().lower()
+            if req_st and req_st != str(row["status"] or "").strip().lower():
+                raise KernelError(
+                    ERROR_INVALID_STATE_TRANSITION,
+                    "禁止通过 update_decision 直接修改决策状态，请改用 resolve_decision / submit_decision_delivery 走原子状态流转",
+                    details={"decisionId": row["decision_id"], "from": row["status"], "to": req_st},
+                )
+        if any(k in fields and fields[k] is not None for k in ("title", "body", "body_lines", "options")):
+            eff_title = str(fields["title"] if fields.get("title") is not None else row["title"])
+            if fields.get("body") is not None:
+                eff_body = str(fields["body"])
+            elif fields.get("body_lines") is not None:
+                eff_body = "\n".join(str(x).strip() for x in fields["body_lines"] if str(x).strip())
+            else:
+                eff_body = str(row["body"] or "")
+            existing_opts = jloads(row["options_json"], [])
+            eff_opts = fields["options"] if fields.get("options") is not None else existing_opts
+            eff_freeform = (len(existing_opts) < 2 if fields.get("options") is None else False) if allow_freeform is None else bool(allow_freeform)
+            lint_decision(eff_title, eff_body, eff_opts, allow_freeform=eff_freeform)
+        sets, vals = ["version = version + 1", "updated_at_ms = ?"], [ts]
+        for key in ("title", "body", "issue_id", "issue_url", "raw_markdown"):
             if key in fields and fields[key] is not None:
                 sets.append(f"{key} = ?")
                 vals.append(fields[key])
@@ -278,56 +276,19 @@ def resolve_decision(
     selected_option: str = "",
     note: str = "",
     status: str = "resolved",
+    expected_version: int | None = None,
+    target_task_state: str = "working",
     project: bool = True,
 ) -> dict[str, Any] | None:
-    ts = now_ms()
-    with tx(conn):
-        row = find_decision_row(conn, decision_ref, lead_name=lead_name)
-        if row is None:
-            return None
-        next_delivery_state = "applied" if status == "resolved" else "undone"
-        conn.execute(
-            """
-            UPDATE decisions
-            SET status = ?, resolved_option = ?, resolved_note = ?, resolved_at_ms = ?,
-                snoozed_until_ms = NULL, snooze_duration = '', pending_ack_json = NULL,
-                delivery_state = ?, version = version + 1, updated_at_ms = ?
-            WHERE id = ?
-            """,
-            (status, str(selected_option or "").strip(), str(note or "").strip(), ts, next_delivery_state, ts, row["id"]),
-        )
-        conn.execute(
-            """
-            UPDATE decision_deliveries
-            SET state = ?, claim_expires_at_ms = NULL, updated_at_ms = ?
-            WHERE decision_uuid = ? AND state IN ('queued', 'claimed', 'executing')
-            """,
-            (next_delivery_state, ts, row["id"]),
-        )
-        _consume_compat_inbox_for_decision(conn, row["lead_name"], row["decision_id"], ts)
-        updated = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
-        append_outbox_event(
-            conn,
-            entity_type="decision",
-            entity_id=str(row["id"]),
-            op=status,
-            payload={
-                "leadName": updated["lead_name"],
-                "decisionId": updated["decision_id"],
-                "key": f"{updated['lead_name']}::{updated['decision_id']}",
-                "title": updated["title"],
-                "status": updated["status"],
-                "version": int(updated["version"] or 1),
-                "deliveryState": updated["delivery_state"],
-                "resolvedOption": updated["resolved_option"],
-                "resolvedNote": updated["resolved_note"],
-            },
-            created_at_ms=ts,
-        )
-        bump_rev(conn, home)
-        if project:
-            schedule_projection(conn, home, row["lead_name"])
-    return row_to_decision(updated)
+    """Resolve a decision (with optional version lock and bound-task pushback) and return the decision record."""
+    from .decision_binding import resolve_bound_decision
+
+    res = resolve_bound_decision(
+        conn, home, decision_ref, lead_name=lead_name, selected_option=selected_option,
+        note=note, status=status, expected_version=expected_version,
+        target_task_state=target_task_state, project=project,
+    )
+    return res["decision"] if res is not None else None
 
 
 def delete_decision(
@@ -541,131 +502,19 @@ def submit_decision_delivery(
     undo_window_ms: int = DEFAULT_UNDO_WINDOW_MS, delivery: str = "inbox_queued",
     owner: str = "", harness: str = "", message: str = "",
     enqueue_inbox_compat: bool = True, resolve: bool = False,
+    target_task_state: str = "working",
     now_ms_val: int | None = None, project: bool = True,
 ) -> dict[str, Any]:
-    """Atomically record a two-state decision submission with optimistic lock, idempotency, and server undo window."""
-    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
-    clean_opt, clean_note = str(option_id or "").strip(), str(note or "").strip()
-    clean_req_id = str(request_id or "").strip() or f"req-{uuid.uuid4().hex[:14]}"
-    clean_delivery_mode = str(delivery or "inbox_queued").strip() or "inbox_queued"
-    eff_undo_ms = max(0, int(undo_window_ms))
+    """Atomically record a decision submission with optimistic lock, idempotency, optional atomic resolve, and 5s undo."""
+    from .decision_binding import submit_and_resolve_decision
 
-    with tx(conn):
-        existing_del = conn.execute("SELECT * FROM decision_deliveries WHERE request_id = ?", (clean_req_id,)).fetchone()
-        if existing_del is not None:
-            dec_row = conn.execute("SELECT * FROM decisions WHERE id = ?", (existing_del["decision_uuid"],)).fetchone()
-            return {
-                "ok": True, "idempotent": True,
-                "decision": row_to_decision(dec_row) if dec_row is not None else None,
-                "delivery": row_to_delivery(existing_del), "inbox_id": None,
-            }
-
-        row = find_decision_row(conn, decision_ref, lead_name=lead_name)
-        if row is None:
-            raise KernelError(ERROR_NOT_FOUND, f"Decision not found: {decision_ref}")
-
-        cur_version = int(row["version"] or 1)
-        dec_key = f"{row['lead_name']}::{row['decision_id']}"
-        if row["status"] != "pending":
-            raise KernelError(
-                ERROR_DECISION_CONFLICT,
-                f"决策 {dec_key} 当前状态为 {row['status']}，不可再次提交",
-                details={"decisionKey": dec_key, "status": row["status"], "currentVersion": cur_version},
-            )
-        if expected_version is not None and int(expected_version) != cur_version:
-            raise KernelError(
-                ERROR_DECISION_CONFLICT,
-                f"决策 {dec_key} 版本冲突（期望 v{expected_version}，当前 v{cur_version}）",
-                details={"decisionKey": dec_key, "expectedVersion": int(expected_version), "currentVersion": cur_version},
-            )
-
-        final_msg = str(message or "").strip() or format_decision_message(row["decision_id"], row["title"], clean_opt, clean_note)
-        if not final_msg:
-            raise KernelError(ERROR_INVALID_ARGS, "Decision option, note, or message must not be empty")
-
-        # Supersede any prior queued/claimed deliveries for the same decision so A->B changes are never lost.
-        prior_rows = conn.execute(
-            "SELECT delivery_id FROM decision_deliveries WHERE decision_uuid = ? AND state IN ('queued', 'claimed')",
-            (row["id"],),
-        ).fetchall()
-        for pr in prior_rows:
-            conn.execute(
-                "UPDATE decision_deliveries SET state = 'undone', last_error = 'superseded', updated_at_ms = ? WHERE delivery_id = ?",
-                (ref_ms, pr["delivery_id"]),
-            )
-            _consume_compat_inbox_for_delivery(conn, str(pr["delivery_id"]), ref_ms)
-
-        delivery_id = f"del-{uuid.uuid4().hex[:12]}"
-        next_version, undo_until = cur_version + 1, ref_ms + eff_undo_ms
-        initial_state = "applied" if resolve else "queued"
-        norm_h = normalize_harness(harness, home=home) if harness else ""
-        conn.execute(
-            "INSERT INTO decision_deliveries (delivery_id, decision_uuid, decision_key, lead_name, option_id, note, "
-            "request_id, expected_version, state, undo_until_ms, claimed_by, claim_expires_at_ms, attempt_count, "
-            "last_error, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, 0, '', ?, ?)",
-            (delivery_id, row["id"], dec_key, row["lead_name"], clean_opt, clean_note, clean_req_id, cur_version, initial_state, undo_until, ref_ms, ref_ms),
-        )
-
-        if resolve:
-            conn.execute(
-                "UPDATE decisions SET status = 'resolved', resolved_option = ?, resolved_note = ?, resolved_at_ms = ?, "
-                "snoozed_until_ms = NULL, snooze_duration = '', pending_ack_json = NULL, version = ?, "
-                "delivery_state = 'applied', updated_at_ms = ? WHERE id = ?",
-                (clean_opt, clean_note, ref_ms, next_version, ref_ms, row["id"]),
-            )
-        else:
-            ack = {
-                "sentAtMs": ref_ms, "expiresAtMs": ref_ms + PENDING_ACK_TTL_MS,
-                "delivery": clean_delivery_mode, "deliveryId": delivery_id, "requestId": clean_req_id,
-                "undoUntilMs": undo_until, "selectedOption": clean_opt, "note": clean_note,
-                "owner": str(owner or "").strip(), "harness": norm_h,
-            }
-            conn.execute(
-                "UPDATE decisions SET pending_ack_json = ?, snoozed_until_ms = NULL, snooze_duration = '', "
-                "version = ?, delivery_state = 'queued', updated_at_ms = ? WHERE id = ?",
-                (jdumps(ack), next_version, ref_ms, row["id"]),
-            )
-
-        inbox_id: str | None = None
-        if enqueue_inbox_compat:
-            item = enqueue_inbox(
-                conn, home, row["lead_name"], final_msg, source="panel", title=row["title"],
-                decision_id=row["decision_id"],
-                meta={"selectedOption": clean_opt, "note": clean_note, "delivery": clean_delivery_mode, "deliveryId": delivery_id, "requestId": clean_req_id},
-                created_at_ms=ref_ms, bump=False,
-            )
-            inbox_id = item["id"]
-
-        _append_event_raw(
-            conn, home, row["lead_name"], "decision_sent",
-            {
-                "decisionId": row["decision_id"], "key": dec_key, "deliveryId": delivery_id,
-                "requestId": clean_req_id, "version": next_version, "title": row["title"],
-                "selectedOption": clean_opt, "note": clean_note, "conversationId": str(owner or "").strip(),
-                "harness": norm_h, "delivery": clean_delivery_mode, "undoUntilMs": undo_until,
-            },
-            ts_ms=ref_ms, bump=False,
-        )
-        append_outbox_event(
-            conn, entity_type="decision_delivery", entity_id=delivery_id,
-            op="queued" if not resolve else "applied",
-            payload={"decisionUuid": row["id"], "decisionKey": dec_key, "leadName": row["lead_name"], "optionId": clean_opt, "requestId": clean_req_id, "version": next_version, "undoUntilMs": undo_until},
-            created_at_ms=ref_ms,
-        )
-        bump_rev(conn, home)
-        if project:
-            schedule_projection(conn, home, row["lead_name"])
-        dec_after = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["id"],)).fetchone()
-        del_after = conn.execute("SELECT * FROM decision_deliveries WHERE delivery_id = ?", (delivery_id,)).fetchone()
-
-    if not conn.in_transaction:
-        from .extensions import trigger_async_pump_if_registered
-
-        trigger_async_pump_if_registered(home, conn=conn)
-    return {
-        "ok": True, "idempotent": False, "decision": row_to_decision(dec_after),
-        "delivery": row_to_delivery(del_after), "inbox_id": inbox_id, "message": final_msg,
-    }
+    return submit_and_resolve_decision(
+        conn, home, decision_ref, lead_name=lead_name, option_id=option_id, note=note,
+        request_id=request_id, expected_version=expected_version, undo_window_ms=undo_window_ms,
+        delivery=delivery, owner=owner, harness=harness, message=message,
+        enqueue_inbox_compat=enqueue_inbox_compat, resolve=resolve,
+        target_task_state=target_task_state, now_ms_val=now_ms_val, project=project,
+    )
 
 
 def undo_decision_delivery(
@@ -673,72 +522,13 @@ def undo_decision_delivery(
     delivery_id: str = "", decision_ref: str = "", lead_name: str | None = None,
     reason: str = "", now_ms_val: int | None = None, project: bool = True,
 ) -> dict[str, Any]:
-    """Atomically undo a queued/claimed decision delivery within its server-side `undo_until_ms` window."""
-    ref_ms = now_ms() if now_ms_val is None else int(now_ms_val)
-    clean_did, clean_reason = str(delivery_id or "").strip(), str(reason or "").strip()
+    """Atomically undo a queued/claimed decision delivery within its `undo_until_ms` window (rolling back task if needed)."""
+    from .decision_binding import undo_bound_decision
 
-    with tx(conn):
-        del_row: sqlite3.Row | None = None
-        if clean_did:
-            del_row = conn.execute("SELECT * FROM decision_deliveries WHERE delivery_id = ?", (clean_did,)).fetchone()
-        elif decision_ref:
-            dec_row = find_decision_row(conn, decision_ref, lead_name=lead_name)
-            if dec_row is not None:
-                del_row = conn.execute(
-                    "SELECT * FROM decision_deliveries WHERE decision_uuid = ? ORDER BY created_at_ms DESC, delivery_id DESC LIMIT 1",
-                    (dec_row["id"],),
-                ).fetchone()
-        if del_row is None:
-            raise KernelError(ERROR_NOT_FOUND, f"Decision delivery not found: {clean_did or decision_ref}")
-
-        cur_state = str(del_row["state"])
-        if cur_state == "undone":
-            dec_row = conn.execute("SELECT * FROM decisions WHERE id = ?", (del_row["decision_uuid"],)).fetchone()
-            return {"ok": True, "alreadyUndone": True, "delivery": row_to_delivery(del_row), "decision": row_to_decision(dec_row) if dec_row is not None else None}
-        if cur_state in ("executing", "applied"):
-            raise KernelError(
-                ERROR_DECISION_CONFLICT,
-                f"决策投递 {del_row['delivery_id']} 已进入 {cur_state} 状态，无法撤回",
-                details={"deliveryId": del_row["delivery_id"], "state": cur_state},
-            )
-        undo_until = int(del_row["undo_until_ms"] or 0)
-        if undo_until > 0 and ref_ms > undo_until:
-            raise KernelError(
-                ERROR_DECISION_CONFLICT,
-                f"决策投递 {del_row['delivery_id']} 已超过服务端撤销窗口，无法撤回",
-                details={"deliveryId": del_row["delivery_id"], "undoUntilMs": undo_until, "nowMs": ref_ms},
-            )
-
-        conn.execute(
-            "UPDATE decision_deliveries SET state = 'undone', claim_expires_at_ms = NULL, last_error = ?, updated_at_ms = ? WHERE delivery_id = ?",
-            (clean_reason or "user_undo", ref_ms, del_row["delivery_id"]),
-        )
-        _consume_compat_inbox_for_delivery(conn, str(del_row["delivery_id"]), ref_ms)
-        conn.execute(
-            "UPDATE decisions SET status = 'pending', pending_ack_json = NULL, delivery_state = 'undone', "
-            "resolved_option = '', resolved_note = '', resolved_at_ms = NULL, version = version + 1, updated_at_ms = ? WHERE id = ?",
-            (ref_ms, del_row["decision_uuid"]),
-        )
-        _append_event_raw(
-            conn, home, del_row["lead_name"], "decision_undone",
-            {"deliveryId": del_row["delivery_id"], "decisionKey": del_row["decision_key"], "reason": clean_reason},
-            ts_ms=ref_ms, bump=False,
-        )
-        append_outbox_event(
-            conn, entity_type="decision_delivery", entity_id=str(del_row["delivery_id"]), op="undone",
-            payload={"decisionUuid": del_row["decision_uuid"], "decisionKey": del_row["decision_key"], "reason": clean_reason},
-            created_at_ms=ref_ms,
-        )
-        bump_rev(conn, home)
-        if project:
-            schedule_projection(conn, home, str(del_row["lead_name"]))
-        dec_after = conn.execute("SELECT * FROM decisions WHERE id = ?", (del_row["decision_uuid"],)).fetchone()
-        del_after = conn.execute("SELECT * FROM decision_deliveries WHERE delivery_id = ?", (del_row["delivery_id"],)).fetchone()
-
-    return {
-        "ok": True, "alreadyUndone": False, "delivery": row_to_delivery(del_after),
-        "decision": row_to_decision(dec_after) if dec_after is not None else None,
-    }
+    return undo_bound_decision(
+        conn, home, delivery_id=delivery_id, decision_ref=decision_ref, lead_name=lead_name,
+        reason=reason, now_ms_val=now_ms_val, project=project,
+    )
 
 
 def retry_expired_deliveries(
@@ -869,13 +659,19 @@ def finish_delivery(
             raise KernelError(ERROR_NOT_FOUND, f"Decision delivery not found: {clean_did}")
         conn.execute("UPDATE decision_deliveries SET state = ?, claim_expires_at_ms = NULL, last_error = ?, updated_at_ms = ? WHERE delivery_id = ?", (clean_state, str(error or "")[:1000], ref_ms, clean_did))
         _consume_compat_inbox_for_delivery(conn, clean_did, ref_ms)
-        if clean_state == "applied" and resolve:
+        dec_row = conn.execute("SELECT * FROM decisions WHERE id = ?", (row["decision_uuid"],)).fetchone()
+        if clean_state == "applied" and resolve and dec_row is not None and dec_row["status"] == "pending":
             conn.execute(
                 "UPDATE decisions SET status = 'resolved', resolved_option = ?, resolved_note = ?, resolved_at_ms = ?, "
                 "pending_ack_json = NULL, snoozed_until_ms = NULL, snooze_duration = '', delivery_state = 'applied', "
                 "version = version + 1, updated_at_ms = ? WHERE id = ?",
                 (row["option_id"], row["note"], ref_ms, ref_ms, row["decision_uuid"]),
             )
+            bound_tid = str(dec_row["task_id"] or "") if "task_id" in dec_row.keys() else ""
+            if bound_tid:
+                from .decision_binding import resume_bound_task_in_tx
+
+                resume_bound_task_in_tx(conn, bound_tid, ref_ms, target_state="working")
             if project:
                 schedule_projection(conn, home, str(row["lead_name"]))
         else:

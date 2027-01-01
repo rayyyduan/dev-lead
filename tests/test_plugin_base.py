@@ -564,7 +564,7 @@ class TestLifecycleAndCliEndToEnd(unittest.TestCase):
         try:
             upsert_instance(conn, self.home, "dev-core", scope="kernel")
             create_task(conn, self.home, "dev-core", "Core ledger task", ext_ref="github:rayyyduan/dev-lead#99")
-            create_decision(conn, self.home, "dev-core", "Core ledger decision")
+            create_decision(conn, self.home, "dev-core", "Core ledger decision", body="Verify plugin registry operations preserve core ledger", allow_freeform=True)
         finally:
             conn.close()
 

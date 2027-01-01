@@ -77,6 +77,8 @@ class SidecarServerTest(unittest.TestCase):
             core.create_decision(
                 conn, self.dev_lead_home, "daily-bugs", "方案 A vs 方案 B（推荐 A）",
                 decision_id="P1",
+                body="两套修复路径在改动面与回归风险上存在差异，请拍板",
+                allow_freeform=True,
             )
             core.create_task(conn, self.dev_lead_home, "daily-bugs", "修复边界空指针", code="T1")
         finally:

@@ -333,7 +333,7 @@ process.exit(1);
       ]) {
         runCoreCli(devLeadHome, ['instance', 'upsert', `--name=${name}`]);
         runCoreCli(devLeadHome, ['instance', 'claim-owner', `--name=${name}`, `--session-id=${sid}`, `--harness=${harness}`, `--cwd=${tmpRoot}`]);
-        runCoreCli(devLeadHome, ['decision', 'create', `--lead=${name}`, '--decision-id=P1', `--title=${title}`]);
+        runCoreCli(devLeadHome, ['decision', 'create', `--lead=${name}`, '--decision-id=P1', `--title=${title}`, '--body=多端唤醒联调测试需要确认当前方案。', '--allow-freeform']);
       }
 
       started = startServer({
@@ -489,7 +489,7 @@ describe('Declarative 5th harness plugin — snapshot badge metadata & transport
       runCliWithEnv(['plugin', 'sync']);
       runCliWithEnv(['instance', 'upsert', '--name=ws-lead']);
       runCliWithEnv(['instance', 'claim-owner', '--name=ws-lead', '--session-id=ws-sess-55', '--harness=codeium']);
-      runCliWithEnv(['decision', 'create', '--lead=ws-lead', '--decision-id=P1', '--title=启用第 5 端插件？']);
+      runCliWithEnv(['decision', 'create', '--lead=ws-lead', '--decision-id=P1', '--title=启用第 5 端插件？', '--body=第 5 客户端传输驱动已就绪，请确认启用。', '--allow-freeform']);
 
       const decSnap = runCliWithEnv(['decisions-snapshot', '--scope=all']);
       const ovSnap = runCliWithEnv(['overview-snapshot', '--scope=all']);

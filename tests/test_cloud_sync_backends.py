@@ -1332,7 +1332,8 @@ class TestTwoMachineFullPipeline(unittest.TestCase):
                 t_shared_del = core.create_task(conn_a, home_a, "core-lead", "待删除的旧基线任务")
                 d_arch = core.create_decision(
                     conn_a, home_a, "core-lead", "是否启用多机云端状态同步",
-                    decision_id="D-SYNC-1", options=[{"key": "A", "label": "启用"}, {"key": "B", "label": "暂缓"}],
+                    decision_id="D-SYNC-1", body="确认在多台研发机器间自动同步任务与决策状态",
+                    options=[{"key": "A", "label": "启用"}, {"key": "B", "label": "暂缓"}],
                 )
             finally:
                 conn_a.close()

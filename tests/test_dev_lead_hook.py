@@ -111,7 +111,7 @@ class DevLeadHookE2ETest(unittest.TestCase):
         conn = core.open_db(self.home)
         try:
             core.upsert_instance(conn, self.home, "daily-bugs", header="**🦊：<随机狐狸关心话>**")
-            core.create_decision(conn, self.home, "daily-bugs", "接口超时重试策略选择", decision_id="P1")
+            core.create_decision(conn, self.home, "daily-bugs", "接口超时重试策略选择", decision_id="P1", body="当前弱网环境下超时偏多，请确认指数退避重试策略", allow_freeform=True)
         finally:
             conn.close()
 
@@ -359,6 +359,7 @@ class DevLeadHookE2ETest(unittest.TestCase):
             core.create_decision(
                 conn, self.home, "watchdog-ops", "确认启用新监控策略？",
                 decision_id="P1",
+                body="新监控策略可降低误报率，确认是否立即切换上线",
                 options=[{"label": "立即切换", "recommended": True}, {"label": "暂缓", "recommended": False}],
             )
             core.create_task(

@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .decision_binding import assert_no_pending_decisions_for_task, cascade_cancel_task_decisions
 from .errors import ERROR_INVALID_ARGS, ERROR_INVALID_STATE_TRANSITION, ERROR_STATE_CONFLICT, KernelError
 from .schema import bump_rev, schedule_projection, tx
 from .store_comms import append_event as _append_event_raw
@@ -260,6 +261,8 @@ def update_task(
             sets.extend(["completed_at_ms = NULL", "archived_at_ms = NULL"])
         vals.append(task_id)
         conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
+        if next_state == "canceled" and cur_state != "canceled":
+            cascade_cancel_task_decisions(conn, task_id, ts)
         updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         _emit_task_mutation(
             conn, home, row["lead_name"], task_id, "updated",
@@ -303,6 +306,8 @@ def complete_task(
 
         cur_state = resolve_row_state(row)
         _check_expected_version(row, task_id, cur_state, expected_version)
+        if target_state == "done":
+            assert_no_pending_decisions_for_task(conn, task_id)
         validate_task_transition(cur_state, target_state, allow_complete=True, task_id=task_id)
 
         next_level = str(row["verification_level"] or "UNVERIFIED") if "verification_level" in row.keys() else "UNVERIFIED"
@@ -320,6 +325,8 @@ def complete_task(
             "completed_at_ms = ?, updated_at_ms = ? WHERE id = ?",
             (target_state, next_note, mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], next_level, eff_rev, eff_rev, ts, ts, task_id),
         )
+        if target_state == "canceled":
+            cascade_cancel_task_decisions(conn, task_id, ts)
         task_lease = get_lease(conn, "task", task_id)
         if task_lease is not None and int(task_lease["expires_at_ms"]) > ts:
             release_lease(conn, home, "task", task_id, epoch=lease_epoch, force=(lease_epoch is None), now_ms_val=ts)

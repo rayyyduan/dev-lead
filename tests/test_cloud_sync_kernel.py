@@ -330,7 +330,7 @@ class TestCloudSyncKernel(unittest.TestCase):
                 conn, self.home_a, "alpha", "绝对路径任务", task_id="t-abs",
                 agent_id="local-agent-999", summary_path="/Users/alice/private/report.md",
             )
-            dec = core.create_decision(conn, self.home_a, "alpha", "数据库选型", decision_id="D-1")
+            dec = core.create_decision(conn, self.home_a, "alpha", "数据库选型确认", decision_id="D-1", body="评估本地单机嵌入式数据库方案与长期维护成本", allow_freeform=True)
             core.set_pending_ack(conn, self.home_a, dec["id"], owner="conv-local-session-777", delivery="direct")
             core.enqueue_inbox(
                 conn, self.home_a, "alpha", "处理告警",
@@ -394,10 +394,10 @@ class TestCloudSyncKernel(unittest.TestCase):
             core.create_task(conn_b, self.home_b, "alpha", "共享任务", task_id="t-shared", status="done", created_at_ms=1500)
 
             # Decision: A resolved D-1 earlier, B still pending & snoozed later -> resolved must NEVER roll back!
-            d_a = core.create_decision(conn_a, self.home_a, "alpha", "上线窗口", decision_id="D-1", id="dec-shared-d1")
+            d_a = core.create_decision(conn_a, self.home_a, "alpha", "上线窗口确认", decision_id="D-1", id="dec-shared-d1", body="确认本轮迭代在今晚还是明早发布上线", allow_freeform=True)
             core.resolve_decision(conn_a, self.home_a, d_a["id"], selected_option="今晚发版")
             conn_a.execute("UPDATE decisions SET updated_at_ms = 2000, resolved_at_ms = 2000 WHERE id = ?", (d_a["id"],))
-            d_b = core.create_decision(conn_b, self.home_b, "alpha", "上线窗口", decision_id="D-1", id="dec-shared-d1")
+            d_b = core.create_decision(conn_b, self.home_b, "alpha", "上线窗口确认", decision_id="D-1", id="dec-shared-d1", body="确认本轮迭代在今晚还是明早发布上线", allow_freeform=True)
             conn_b.execute("UPDATE decisions SET updated_at_ms = 5000, snoozed_until_ms = 9000 WHERE id = ?", (d_b["id"],))
 
             # Inbox: same id consumed on B, unread on A -> monotonic consumed_at_ms
@@ -502,7 +502,7 @@ class TestCloudSyncKernel(unittest.TestCase):
                 core.upsert_instance(c, h, "alpha", updated_at_ms=1000)
                 core.upsert_instance(c, h, "to-drop", updated_at_ms=1000)
                 core.create_task(c, h, "alpha", "要删的任务", task_id="t-drop", created_at_ms=1000)
-                core.create_decision(c, h, "alpha", "要删的拍板", decision_id="D-drop", id="dec-drop-1")
+                core.create_decision(c, h, "alpha", "要删的拍板", decision_id="D-drop", id="dec-drop-1", body="用于测试跨机器删除后墓碑同步不复活的样例决策", allow_freeform=True)
                 c.execute("UPDATE tasks SET updated_at_ms = 1000 WHERE id = 't-drop'")
                 c.execute("UPDATE decisions SET updated_at_ms = 1000 WHERE id = 'dec-drop-1'")
 
@@ -816,7 +816,7 @@ class TestCloudSyncKernel(unittest.TestCase):
         conn_a = core.open_db(self.home_a)
         core.upsert_instance(conn_a, self.home_a, "offline-lead", scope="离线回放测试", workspace="/local/only")
         core.create_task(conn_a, self.home_a, "offline-lead", "离线任务", task_id="t-off-1")
-        core.create_decision(conn_a, self.home_a, "offline-lead", "离线拍板", decision_id="D-off-1")
+        core.create_decision(conn_a, self.home_a, "offline-lead", "离线拍板同步确认", decision_id="D-off-1", body="用于验证离线导出与导入完整回放的样例决策", allow_freeform=True)
         conn_a.close()
         (self.home_a / "preferences.md").write_text("离线偏好\n", encoding="utf-8")
 
@@ -922,7 +922,7 @@ class TestCloudSyncKernel(unittest.TestCase):
                 core.upsert_instance(c, h, "lead2", updated_at_ms=future_ms)
                 core.create_task(c, h, "lead1", "时钟偏移任务", task_id="t-skew", created_at_ms=future_ms)
                 c.execute("UPDATE tasks SET updated_at_ms = ? WHERE id = 't-skew'", (future_ms,))
-                core.create_decision(c, h, "lead1", "时钟偏移决议", decision_id="D-skew", id="dec-skew-1")
+                core.create_decision(c, h, "lead1", "时钟偏移决议", decision_id="D-skew", id="dec-skew-1", body="用于验证时钟偏移场景下删除墓碑单调递增行为", allow_freeform=True)
                 c.execute("UPDATE decisions SET updated_at_ms = ? WHERE id = 'dec-skew-1'", (future_ms,))
                 core.create_task(c, h, "lead1", "将被移交并级联删除", task_id="t-handoff", created_at_ms=1000)
                 c.execute("UPDATE tasks SET updated_at_ms = 1000 WHERE id = 't-handoff'")

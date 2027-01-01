@@ -13,6 +13,7 @@ from core.extensions import DEFAULT_IDLE_MINUTES
 from .mcp_message_tools import build_message_tool_definitions
 from .mcp_recall_tools import build_recall_tool_definitions
 from core.memory import DEFAULT_MEMORY_TOKEN_BUDGET
+from core.task_state import TASK_STATES
 from core.utils import (
     EVIDENCE_KINDS,
     MEMORY_KINDS,
@@ -55,6 +56,9 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "title": {"type": "string", "minLength": 1, "description": "6–14 字一眼看懂的人话短标题（例如：总览重构为任务状态清单、侧栏面板白屏修复），长背景请写入简报/详报。"},
                     "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符，向后兼容；推荐直接把 title 写简短）。"},
                     "code": {"type": "string", "description": "Short task code (e.g. T17-1, W7)."},
+                    "state": {"type": "string", "enum": [*TASK_STATES, "cancelled"], "description": "Authoritative 6-state task state (planned/working/waiting/done/canceled)."},
+                    "state_note": {"type": "string", "description": "Single-line reason required for waiting state (<=200 chars)."},
+                    "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES), "description": "Legacy alias mapped into 6-state."},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES), "default": "general"},
                     "ext_ref": {"type": "string", "description": "External issue/PR reference for collision protection."},
                     "agent_id": {"type": "string", "description": "Assigned subagent conversation ID."},
@@ -82,7 +86,11 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "code": {"type": "string"},
                     "title": {"type": "string", "description": "6–14 字一眼看懂的人话短标题。"},
                     "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符，向后兼容；传空串可清空）。"},
-                    "status": {"type": "string", "enum": ["active", "done", "cancelled"]},
+                    "status": {"type": "string", "enum": ["active", "done", "cancelled", "canceled"]},
+                    "state": {"type": "string", "enum": [*TASK_STATES, "cancelled"]},
+                    "state_note": {"type": "string"},
+                    "expected_version": {"type": "integer", "minimum": 1},
+                    "reopen": {"type": "boolean", "default": False},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES)},
                     "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES)},
                     "revision": {"type": "string"},
@@ -106,7 +114,10 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "required": ["task_id"],
                 "properties": {
                     "task_id": {"type": "string", "minLength": 1},
-                    "status": {"type": "string", "enum": ["done", "cancelled"], "default": "done"},
+                    "status": {"type": "string", "enum": ["done", "canceled", "cancelled"], "default": "done"},
+                    "state": {"type": "string", "enum": ["done", "canceled", "cancelled"]},
+                    "state_note": {"type": "string"},
+                    "expected_version": {"type": "integer", "minimum": 1},
                     "cwd": {"type": "string"},
                     "revision": {"type": "string"},
                     "force": {"type": "boolean", "default": False},
@@ -127,10 +138,13 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "lead": {"type": "string", "minLength": 1},
                     "title": {"type": "string", "minLength": 1},
+                    "task_id": {"type": "string", "default": "", "description": "Optional bound task ID; automatically moves the task into needs_you."},
                     "body": {"type": "string", "default": ""},
                     "decision_id": {"type": "string"},
                     "issue_id": {"type": "string"},
                     "issue_url": {"type": "string"},
+                    "replace_pending": {"type": "boolean", "default": True, "description": "Replace existing pending decision on same task (or standalone title) in-place."},
+                    "allow_freeform": {"type": "boolean", "default": False, "description": "Exempt 2-4 options linter check when freeform user input is needed."},
                     "options": {
                         "type": "array",
                         "items": {
@@ -161,6 +175,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "lead": {"type": "string"},
                     "option": {"type": "string", "default": ""},
                     "note": {"type": "string", "default": ""},
+                    "expected_version": {"type": "integer", "minimum": 1},
                 },
                 "additionalProperties": False,
             },
@@ -344,7 +359,7 @@ def normalize_decision_options(raw_options: list[Any] | None) -> list[dict[str, 
             raise KernelError(ERROR_INVALID_ARGS, f"options[{idx}].label must not be empty")
         raw_key = str(item.get("key") or "").strip()
         if raw_key:
-            used.add(raw_key)
+            used.add(raw_key.lower())
         staged.append((
             raw_key or None,
             label,
@@ -356,8 +371,8 @@ def normalize_decision_options(raw_options: list[Any] | None) -> list[dict[str, 
         n = 0
         while True:
             cand = chr(ord("A") + n) if n < 26 else f"OPT{n + 1}"
-            if cand not in used:
-                used.add(cand)
+            if cand.lower() not in used:
+                used.add(cand.lower())
                 return cand
             n += 1
 

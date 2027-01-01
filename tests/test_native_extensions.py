@@ -382,7 +382,7 @@ class MCPServerSubprocessTest(unittest.TestCase):
 
             _send_ndjson(proc, {
                 "jsonrpc": "2.0", "id": 12, "method": "tools/call",
-                "params": {"name": "devlead_decision_open", "arguments": {"lead": "alpha", "title": "第二条决策"}},
+                "params": {"name": "devlead_decision_open", "arguments": {"lead": "alpha", "title": "第二条决策", "body": "用于验证自动递增编号 P2 的测试背景说明", "allow_freeform": True}},
             })
             dec2 = json.loads(_recv_ndjson(proc)["result"]["content"][0]["text"])
             self.assertEqual(dec2["decision_id"], "P2")
@@ -532,7 +532,7 @@ class SessionsPATest(unittest.TestCase):
             core.upsert_instance(conn, self.home, "lead-wait", scope="Needs decision")
             core.claim_owner(conn, self.home, "lead-wait", "sid-waiting", harness="antigravity")
             core.bind_session(conn, self.home, "sid-waiting", "lead-wait", harness="antigravity")
-            core.create_decision(conn, self.home, "lead-wait", "选方案 A 还是 B？")
+            core.create_decision(conn, self.home, "lead-wait", "选方案 A 还是 B？", body="两套实现方案在性能与复杂度间存在权衡需确认", allow_freeform=True)
 
             # 3. stalled lead (active task started 90 min ago)
             core.upsert_instance(conn, self.home, "lead-stall", scope="Stalled worker")

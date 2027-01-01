@@ -412,6 +412,7 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
                     "mega-lead",
                     f"方案分叉待拍板 #{i}：是否启用增量索引缓存？",
                     decision_id=f"P{i}",
+                    body="增量索引缓存可降低冷启动扫描耗时，请确认是否开启",
                     options=[{"key": "A", "label": "启用", "recommended": True}, {"key": "B", "label": "暂缓"}],
                 )
             for i in range(1, 15):

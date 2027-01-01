@@ -63,6 +63,8 @@ def compact_task_view(task: dict[str, Any], *, include_lead: bool = False) -> di
         out["lead_name"] = _s(task.get("lead_name"))
     out.update({
         "code": _s(task.get("code")),
+        "state": _s(task.get("state")),
+        "version": int(task.get("version") or 1),
         "status": _s(task.get("status")),
         "lifecycle_state": _s(task.get("lifecycle_state")),
         "title": str(task.get("title") or ""),
@@ -71,6 +73,8 @@ def compact_task_view(task: dict[str, Any], *, include_lead: bool = False) -> di
         "summary_path": _s(task.get("summary_path")),
         "updated_at_ms": task.get("updated_at_ms"),
     })
+    if (state_note := _s(task.get("state_note"))):
+        out["state_note"] = state_note
     return out
 
 
@@ -97,9 +101,12 @@ def compact_decision_view(decision: dict[str, Any], *, include_lead: bool = Fals
     out: dict[str, Any] = {"decision_id": _s(decision.get("decision_id"))}
     if include_lead:
         out["lead_name"] = _s(decision.get("lead_name"))
+    if (task_id := _s(decision.get("task_id"))):
+        out["task_id"] = task_id
     out.update({
         "title": str(decision.get("title") or ""),
         "status": _s(decision.get("status")),
+        "version": int(decision.get("version") or 1),
         "options": [lbl for opt in raw_opts if (lbl := compact_decision_option(opt))],
         "updated_at_ms": decision.get("updated_at_ms"),
     })

@@ -52,7 +52,7 @@ class CoreRouterAndDirectoryTest(unittest.TestCase):
                 workspace="/workspace/webapp-frontend",
             )
             core.claim_owner(conn, self.home, "frontend", "conv-fe-1", harness="claude", cwd="/workspace/webapp-frontend")
-            core.create_decision(conn, self.home, "frontend", "大文件转存超限提示改造", decision_id="P1")
+            core.create_decision(conn, self.home, "frontend", "大文件转存超限提示改造", decision_id="P1", body="用户反馈大文件上传超限时错误提示不清晰，请确认改造方案", allow_freeform=True)
             core.create_task(conn, self.home, "frontend", "排查 413 超限", code="T1-1", agent_id="ag-1", summary_path="reports/T1-1.summary.md")
 
             core.upsert_instance(

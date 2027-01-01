@@ -106,10 +106,8 @@ class TestCliCompactViews(unittest.TestCase):
             issue_url="https://example.com/issues/44",
             options=[
                 {"key": "A", "label": "独立 cli_views.py 投影", "recommended": True, "detail": "详细说明" * 20},
-                {"key": "B", "label": "内联写法（推荐）", "recommended": True, "detail": "重复推荐文案不叠加"},
+                {"key": "B", "label": "内联写法（推荐）", "recommended": False, "detail": "重复推荐文案不叠加"},
                 {"label": "维持原状", "recommended": False},
-                {"key": "D", "label": "", "detail": "仅 detail 兜底"},
-                {"key": "E"},
             ],
             evidences=[{"kind": "benchmark", "note": "实测数据" * 20}],
         )
@@ -117,7 +115,10 @@ class TestCliCompactViews(unittest.TestCase):
             self.conn, self.home, "alpha", "已拍板历史决策",
             decision_id="P2",
             body="历史正文" * 20,
-            options=[{"key": "A", "label": "执行", "recommended": True}],
+            options=[
+                {"key": "A", "label": "执行", "recommended": True},
+                {"key": "B", "label": "暂缓", "recommended": False},
+            ],
         )
         resolve_decision(self.conn, self.home, "P2", lead_name="alpha", selected_option="A", note="ok")
         create_decision(
@@ -125,6 +126,7 @@ class TestCliCompactViews(unittest.TestCase):
             decision_id="P1",
             body="Beta 决策正文" * 20,
             options=[],
+            allow_freeform=True,
         )
 
     def _make_comm_port_handler(self, *, empty_cursor: bool = False):
@@ -196,8 +198,10 @@ class TestCliCompactViews(unittest.TestCase):
         task_item = res_lead["tasks"][0]
         self.assertEqual(
             set(task_item.keys()),
-            {"id", "code", "status", "lifecycle_state", "title", "agent_id", "verification_level", "summary_path", "updated_at_ms"},
+            {"id", "code", "state", "version", "status", "lifecycle_state", "title", "agent_id", "verification_level", "summary_path", "updated_at_ms"},
         )
+        self.assertEqual(task_item["state"], "working")
+        self.assertEqual(task_item["version"], 1)
         self.assertEqual(task_item["code"], "T44")
         self.assertEqual(task_item["agent_id"], "agent-44")
         self.assertEqual(task_item["summary_path"], "/tmp/t44.summary.md")
@@ -252,15 +256,14 @@ class TestCliCompactViews(unittest.TestCase):
         self.assertTrue(res_lead["ok"])
         self.assertEqual([d["decision_id"] for d in res_lead["decisions"]], ["P1", "P2"])
         p1 = res_lead["decisions"][0]
-        self.assertEqual(set(p1.keys()), {"decision_id", "title", "status", "options", "updated_at_ms"})
+        self.assertEqual(set(p1.keys()), {"decision_id", "title", "status", "version", "options", "updated_at_ms"})
+        self.assertEqual(p1["version"], 1)
         self.assertEqual(
             p1["options"],
             [
                 "A: 独立 cli_views.py 投影（推荐）",
                 "B: 内联写法（推荐）",
                 "维持原状",
-                "D: 仅 detail 兜底",
-                "E",
             ],
         )
 
@@ -288,6 +291,9 @@ class TestCliCompactViews(unittest.TestCase):
         self.assertEqual(compact_decision_option(" 纯文本 "), "纯文本")
         self.assertEqual(compact_decision_option({}), "")
         self.assertEqual(compact_decision_option({"label": "Go (recommended)", "recommended": True}), "Go (recommended)")
+        self.assertEqual(compact_decision_option({"key": "B", "label": "内联写法（推荐）", "recommended": True}), "B: 内联写法（推荐）")
+        self.assertEqual(compact_decision_option({"key": "D", "label": "", "detail": "仅 detail 兜底"}), "D: 仅 detail 兜底")
+        self.assertEqual(compact_decision_option({"key": "E"}), "E")
 
         # Internal list_decisions remains untouched
         internal_pending = list_decisions(self.conn, "alpha", status="pending")

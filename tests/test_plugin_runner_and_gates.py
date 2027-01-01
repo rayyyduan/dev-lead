@@ -605,7 +605,7 @@ class TestRealPluginsEndToEnd(unittest.TestCase):
             upsert_instance(conn, self.home, "dev-core", scope="kernel")
             upsert_instance(conn, self.home, "dev-ui", scope="panel")
             create_task(conn, self.home, "dev-core", "Implement Phase 2 runner", code="T17-3")
-            create_decision(conn, self.home, "dev-core", "Confirm plugin timeout defaults")
+            create_decision(conn, self.home, "dev-core", "Confirm plugin timeout defaults", body="Review default execution timeout for sandboxed plugins", allow_freeform=True)
             create_task(conn, self.home, "dev-ui", "Polish dark mode badge", code="T18-1")
         finally:
             conn.close()
