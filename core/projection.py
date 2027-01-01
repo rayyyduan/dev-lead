@@ -19,7 +19,7 @@ from .schema import (
     ms_to_local_minute,
     resolve_home,
 )
-from .task_state import normalize_task_state, resolve_row_state
+from .task_state import normalize_task_state
 from .task_titles import TASK_STATE_META
 
 
@@ -97,12 +97,7 @@ def _format_task_lines(task: dict[str, Any]) -> list[str]:
     else:
         parts.append(title or str(task.get("id") or "未命名任务"))
 
-    state = normalize_task_state(
-        task.get("state"),
-        lifecycle_state=task.get("lifecycle_state"),
-        status=task.get("status"),
-        queued=task.get("queued"),
-    )
+    state = normalize_task_state(task.get("state"))
     state_label = TASK_STATE_META.get(state, (state, "", 9))[0]
     ver = int(task.get("version") or 1)
     state_note = str(task.get("state_note") or "").strip()
@@ -125,12 +120,7 @@ def _format_task_lines(task: dict[str, Any]) -> list[str]:
         meta.append(f"`{task['summary_path']}`")
 
     suffix = f"（{' | '.join(meta)}）" if meta else ""
-    lines = [f"- {parts[0]}{suffix}"]
-    for sub in task.get("sublines") or []:
-        cleaned = str(sub).strip()
-        if cleaned:
-            lines.append(f"  - {cleaned}")
-    return lines
+    return [f"- {parts[0]}{suffix}"]
 
 
 def render_state_markdown(
@@ -229,7 +219,7 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
     }
 
     task_rows = conn.execute(
-        "SELECT * FROM tasks WHERE lead_name = ? AND status = 'active' ORDER BY created_at_ms ASC, id ASC",
+        "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') ORDER BY created_at_ms ASC, id ASC",
         (instance_name,),
     ).fetchall()
     active_tasks = [
@@ -237,16 +227,14 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
             "id": r["id"],
             "code": r["code"],
             "title": r["title"],
-            "state": resolve_row_state(r),
-            "state_note": str(r["state_note"] or "") if "state_note" in r.keys() else "",
-            "version": int(r["version"] or 1) if "version" in r.keys() else 1,
+            "state": normalize_task_state(r["state"]),
+            "state_note": str(r["state_note"] or ""),
+            "version": int(r["version"] or 1),
             "ext_ref": r["ext_ref"],
             "agent_id": r["agent_id"],
             "model_tier": r["model_tier"],
             "summary_path": r["summary_path"],
             "depends_on": _loads_list(r["depends_on_json"]),
-            "sublines": _loads_list(r["sublines_json"]),
-            "queued": bool(r["queued"]),
             "started_at_ms": r["started_at_ms"],
         }
         for r in task_rows

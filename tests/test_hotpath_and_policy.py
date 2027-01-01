@@ -403,7 +403,6 @@ class TestContextBuilderCapabilitiesAndPolicy(unittest.TestCase):
                     f"处理高并发模块边界问题 #{i} 并补齐回归测试与验证日志",
                     code=f"T{i}",
                     agent_id=f"agent-{i}",
-                    sublines=[f"下一步：完成模块 {i} 的单元测试和压测验证"],
                 )
             for i in range(1, 22):
                 core.create_decision(

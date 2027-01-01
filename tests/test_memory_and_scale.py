@@ -38,10 +38,12 @@ from core.schema import (  # noqa: E402
     MIN_READER_SCHEMA_VERSION,
     PLUGIN_DDL_STATEMENTS,
     SCHEMA_VERSION,
+    SchemaVersionError,
     _V4_COLUMN_EXTENSIONS,
     open_db,
 )
 from core.store import create_task, list_outbox_events, list_tasks, upsert_instance  # noqa: E402
+from core.task_state import ACTIVE_TASK_STATES  # noqa: E402
 
 CLI_PATH = REPO_ROOT / "runtime" / "cli.py"
 
@@ -75,8 +77,10 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
         try:
             for stmt in CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS + INSTANCE_RULES_DDL_STATEMENTS + HARD_KERNEL_DDL_STATEMENTS:
                 raw.execute(stmt)
-            for _tbl, _col, alter_sql in _V4_COLUMN_EXTENSIONS:
-                raw.execute(alter_sql)
+            for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
+                existing_cols = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if col not in existing_cols:
+                    raw.execute(alter_sql)
             raw.execute("PRAGMA user_version=4")
             ts = 1_766_800_000_000
             raw.execute(
@@ -92,8 +96,8 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            self.assertGreaterEqual(SCHEMA_VERSION, 5)
-            self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+            self.assertGreaterEqual(SCHEMA_VERSION, 12)
+            self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
             self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             self.assertIn("memories", tables)
@@ -118,12 +122,9 @@ class TestStructuredMemoryAndFTS5(unittest.TestCase):
         finally:
             conn2.close()
 
-        # Backward compatibility: v1 kernel reader still opens v5 DB cleanly.
-        conn_v1 = open_db(self.home, kernel_schema_version=1)
-        try:
-            self.assertEqual(len(core.list_instances(conn_v1)), 1)
-        finally:
-            conn_v1.close()
+        # Zero backward-compat: outdated v1 reader is rejected fail-closed.
+        with self.assertRaises(SchemaVersionError):
+            open_db(self.home, kernel_schema_version=1)
 
     def test_source_ref_required_and_supersede_and_token_budget(self) -> None:
         conn = open_db(self.home)
@@ -442,27 +443,26 @@ class TestIndustrialScale100kTasks50kMemories(unittest.TestCase):
             for i in range(100_000):
                 ld = leads[i % 10]
                 is_active = i >= 99_950
-                status = "active" if is_active else "done"
-                life = "running" if is_active else "archived"
+                state = "working" if is_active else "done"
                 ts = base_ts + i * 10
                 task_rows.append((
                     f"task-{i:06d}",
                     ld,
                     f"T{i}",
                     f"规模压测任务 #{i} 处理模块 mod-{i % 50}",
-                    status,
-                    life,
+                    state,
                     "code",
                     "ACCEPTED" if not is_active else "UNVERIFIED",
                     ts,
                     ts,
                     None if is_active else ts + 5,
+                    None if is_active else ts + 5,
                 ))
             conn.executemany(
                 """
                 INSERT INTO tasks (
-                    id, lead_name, code, title, status, lifecycle_state, task_type,
-                    verification_level, created_at_ms, updated_at_ms, completed_at_ms
+                    id, lead_name, code, title, state, task_type,
+                    verification_level, created_at_ms, updated_at_ms, completed_at_ms, archived_at_ms
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 task_rows,
@@ -546,12 +546,12 @@ class TestIndustrialScale100kTasks50kMemories(unittest.TestCase):
             self.assertEqual(int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]), 100_000)
             self.assertEqual(int(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]), 50_000)
 
-            # 1. Measure 30 hot task queries (lead + status='active') over 100,000 tasks.
+            # 1. Measure 30 hot task queries (lead + active states) over 100,000 tasks.
             task_latencies: list[float] = []
             for i in range(30):
                 ld = leads[i % 10]
                 t0 = time.perf_counter()
-                active = list_tasks(conn, ld, status="active")
+                active = list_tasks(conn, ld, state=ACTIVE_TASK_STATES)
                 task_latencies.append((time.perf_counter() - t0) * 1000.0)
                 self.assertEqual(len(active), 5)
 

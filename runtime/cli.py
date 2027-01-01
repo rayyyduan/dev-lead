@@ -34,7 +34,6 @@ from core.utils import (
     DEFAULT_UNDO_WINDOW_MS,
     EVIDENCE_KINDS,
     LEASE_RESOURCE_TYPES,
-    TASK_LIFECYCLE_STATES,
     TASK_TYPES,
     configure_utf8_stdio,
     resolve_home,
@@ -134,20 +133,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", default=DEFAULT_HARNESS)
     p.add_argument("--cwd", default="")
 
-    p = sub.add_parser("task", parents=[home_parent])
+    p = sub.add_parser("task", parents=[home_parent], allow_abbrev=False)
     p.add_argument("action", choices=("create", "update", "complete", "deliver", "archive", "delete", "get", "list", "receipt"))
     p.add_argument("--task-id", default="")
     p.add_argument("--lead", default="")
     p.add_argument("--code", default=None)
     p.add_argument("--title", default=None, help="6–14 字一眼看懂的人话短标题（例如：总览重构为任务状态清单、侧栏面板白屏修复）")
-    p.add_argument("--short-title", default=None, help="可选覆盖短标题（向后兼容；推荐直接把 --title 写成简短清晰的人话标题）")
-    p.add_argument("--status", default=None)
+    p.add_argument("--short-title", default=None, help="可选覆盖短标题（推荐直接把 --title 写成简短清晰的人话标题）")
     p.add_argument("--state", default=None, help="6-state task state: planned|working|waiting|needs_you|done|canceled")
     p.add_argument("--state-note", default=None, help="Single-line reason for waiting/canceled states (<=200 chars)")
     p.add_argument("--expected-version", type=int, default=None, help="Optimistic concurrency lock version")
     p.add_argument("--reopen", action="store_true", help="Explicitly reopen a done task back to working")
     p.add_argument("--type", dest="task_type", choices=TASK_TYPES, default=None)
-    p.add_argument("--lifecycle-state", choices=TASK_LIFECYCLE_STATES, default=None)
     p.add_argument("--revision", default=None)
     p.add_argument("--cwd", default="")
     p.add_argument("--force", action="store_true")
@@ -157,11 +154,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model-tier", default=None)
     p.add_argument("--summary-path", default=None)
     p.add_argument("--depends-on", action="append", default=None)
-    p.add_argument("--subline", action="append", default=None)
     p.add_argument("--started-at", default=None)
-    p.add_argument("--queued", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--allow-duplicate", action="store_true", default=False, help="Bypass active code / recent title deduplication on `task create`.")
-    p.add_argument("--all", action="store_true", help="Include all task statuses in `task list` (default: active only).")
+    p.add_argument("--all", action="store_true", help="Include all task states in `task list` (default: active states only).")
     p.add_argument("--full", action="store_true", help="Return full task objects in `task list`.")
 
     p = sub.add_parser("run", parents=[home_parent])
@@ -299,6 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "comm",
         parents=[home_parent],
+        allow_abbrev=False,
         help="Message Center channels, bindings, messaging, runtimes, and reconciliation",
     )
     p.add_argument(
@@ -330,7 +326,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--disabled", action="store_true")
     p.add_argument("--all", dest="include_disabled", action="store_true")
     p.add_argument("--from", dest="from_lead", default="")
-    p.add_argument("--to", dest="to_lead", default="")
     p.add_argument("--text", default="")
     p.add_argument("--kind", default="")
     p.add_argument("--reply-expected", action=argparse.BooleanOptionalAction, default=None)
@@ -342,7 +337,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--req", default="")
     p.add_argument("--file", action="append", default=None)
     p.add_argument("--chat-id", dest="chat_id", default="")
-    p.add_argument("--chat", default="")
     p.add_argument("--cursor", default="")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--add", default="")

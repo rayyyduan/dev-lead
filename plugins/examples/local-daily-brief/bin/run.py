@@ -34,7 +34,7 @@ def _build_brief(payload: dict[str, Any]) -> dict[str, Any]:
         tasks = [t for t in tasks if t.get("lead_name") == lead_filter]
         decisions = [d for d in decisions if d.get("lead_name") == lead_filter]
 
-    active_tasks = [t for t in tasks if t.get("status") == "active"]
+    active_tasks = [t for t in tasks if t.get("state") not in ("done", "canceled")]
     pending_decisions = [d for d in decisions if d.get("status") == "pending"]
     scope_label = f"实例 {lead_filter}" if lead_filter else f"全部 {len(instances)} 个实例"
 

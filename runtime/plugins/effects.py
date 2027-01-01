@@ -95,7 +95,7 @@ class PluginReadView:
         self.granted_capabilities = frozenset(c for c in declared if c in SUPPORTED_CAPABILITIES)
         self._get_kv = lambda key, scope="_global": get_plugin_kv(conn, pid, key, scope=scope)
         self._list_instances = lambda: list_instances(conn)
-        self._list_tasks = lambda lead=None, status=None: list_tasks(conn, lead, status=status)
+        self._list_tasks = lambda lead=None, state=None: list_tasks(conn, lead, state=state)
         self._list_decisions = lambda lead=None, status=None: list_decisions(conn, lead, status=status)
 
     def has_capability(self, cap: str) -> bool:
@@ -126,8 +126,8 @@ class PluginReadView:
     def list_instances(self) -> list[dict[str, Any]]:
         return self._list_instances()
 
-    def list_tasks(self, lead_name: str | None = None, *, status: str | None = None) -> list[dict[str, Any]]:
-        return self._list_tasks(lead_name, status)
+    def list_tasks(self, lead_name: str | None = None, *, state: Any = None) -> list[dict[str, Any]]:
+        return self._list_tasks(lead_name, state)
 
     def list_decisions(self, lead_name: str | None = None, *, status: str | None = None) -> list[dict[str, Any]]:
         return self._list_decisions(lead_name, status)

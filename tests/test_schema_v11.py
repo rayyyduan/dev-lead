@@ -23,6 +23,7 @@ from core.schema import (  # noqa: E402
     MIN_READER_SCHEMA_VERSION,
     PLUGIN_DDL_STATEMENTS,
     SCHEMA_VERSION,
+    SchemaVersionError,
     open_db,
 )
 from core.schema_extensions import (  # noqa: E402
@@ -53,11 +54,39 @@ def _build_v10_db(db_path: Path, *, ts: int = 1_770_000_000_000) -> None:
         ):
             for stmt in group:
                 raw.execute(stmt)
-        for _tbl, _col, alter_sql in (*_V4_COLUMN_EXTENSIONS, *V6_COLUMN_EXTENSIONS, *V8_COLUMN_EXTENSIONS):
-            try:
+        raw.execute("DROP TABLE tasks")
+        raw.execute(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                lead_name TEXT NOT NULL,
+                code TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                short_title TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                lifecycle_state TEXT NOT NULL DEFAULT 'running',
+                queued INTEGER NOT NULL DEFAULT 0,
+                task_type TEXT NOT NULL DEFAULT 'general',
+                verification_level TEXT NOT NULL DEFAULT 'UNVERIFIED',
+                agent_id TEXT NOT NULL DEFAULT '',
+                model_tier TEXT NOT NULL DEFAULT '',
+                summary_path TEXT NOT NULL DEFAULT '',
+                depends_on_json TEXT NOT NULL DEFAULT '[]',
+                sublines_json TEXT NOT NULL DEFAULT '[]',
+                ext_ref TEXT,
+                raw_text TEXT NOT NULL DEFAULT '',
+                started_at_ms INTEGER,
+                started_source TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER
+            )
+            """
+        )
+        for tbl, col, alter_sql in (*_V4_COLUMN_EXTENSIONS, *V6_COLUMN_EXTENSIONS, *V8_COLUMN_EXTENSIONS):
+            existing = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if col not in existing:
                 raw.execute(alter_sql)
-            except sqlite3.OperationalError:
-                pass
         apply_v7_ddl(raw)
         apply_v9_ddl(raw)
         apply_v10_migrations(raw)
@@ -137,8 +166,8 @@ class TestSchemaV11(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_v10_to_v11_backup_all_7_mappings_and_legacy_decisions_untouched(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 11)
-        self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+        self.assertGreaterEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
 
         ts = 1_770_000_000_000
         db_path = self.home / DB_FILENAME
@@ -146,10 +175,10 @@ class TestSchemaV11(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 11)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertEqual(
                 conn.execute("SELECT value FROM meta_kv WHERE key = 'schema_version'").fetchone()["value"],
-                "11",
+                str(SCHEMA_VERSION),
             )
 
             # 0600 hot backup `.bak-v10` must exist and remain at schema v10.
@@ -163,9 +192,10 @@ class TestSchemaV11(unittest.TestCase):
             finally:
                 bak_conn.close()
 
-            # Verify all v11 columns and indexes exist.
+            # Verify all v11/v12 columns and indexes exist, and legacy 4 columns are physically gone.
             task_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             self.assertTrue({"state", "state_note", "version", "archived_at_ms"}.issubset(task_cols))
+            self.assertTrue({"status", "lifecycle_state", "queued", "sublines_json"}.isdisjoint(task_cols))
             dec_cols = {r[1] for r in conn.execute("PRAGMA table_info(decisions)").fetchall()}
             self.assertIn("task_id", dec_cols)
             indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
@@ -177,33 +207,30 @@ class TestSchemaV11(unittest.TestCase):
                 }.issubset(indexes)
             )
 
-            # Verify every single one of the 7 mapping categories.
+            # Verify every single one of the 7 mapping categories migrated losslessly to pure 6-state.
             expected = {
-                "t-arch": ("done", ts - 1000, "", "done", False, "archived"),
-                "t-deliv": ("done", None, "", "done", False, "delivered"),
-                "t-done-raw": ("done", None, "", "done", False, "delivered"),
-                "t-cancel": ("canceled", None, "", "cancelled", False, "cancelled"),
-                "t-cancel-life": ("canceled", None, "", "cancelled", False, "cancelled"),
-                "t-cap": ("planned", None, "", "active", True, "queued"),
-                "t-queued": ("planned", None, "", "active", True, "queued"),
-                "t-qflag": ("planned", None, "", "active", True, "queued"),
-                "t-wdec": ("needs_you", None, "", "active", False, "waiting_decision"),
-                "t-wext": ("waiting", None, "等待外部回复", "active", False, "waiting_external"),
-                "t-run": ("working", None, "", "active", False, "running"),
-                "t-rev": ("working", None, "", "active", False, "running"),
-                "t-fail": ("working", None, "", "active", False, "running"),
-                "t-empty": ("working", None, "", "active", False, "running"),
+                "t-arch": ("done", ts - 1000, ""),
+                "t-deliv": ("done", None, ""),
+                "t-done-raw": ("done", None, ""),
+                "t-cancel": ("canceled", None, ""),
+                "t-cancel-life": ("canceled", None, ""),
+                "t-cap": ("planned", None, ""),
+                "t-queued": ("planned", None, ""),
+                "t-qflag": ("planned", None, ""),
+                "t-wdec": ("needs_you", None, ""),
+                "t-wext": ("waiting", None, "等待外部回复"),
+                "t-run": ("working", None, ""),
+                "t-rev": ("working", None, ""),
+                "t-fail": ("working", None, ""),
+                "t-empty": ("working", None, ""),
             }
-            for tid, (st, arch_ms, note, leg_status, leg_queued, leg_life) in expected.items():
+            for tid, (st, arch_ms, note) in expected.items():
                 t = get_task(conn, tid)
                 assert t is not None, f"missing task {tid}"
                 self.assertEqual(t["state"], st, f"tid={tid}")
                 self.assertEqual(t["archived_at_ms"], arch_ms, f"tid={tid}")
                 self.assertEqual(t["state_note"], note, f"tid={tid}")
                 self.assertEqual(t["version"], 1, f"tid={tid}")
-                self.assertEqual(t["status"], leg_status, f"tid={tid}")
-                self.assertEqual(t["queued"], leg_queued, f"tid={tid}")
-                self.assertEqual(t["lifecycle_state"], leg_life, f"tid={tid}")
 
             # Verify legacy decisions retain task_id='' (zero fuzzy binding).
             dec_rows = conn.execute("SELECT id, task_id FROM decisions ORDER BY id").fetchall()
@@ -288,7 +315,7 @@ class TestSchemaV11(unittest.TestCase):
 
         conn2 = open_db(self.home)
         try:
-            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), 11)
+            self.assertEqual(int(conn2.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             after2 = get_task(conn2, "t-wext")
             assert after2 is not None
             self.assertEqual(after2["state"], "waiting")
@@ -300,7 +327,7 @@ class TestSchemaV11(unittest.TestCase):
     def test_fresh_v11_db_and_backward_reader_compat(self) -> None:
         conn = open_db(self.home)
         try:
-            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 11)
+            self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             self.assertFalse((self.home / f"{DB_FILENAME}.bak-v0").exists())
             task_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             self.assertTrue({"state", "state_note", "version", "archived_at_ms"}.issubset(task_cols))
@@ -319,13 +346,10 @@ class TestSchemaV11(unittest.TestCase):
         finally:
             conn.close()
 
-        # Older readers (v1, v10) can still open v11 DB cleanly because MIN_READER_SCHEMA_VERSION == 1.
-        for old_ver in (1, 10):
-            c_old = open_db(self.home, kernel_schema_version=old_ver)
-            try:
-                self.assertEqual(int(c_old.execute("PRAGMA user_version").fetchone()[0]), 11)
-            finally:
-                c_old.close()
+        # Zero backward-compat: older readers (v1, v10, v11) are rejected fail-closed.
+        for old_ver in (1, 10, 11):
+            with self.assertRaises(SchemaVersionError):
+                open_db(self.home, kernel_schema_version=old_ver)
 
 
 if __name__ == "__main__":

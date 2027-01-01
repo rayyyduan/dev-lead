@@ -463,8 +463,8 @@ class TestT42JsonFooterAndShortToken(unittest.TestCase):
         finally:
             raw.close()
 
-        self.assertGreaterEqual(SCHEMA_VERSION, 10)
-        self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+        self.assertGreaterEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
         migrated = open_db(v9_home)
         try:
             self.assertEqual(int(migrated.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
@@ -593,13 +593,13 @@ class TestT42JsonFooterAndShortToken(unittest.TestCase):
         )
         self.assertEqual(hist_full["chatId"], "wr_core_dev")
 
-        hist_legacy = handle_comm_cli_entry(
+        hist_short = handle_comm_cli_entry(
             self.home,
-            parser.parse_args(["comm", "history", "--chat", "c1"]),
+            parser.parse_args(["comm", "history", "--chat-id", "c1"]),
             supervisor=sup,
         )
-        self.assertTrue(hist_legacy["ok"])
-        self.assertEqual(hist_legacy["chat_id"], "group_1")
+        self.assertTrue(hist_short["ok"])
+        self.assertEqual(hist_short["chat_id"], "group_1")
 
         # 4d. `comm send --chat-id group_1 "正文"`
         send_chat = handle_comm_cli_entry(
@@ -658,41 +658,27 @@ class TestT42JsonFooterAndShortToken(unittest.TestCase):
             )
         self.assertEqual(ctx_lead_ch.exception.error_code, ERROR_INVALID_ARGS)
 
-        # Legacy `--lead`, `--to <name>`, and `--to lead_<name>` remain backward-compatible
-        send_lead_legacy = handle_comm_cli_entry(
-            self.home,
-            parser.parse_args(["comm", "send", "--lead", "release-bot", "旧 --lead 兼容"]),
-            supervisor=sup,
-            env={"ANTIGRAVITY_CONVERSATION_ID": "sess-alpha"},
-        )
-        self.assertTrue(send_lead_legacy["ok"])
-        send_to_legacy = handle_comm_cli_entry(
-            self.home,
-            parser.parse_args(["comm", "send", "--to", "release-bot", "旧 --to 兼容"]),
-            supervisor=sup,
-            env={"ANTIGRAVITY_CONVERSATION_ID": "sess-alpha"},
-        )
-        self.assertTrue(send_to_legacy["ok"])
-        send_to_prefixed = handle_comm_cli_entry(
-            self.home,
-            parser.parse_args(["comm", "send", "--to", "lead_release-bot", "兼容 --to lead_"]),
-            supervisor=sup,
-            env={"ANTIGRAVITY_CONVERSATION_ID": "sess-alpha"},
-        )
-        self.assertTrue(send_to_prefixed["ok"])
+        # Removed legacy `--lead` on `comm send` is rejected explicitly; only `--chat-id lead_<name>` is accepted
+        with self.assertRaises(KernelError) as ctx_legacy_lead:
+            handle_comm_cli_entry(
+                self.home,
+                parser.parse_args(["comm", "send", "--lead", "release-bot", "旧 --lead 应拒绝"]),
+                supervisor=sup,
+                env={"ANTIGRAVITY_CONVERSATION_ID": "sess-alpha"},
+            )
+        self.assertEqual(ctx_legacy_lead.exception.error_code, ERROR_INVALID_ARGS)
 
-        # `comm history --chat-id lead_<name>` and `--chat lead_<name>` reject clearly with INVALID_ARGS
-        for hist_flag in ("--chat-id", "--chat"):
-            with self.assertRaises(KernelError) as ctx_hist_lead:
-                handle_comm_cli_entry(
-                    self.home,
-                    parser.parse_args(["comm", "history", hist_flag, "lead_release-bot"]),
-                    supervisor=sup,
-                )
-            self.assertEqual(ctx_hist_lead.exception.error_code, ERROR_INVALID_ARGS)
-            self.assertIn("group_N/dm_N", str(ctx_hist_lead.exception))
+        # `comm history --chat-id lead_<name>` rejects clearly with INVALID_ARGS
+        with self.assertRaises(KernelError) as ctx_hist_lead:
+            handle_comm_cli_entry(
+                self.home,
+                parser.parse_args(["comm", "history", "--chat-id", "lead_release-bot"]),
+                supervisor=sup,
+            )
+        self.assertEqual(ctx_hist_lead.exception.error_code, ERROR_INVALID_ARGS)
+        self.assertIn("group_N/dm_N", str(ctx_hist_lead.exception))
 
-        # 4f. Mutual exclusion: `--chat-id` AND `--lead` -> INVALID_ARGS (both external and lead_ chat_id)
+        # 4f. `--chat-id` AND `--lead` -> INVALID_ARGS (both external and lead_ chat_id)
         for cid_val in ("group_1", "lead_release-bot"):
             with self.assertRaises(KernelError) as ctx_both:
                 handle_comm_cli_entry(

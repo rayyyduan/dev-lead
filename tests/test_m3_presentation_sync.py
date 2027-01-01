@@ -351,7 +351,7 @@ class TestM3PresentationAndSync(unittest.TestCase):
                 state="waiting", state_note="等待架构组反馈", created_at_ms=1100,
             )
             t_arch = create_task(conn_a, self.home, "sync-lead", "已归档旧任务", task_id="t-arch", created_at_ms=1200)
-            complete_task(conn_a, self.home, t_arch["id"], status="done", force=True)
+            complete_task(conn_a, self.home, t_arch["id"], state="done", force=True)
             archive_task(conn_a, self.home, t_arch["id"])
             t_need = create_task(conn_a, self.home, "sync-lead", "待拍板同步任务", task_id="t-need", created_at_ms=1300)
             create_decision(
@@ -386,39 +386,40 @@ class TestM3PresentationAndSync(unittest.TestCase):
             self.assertEqual(b_need["state"], "needs_you")
             self.assertEqual(b_dec["task_id"], "t-need")
 
-            # Legacy v10 payload WITHOUT `state` / `state_note` / `version` / `archived_at_ms` / `task_id`
-            legacy_payload = {
+            # Clean v12 payload with pure 6-state fields
+            v12_payload = {
                 "preferences": {"exists": False, "content": "", "sha256": "", "updatedAtMs": 0},
                 "instances": [{"name": "sync-lead", "role": "lead", "scope": "", "created_at_ms": 1000, "updated_at_ms": 5000}],
                 "tasks": [
-                    {"id": "t-leg-q", "lead_name": "sync-lead", "title": "旧版排期任务", "status": "active", "queued": True, "created_at_ms": 2000, "updated_at_ms": 2000},
-                    {"id": "t-leg-c", "lead_name": "sync-lead", "title": "旧版取消任务", "status": "cancelled", "queued": False, "created_at_ms": 2100, "updated_at_ms": 2100},
-                    {"id": "t-leg-a", "lead_name": "sync-lead", "title": "旧版归档任务", "status": "done", "lifecycle_state": "archived", "queued": False, "created_at_ms": 2200, "updated_at_ms": 2200},
+                    {"id": "t-v12-q", "lead_name": "sync-lead", "title": "排期任务", "state": "planned", "created_at_ms": 2000, "updated_at_ms": 2000},
+                    {"id": "t-v12-c", "lead_name": "sync-lead", "title": "取消任务", "state": "canceled", "created_at_ms": 2100, "updated_at_ms": 2100},
+                    {"id": "t-v12-a", "lead_name": "sync-lead", "title": "归档任务", "state": "done", "archived_at_ms": 2200, "created_at_ms": 2200, "updated_at_ms": 2200},
                 ],
                 "decisions": [
-                    {"id": "dec-leg-1", "lead_name": "sync-lead", "decision_id": "P9", "title": "旧版全局拍板", "status": "pending", "since_ms": 2300, "created_at_ms": 2300, "updated_at_ms": 2300},
+                    {"id": "dec-v12-1", "lead_name": "sync-lead", "decision_id": "P9", "title": "全局拍板", "status": "pending", "since_ms": 2300, "created_at_ms": 2300, "updated_at_ms": 2300},
                 ],
                 "inbox": [],
                 "tombstones": [],
             }
-            leg_view_q = portable_task_view(legacy_payload["tasks"][0])
-            leg_view_c = portable_task_view(legacy_payload["tasks"][1])
-            leg_view_a = portable_task_view(legacy_payload["tasks"][2])
-            leg_dec_v = portable_decision_view(legacy_payload["decisions"][0])
-            assert leg_view_q and leg_view_c and leg_view_a and leg_dec_v
-            self.assertEqual(leg_view_q["state"], "planned")
-            self.assertEqual(leg_view_c["state"], "canceled")
-            self.assertEqual(leg_view_a["state"], "done")
-            self.assertEqual(leg_view_a["archived_at_ms"], 2200)
-            self.assertEqual(leg_dec_v["task_id"], "")
+            v12_view_q = portable_task_view(v12_payload["tasks"][0])
+            v12_view_c = portable_task_view(v12_payload["tasks"][1])
+            v12_view_a = portable_task_view(v12_payload["tasks"][2])
+            v12_dec_v = portable_decision_view(v12_payload["decisions"][0])
+            assert v12_view_q and v12_view_c and v12_view_a and v12_dec_v
+            self.assertEqual(v12_view_q["state"], "planned")
+            self.assertNotIn("status", v12_view_q)
+            self.assertEqual(v12_view_c["state"], "canceled")
+            self.assertEqual(v12_view_a["state"], "done")
+            self.assertEqual(v12_view_a["archived_at_ms"], 2200)
+            self.assertEqual(v12_dec_v["task_id"], "")
 
-            leg_env = build_envelope(legacy_payload, source_host_id="host-v10-legacy", exported_at_ms=5000)
-            leg_res = apply_remote_snapshot(conn_b, self.home_b, leg_env)
-            self.assertTrue(leg_res["applied"])
-            self.assertEqual(get_task(conn_b, "t-leg-q")["state"], "planned")
-            self.assertEqual(get_task(conn_b, "t-leg-c")["state"], "canceled")
-            self.assertEqual(get_task(conn_b, "t-leg-a")["state"], "done")
-            self.assertEqual(get_task(conn_b, "t-leg-a")["archived_at_ms"], 2200)
+            v12_env = build_envelope(v12_payload, source_host_id="host-v12", exported_at_ms=5000)
+            v12_res = apply_remote_snapshot(conn_b, self.home_b, v12_env)
+            self.assertTrue(v12_res["applied"])
+            self.assertEqual(get_task(conn_b, "t-v12-q")["state"], "planned")
+            self.assertEqual(get_task(conn_b, "t-v12-c")["state"], "canceled")
+            self.assertEqual(get_task(conn_b, "t-v12-a")["state"], "done")
+            self.assertEqual(get_task(conn_b, "t-v12-a")["archived_at_ms"], 2200)
             self.assertEqual(get_decision(conn_b, "sync-lead::P9")["task_id"], "")
 
             # Offline concurrent pending decisions bound to same `t-need` converge with ZERO IntegrityError!
@@ -538,8 +539,8 @@ class TestM3PresentationAndSync(unittest.TestCase):
                 "preferences": {"exists": False, "content": "", "sha256": "", "updatedAtMs": 0},
                 "instances": [{"name": "term-lead", "role": "lead", "scope": "", "created_at_ms": 1000, "updated_at_ms": newer_ts}],
                 "tasks": [
-                    {"id": t_cancel["id"], "lead_name": "term-lead", "code": "T1", "title": "已取消任务", "status": "active", "state": "working", "created_at_ms": 1000, "updated_at_ms": newer_ts},
-                    {"id": t_done["id"], "lead_name": "term-lead", "code": "T2", "title": "已完成任务", "status": "active", "state": "working", "created_at_ms": 1000, "updated_at_ms": newer_ts},
+                    {"id": t_cancel["id"], "lead_name": "term-lead", "code": "T1", "title": "已取消任务", "state": "working", "created_at_ms": 1000, "updated_at_ms": newer_ts},
+                    {"id": t_done["id"], "lead_name": "term-lead", "code": "T2", "title": "已完成任务", "state": "working", "created_at_ms": 1000, "updated_at_ms": newer_ts},
                 ],
                 "decisions": [], "inbox": [], "tombstones": [],
             }
@@ -556,24 +557,24 @@ class TestM3PresentationAndSync(unittest.TestCase):
             self.assertEqual(get_task(conn_b, t_cancel["id"])["state"], "canceled")
             self.assertEqual(get_task(conn_b, t_done["id"])["state"], "done")
 
-            # 3) ext_ref conflict loser in dry-run plan sets BOTH status='cancelled' AND state='canceled'
+            # 3) ext_ref conflict loser in dry-run plan sets state='canceled' cleanly (no legacy status column)
             plan = merge_snapshots(
                 {
                     "instances": [{"name": "term-lead", "role": "lead", "scope": "", "created_at_ms": 1000, "updated_at_ms": 2000}],
-                    "tasks": [{"id": "t-loc", "lead_name": "term-lead", "title": "A", "status": "active", "state": "working", "ext_ref": "cnb#42", "created_at_ms": 1000, "updated_at_ms": 2000}],
+                    "tasks": [{"id": "t-loc", "lead_name": "term-lead", "title": "A", "state": "working", "ext_ref": "cnb#42", "created_at_ms": 1000, "updated_at_ms": 2000}],
                     "decisions": [], "inbox": [], "tombstones": [], "preferences": {"exists": False, "content": "", "sha256": "", "updatedAtMs": 0},
                 },
                 {
                     "instances": [{"name": "term-lead", "role": "lead", "scope": "", "created_at_ms": 1000, "updated_at_ms": 3000}],
-                    "tasks": [{"id": "t-rem", "lead_name": "term-lead", "title": "B", "status": "active", "state": "working", "ext_ref": "cnb#42", "created_at_ms": 1000, "updated_at_ms": 3000}],
+                    "tasks": [{"id": "t-rem", "lead_name": "term-lead", "title": "B", "state": "working", "ext_ref": "cnb#42", "created_at_ms": 1000, "updated_at_ms": 3000}],
                     "decisions": [], "inbox": [], "tombstones": [], "preferences": {"exists": False, "content": "", "sha256": "", "updatedAtMs": 0},
                 },
                 base_preferences_sha256=None,
                 home=self.home,
             )
             loser_row = plan["tasks"]["t-loc"]
-            self.assertEqual(loser_row["status"], "cancelled")
             self.assertEqual(loser_row["state"], "canceled")
+            self.assertNotIn("status", loser_row)
         finally:
             conn_a.close()
             conn_b.close()

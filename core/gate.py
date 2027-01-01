@@ -24,7 +24,7 @@ from .extensions import get_default_turn_tracker, get_plugin_gate_evaluator
 from .gate_commands import is_ext_ref_collision_exempt
 from .projection import is_readonly_projection_file
 from .schema import open_db
-from .store import get_instance, get_owner, get_session_binding, list_tasks
+from .store import ACTIVE_TASK_STATES, get_instance, get_owner, get_session_binding, list_tasks
 from .utils import (
     DB_FILENAME,
     DEFAULT_HARNESS,
@@ -421,7 +421,7 @@ def evaluate_pre_tool_use(
                 _collect_strings(tool_input, text_chunks)
                 refs = extract_ext_refs("\n".join(text_chunks))
                 if refs:
-                    active_others = [t for t in list_tasks(conn, status="active") if t["lead_name"] != bound_lead and t["ext_ref"]]
+                    active_others = [t for t in list_tasks(conn, state=ACTIVE_TASK_STATES) if t["lead_name"] != bound_lead and t["ext_ref"]]
                     for cand in refs:
                         for other_task in active_others:
                             if ext_refs_match(cand, other_task["ext_ref"]):

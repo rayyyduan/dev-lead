@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from core.store import append_event, list_decisions, list_tasks
+from core.store import ACTIVE_TASK_STATES, append_event, list_decisions, list_tasks
 from core.task_state import normalize_task_state
 from core.task_titles import normalize_short_title
 from core.utils import is_valid_instance_name, jloads, now_ms, resolve_home
@@ -283,17 +283,6 @@ def _compute_run_health(
     return "unknown", None
 
 
-def _resolve_task_state_safe(task: dict[str, Any]) -> str:
-    raw_state = str(task.get("state") or "").strip()
-    if raw_state:
-        return normalize_task_state(raw_state)
-    return normalize_task_state(
-        lifecycle_state=str(task.get("lifecycle_state") or "").strip() or None,
-        status=str(task.get("status") or "active").strip() or "active",
-        queued=bool(task.get("queued")),
-    )
-
-
 def evaluate_instance_health(
     conn: sqlite3.Connection,
     home: str | Path,
@@ -308,8 +297,8 @@ def evaluate_instance_health(
     """Observe active DB tasks against disk summaries, structured DAG deps, runs, and elapsed time."""
     resolved_now = now_ms() if now_ms_val is None else int(now_ms_val)
     threshold = resolve_stall_threshold_ms(stall_threshold_ms)
-    active_tasks = list_tasks(conn, lead_name, status="active")
-    done_tasks = list_tasks(conn, lead_name, status="done")
+    active_tasks = list_tasks(conn, lead_name, state=ACTIVE_TASK_STATES)
+    done_tasks = list_tasks(conn, lead_name, state="done")
     pending_decisions = list_decisions(conn, lead_name, status="pending")
     latest_runs = _load_latest_runs_by_task(conn, lead_name)
 
@@ -343,7 +332,7 @@ def evaluate_instance_health(
         task_id = str(task.get("code") or "").strip() or str(task.get("id") or "")
         prepared.append({
             "task": task,
-            "state": _resolve_task_state_safe(task),
+            "state": normalize_task_state(task.get("state")),
             "explicit_summary": exp_sum,
             "task_id": task_id,
             "agent_id": agent_id,
@@ -466,7 +455,6 @@ def evaluate_instance_health(
             "summaryPath": exp_sum,
             "dependsOn": depends_on,
             "blockingDeps": blocking_deps,
-            "sublines": task.get("sublines") or [],
             "startedMs": eff_start,
             "startedSource": start_src,
             "elapsedMs": elapsed_ms,
@@ -479,7 +467,6 @@ def evaluate_instance_health(
             "lastSeenMs": last_seen_ms,
             "currentRunId": str((latest_run or {}).get("run_id") or task.get("current_run_id") or "") or None,
             "lastError": last_err,
-            "lifecycleState": str(task.get("lifecycle_state") or "running"),
             "taskType": str(task.get("task_type") or "general"),
             "verificationLevel": str(task.get("verification_level") or "UNVERIFIED"),
             "staleSummaryIgnored": stale_summary_ignored,

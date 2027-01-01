@@ -21,6 +21,10 @@ from .schema_extensions import (
     V8_COLUMN_EXTENSIONS as _V8_COLUMN_EXTENSIONS, V8_DDL_STATEMENTS,
     V9_DDL_STATEMENTS, V10_DDL_STATEMENTS, V11_DDL_STATEMENTS, apply_v7_ddl, apply_v9_ddl, apply_v10_migrations, apply_v11_migrations,
 )
+from .schema_v12 import (
+    V12_DDL_STATEMENTS, V12_TASKS_TABLE_DDL, V12_TASK_INDEX_STATEMENTS,
+    apply_v12_migrations, needs_v12_tasks_rebuild,
+)
 from .utils import (
     DB_FILENAME, DEFAULT_HARNESS, KERNEL_VERSION, MIN_READER_SCHEMA_VERSION,
     PENDING_ACK_TTL_MS, PROJECTION_MARKER, REV_FILENAME, ROLE_LEAD, ROLE_META,
@@ -38,7 +42,7 @@ __all__ = [
     "PENDING_ACK_TTL_MS", "PLUGIN_DDL_STATEMENTS",
     "PROJECTION_MARKER", "REV_FILENAME", "ROLE_LEAD", "ROLE_META", "SCHEMA_MIGRATIONS",
     "SCHEMA_VERSION", "SchemaVersionError", "V7_CORE_DDL_STATEMENTS", "V7_DDL_STATEMENTS",
-    "V7_FTS_DDL_STATEMENTS", "V8_DDL_STATEMENTS", "V9_DDL_STATEMENTS", "V10_DDL_STATEMENTS", "V11_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
+    "V7_FTS_DDL_STATEMENTS", "V8_DDL_STATEMENTS", "V9_DDL_STATEMENTS", "V10_DDL_STATEMENTS", "V11_DDL_STATEMENTS", "V12_DDL_STATEMENTS", "VALID_HARNESSES", "VALID_ROLES",
     "atomic_write_text", "bump_rev", "chmod_private", "compute_snooze_until_ms",
     "db_path_for", "ext_refs_match", "extract_ext_refs", "format_decision_message",
     "is_valid_conv_id", "is_valid_instance_name", "ms_to_iso", "ms_to_local_minute",
@@ -80,33 +84,8 @@ CORE_DDL_STATEMENTS: tuple[str, ...] = (
         updated_at_ms INTEGER NOT NULL
     )
     """,
-    """
-    CREATE TABLE IF NOT EXISTS tasks (
-        id TEXT PRIMARY KEY,
-        lead_name TEXT NOT NULL REFERENCES instances(name) ON DELETE CASCADE,
-        code TEXT NOT NULL DEFAULT '',
-        title TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'done', 'cancelled')),
-        ext_ref TEXT,
-        agent_id TEXT NOT NULL DEFAULT '',
-        model_tier TEXT NOT NULL DEFAULT '',
-        summary_path TEXT NOT NULL DEFAULT '',
-        depends_on_json TEXT NOT NULL DEFAULT '[]',
-        sublines_json TEXT NOT NULL DEFAULT '[]',
-        raw_text TEXT NOT NULL DEFAULT '',
-        queued INTEGER NOT NULL DEFAULT 0,
-        started_at_ms INTEGER,
-        started_source TEXT NOT NULL DEFAULT 'unknown',
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL,
-        completed_at_ms INTEGER
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_tasks_lead_status ON tasks(lead_name, status)",
-    (
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_active_ext_ref "
-        "ON tasks(ext_ref) WHERE status = 'active' AND ext_ref IS NOT NULL AND ext_ref != ''"
-    ),
+    V12_TASKS_TABLE_DDL,
+    *V12_TASK_INDEX_STATEMENTS,
     """
     CREATE TABLE IF NOT EXISTS decisions (
         id TEXT PRIMARY KEY,
@@ -371,7 +350,6 @@ HARD_KERNEL_DDL_STATEMENTS: tuple[str, ...] = (
 )
 
 _V4_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
-    ("tasks", "lifecycle_state", "ALTER TABLE tasks ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'running'"),
     ("tasks", "task_type", "ALTER TABLE tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'general'"),
     ("tasks", "verification_level", "ALTER TABLE tasks ADD COLUMN verification_level TEXT NOT NULL DEFAULT 'UNVERIFIED'"),
     ("tasks", "current_run_id", "ALTER TABLE tasks ADD COLUMN current_run_id TEXT NOT NULL DEFAULT ''"),
@@ -407,7 +385,6 @@ MEMORY_DDL_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_memories_kind_status ON memories(kind, status)",
     "CREATE INDEX IF NOT EXISTS idx_memories_source_ref ON memories(source_ref)",
     "CREATE INDEX IF NOT EXISTS idx_memories_valid_until ON memories(valid_until_ms) WHERE valid_until_ms IS NOT NULL",
-    "CREATE INDEX IF NOT EXISTS idx_tasks_lead_status_created ON tasks(lead_name, status, created_at_ms ASC, id ASC)",
     """
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
         memory_id UNINDEXED,
@@ -429,7 +406,7 @@ SCHEMA_MIGRATIONS: dict[int, tuple[str, ...]] = {
     6: MESSAGE_CENTER_DDL_STATEMENTS,
     7: V7_DDL_STATEMENTS,
     8: V8_DDL_STATEMENTS,
-    9: V9_DDL_STATEMENTS, 10: V10_DDL_STATEMENTS, 11: V11_DDL_STATEMENTS,
+    9: V9_DDL_STATEMENTS, 10: V10_DDL_STATEMENTS, 11: V11_DDL_STATEMENTS, 12: V12_DDL_STATEMENTS,
 }
 DDL_STATEMENTS: tuple[str, ...] = (
     CORE_DDL_STATEMENTS
@@ -615,81 +592,79 @@ def _table_has_column(conn: sqlite3.Connection, table: str, column: str) -> bool
 
 
 def _apply_migrations(conn: sqlite3.Connection, target_version: int) -> None:
-    with tx(conn):
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        if version >= target_version:
-            return
-        for step_ver in range(version + 1, target_version + 1):
-            stmts = SCHEMA_MIGRATIONS.get(step_ver)
-            if stmts is None:
-                raise SchemaVersionError(
-                    f"缺少 Schema v{step_ver} 迁移定义，无法从 v{version} 升级到 v{target_version}",
-                    db_version=version,
-                    kernel_version=target_version,
-                    min_reader_version=MIN_READER_SCHEMA_VERSION,
-                )
-            if step_ver == 3:
-                if not _table_has_column(conn, "instances", "rules_md"):
+    pre_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if pre_ver >= target_version:
+        return
+    disable_fk = pre_ver > 0 and pre_ver < 12 <= target_version and needs_v12_tasks_rebuild(conn)
+    if disable_fk:
+        conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with tx(conn):
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version >= target_version:
+                return
+            for step_ver in range(version + 1, target_version + 1):
+                stmts = SCHEMA_MIGRATIONS.get(step_ver)
+                if stmts is None:
+                    raise SchemaVersionError(
+                        f"缺少 Schema v{step_ver} 迁移定义，无法从 v{version} 升级到 v{target_version}",
+                        db_version=version,
+                        kernel_version=target_version,
+                        min_reader_version=MIN_READER_SCHEMA_VERSION,
+                    )
+                if step_ver == 3:
+                    if not _table_has_column(conn, "instances", "rules_md"):
+                        for stmt in stmts:
+                            conn.execute(stmt)
+                    continue
+                if step_ver == 4:
                     for stmt in stmts:
                         conn.execute(stmt)
-                continue
-            if step_ver == 4:
+                    for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
+                        if not _table_has_column(conn, tbl, col):
+                            conn.execute(alter_sql)
+                    continue
+                if step_ver == 6:
+                    for stmt in stmts:
+                        conn.execute(stmt)
+                    for tbl, col, alter_sql in _V6_COLUMN_EXTENSIONS:
+                        if not _table_has_column(conn, tbl, col):
+                            conn.execute(alter_sql)
+                    continue
+                if step_ver == 7:
+                    apply_v7_ddl(conn)
+                    continue
+                if step_ver == 8:
+                    for stmt in stmts:
+                        conn.execute(stmt)
+                    for tbl, col, alter_sql in _V8_COLUMN_EXTENSIONS:
+                        if not _table_has_column(conn, tbl, col):
+                            conn.execute(alter_sql)
+                    continue
+                if step_ver == 9: apply_v9_ddl(conn); continue
+                if step_ver == 10: apply_v10_migrations(conn); continue
+                if step_ver == 11: apply_v11_migrations(conn); continue
+                if step_ver == 12: apply_v12_migrations(conn); continue
                 for stmt in stmts:
                     conn.execute(stmt)
-                added_lifecycle = False
-                for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
-                    if not _table_has_column(conn, tbl, col):
-                        conn.execute(alter_sql)
-                        if tbl == "tasks" and col == "lifecycle_state":
-                            added_lifecycle = True
-                if added_lifecycle:
-                    conn.execute(
-                        "UPDATE tasks SET lifecycle_state = CASE "
-                        "WHEN status = 'done' THEN 'delivered' "
-                        "WHEN status = 'cancelled' THEN 'cancelled' "
-                        "WHEN queued = 1 THEN 'queued' "
-                        "ELSE 'running' END"
-                    )
-                continue
-            if step_ver == 6:
-                for stmt in stmts:
-                    conn.execute(stmt)
-                for tbl, col, alter_sql in _V6_COLUMN_EXTENSIONS:
-                    if not _table_has_column(conn, tbl, col):
-                        conn.execute(alter_sql)
-                continue
-            if step_ver == 7:
-                apply_v7_ddl(conn)
-                continue
-            if step_ver == 8:
-                for stmt in stmts:
-                    conn.execute(stmt)
-                for tbl, col, alter_sql in _V8_COLUMN_EXTENSIONS:
-                    if not _table_has_column(conn, tbl, col):
-                        conn.execute(alter_sql)
-                continue
-            if step_ver == 9: apply_v9_ddl(conn); continue
-            if step_ver == 10: apply_v10_migrations(conn); continue
-            if step_ver == 11: apply_v11_migrations(conn); continue
-            for stmt in stmts:
-                conn.execute(stmt)
-        conn.execute(f"PRAGMA user_version={target_version}")
-        ts = now_ms()
-        conn.execute(
-            "INSERT INTO meta_kv(key, value, updated_at_ms) VALUES ('schema_version', ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
-            (str(target_version), ts),
-        )
-        effective_min = max(
-            _read_min_reader_schema_version(conn, default_version=MIN_READER_SCHEMA_VERSION),
-            MIN_READER_SCHEMA_VERSION,
-        )
-        conn.execute(
-            "INSERT INTO meta_kv(key, value, updated_at_ms) VALUES ('min_reader_schema_version', ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
-            (str(effective_min), ts),
-        )
-        conn.execute("INSERT OR IGNORE INTO meta_kv(key, value, updated_at_ms) VALUES ('rev', '0', ?)", (ts,))
+            conn.execute(f"PRAGMA user_version={target_version}")
+            ts = now_ms()
+            conn.execute(
+                "INSERT INTO meta_kv(key, value, updated_at_ms) VALUES ('schema_version', ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+                (str(target_version), ts),
+            )
+            min_floor = min(target_version, MIN_READER_SCHEMA_VERSION)
+            effective_min = max(_read_min_reader_schema_version(conn, default_version=min_floor), min_floor)
+            conn.execute(
+                "INSERT INTO meta_kv(key, value, updated_at_ms) VALUES ('min_reader_schema_version', ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+                (str(effective_min), ts),
+            )
+            conn.execute("INSERT OR IGNORE INTO meta_kv(key, value, updated_at_ms) VALUES ('rev', '0', ?)", (ts,))
+    finally:
+        if disable_fk:
+            conn.execute("PRAGMA foreign_keys=ON")
 
 
 def _ensure_memories_candidate_check(conn: sqlite3.Connection) -> None:
@@ -811,6 +786,8 @@ def open_db(
         with tx(conn): apply_v10_migrations(conn)
     if target_version >= 11 and cur_ver >= 11 and (not _table_has_column(conn, "tasks", "state") or not _table_has_column(conn, "decisions", "task_id")):
         with tx(conn): apply_v11_migrations(conn)
+    if target_version >= 12 and cur_ver >= 12 and needs_v12_tasks_rebuild(conn):
+        apply_v12_migrations(conn)
 
     chmod_private(db_path, 0o600)
     chmod_private(Path(f"{db_path}-wal"), 0o600)

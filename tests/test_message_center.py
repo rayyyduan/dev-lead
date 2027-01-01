@@ -110,8 +110,10 @@ class TestSchemaV6Migration(unittest.TestCase):
             ):
                 for s in stmts:
                     raw.execute(s)
-            for _tbl, _col, alter_sql in _V4_COLUMN_EXTENSIONS:
-                raw.execute(alter_sql)
+            for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
+                existing_cols = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if col not in existing_cols:
+                    raw.execute(alter_sql)
             ts = now_ms()
             raw.execute(
                 "INSERT INTO instances(name, role, created_at_ms, updated_at_ms) VALUES ('dev-lead-core', 'lead', ?, ?)",
@@ -125,8 +127,8 @@ class TestSchemaV6Migration(unittest.TestCase):
             raw.execute("PRAGMA user_version=5")
             raw.close()
 
-            self.assertGreaterEqual(SCHEMA_VERSION, 6)
-            self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+            self.assertGreaterEqual(SCHEMA_VERSION, 12)
+            self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
 
             conn = open_db(home)
             try:

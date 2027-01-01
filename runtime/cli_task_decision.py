@@ -44,11 +44,8 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         act = args.action
         if act == "list":
             raw_state = str(getattr(args, "state", None) or "").strip()
-            raw_status = str(getattr(args, "status", None) or "").strip()
             if raw_state:
                 tasks = list_tasks(conn, args.lead or None, state=raw_state)
-            elif raw_status:
-                tasks = list_tasks(conn, args.lead or None, status=raw_status)
             elif getattr(args, "all", False):
                 tasks = list_tasks(conn, args.lead or None)
             else:
@@ -68,8 +65,8 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         if act in ("complete", "deliver"):
             cur_rev = (args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else "")
             task = complete_task(
-                conn, home, args.task_id, status=args.status or "done",
-                state=getattr(args, "state", None), state_note=getattr(args, "state_note", None),
+                conn, home, args.task_id,
+                state=getattr(args, "state", None) or "done", state_note=getattr(args, "state_note", None),
                 expected_version=getattr(args, "expected_version", None),
                 current_revision=cur_rev, force=bool(args.force), lease_epoch=args.lease_epoch,
             )
@@ -83,12 +80,11 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
                 conn, home, args.lead, args.title, task_id=args.task_id or None, code=args.code or "",
                 short_title=args.short_title or "", state=getattr(args, "state", None),
                 state_note=getattr(args, "state_note", None) or "",
-                task_type=args.task_type or "general", lifecycle_state=args.lifecycle_state,
+                task_type=args.task_type or "general",
                 revision=(args.revision or "").strip() or (compute_workspace_revision(args.cwd) if args.cwd else ""),
                 ext_ref=args.ext_ref or None, agent_id=args.agent_id or "", model_tier=args.model_tier or "",
                 summary_path=args.summary_path or "", depends_on=_split_csv(args.depends_on),
-                sublines=args.subline or [], queued=bool(args.queued), started_at_ms=started_ms,
-                allow_duplicate=bool(getattr(args, "allow_duplicate", False)),
+                started_at_ms=started_ms, allow_duplicate=bool(getattr(args, "allow_duplicate", False)),
             )
             out_create: dict[str, Any] = {"ok": True, "task": task}
             if task.get("deduped"):
@@ -97,13 +93,9 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             if task.get("claimed"):
                 out_create["claimed"] = True
             return out_create
-        fields = {k: v for k in ("code", "title", "short_title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref") if (v := getattr(args, k, None)) is not None}
+        fields = {k: v for k in ("code", "title", "short_title", "task_type", "revision", "agent_id", "model_tier", "summary_path", "ext_ref") if (v := getattr(args, k, None)) is not None}
         if args.depends_on is not None:
             fields["depends_on"] = _split_csv(args.depends_on)
-        if args.subline is not None:
-            fields["sublines"] = args.subline
-        if args.queued is not None:
-            fields["queued"] = bool(args.queued)
         if started_ms is not None:
             fields["started_at_ms"] = started_ms
         task = update_task(
@@ -157,20 +149,17 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     lead, title = str(args["lead"]).strip(), str(args["title"]).strip()
     task_type = str(args.get("task_type") or "general").strip()
     state = str(args["state"]).strip() if args.get("state") is not None else None
-    lifecycle_state = str(args["lifecycle_state"]).strip() if args.get("lifecycle_state") is not None else None
     state_note, short_title, code = str(args.get("state_note") or "").strip(), str(args.get("short_title") or "").strip(), str(args.get("code") or "").strip()
     ext_ref = str(args.get("ext_ref") or "").strip() or None
     agent_id, model_tier, summary_path = str(args.get("agent_id") or "").strip(), str(args.get("model_tier") or "").strip(), str(args.get("summary_path") or "").strip()
-    cwd, started_at, queued = str(args.get("cwd") or "").strip(), str(args.get("started_at") or "").strip(), bool(args.get("queued", False))
+    cwd, started_at = str(args.get("cwd") or "").strip(), str(args.get("started_at") or "").strip()
     allow_duplicate = bool(args.get("allow_duplicate", False))
     depends_on = [str(d).strip() for d in (args.get("depends_on") or []) if str(d).strip()]
 
     cli_args = ["task", "create", "--lead", lead, "--title", title, "--type", task_type]
-    for flag, val in (("--code", code), ("--short-title", short_title), ("--state", state or ""), ("--state-note", state_note), ("--lifecycle-state", lifecycle_state or ""), ("--ext-ref", ext_ref or ""), ("--agent-id", agent_id), ("--model-tier", model_tier), ("--summary-path", summary_path), ("--cwd", cwd), ("--started-at", started_at)):
+    for flag, val in (("--code", code), ("--short-title", short_title), ("--state", state or ""), ("--state-note", state_note), ("--ext-ref", ext_ref or ""), ("--agent-id", agent_id), ("--model-tier", model_tier), ("--summary-path", summary_path), ("--cwd", cwd), ("--started-at", started_at)):
         if val:
             cli_args.extend([flag, val])
-    if queued:
-        cli_args.append("--queued")
     if allow_duplicate:
         cli_args.append("--allow-duplicate")
     for dep in depends_on:
@@ -181,7 +170,7 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
         try:
             if get_instance(conn, lead) is None:
                 raise KernelError(ERROR_NOT_FOUND, f"Instance not found: {lead}")
-            task = create_task(conn, server.home, lead, title, code=code, short_title=short_title, state=state, state_note=state_note, task_type=task_type, lifecycle_state=lifecycle_state, revision=compute_workspace_revision(cwd) if cwd else "", ext_ref=ext_ref, agent_id=agent_id, model_tier=model_tier, summary_path=summary_path, depends_on=depends_on, queued=queued, started_at_ms=parse_timestamp_ms(started_at) if started_at else None, allow_duplicate=allow_duplicate)
+            task = create_task(conn, server.home, lead, title, code=code, short_title=short_title, state=state, state_note=state_note, task_type=task_type, revision=compute_workspace_revision(cwd) if cwd else "", ext_ref=ext_ref, agent_id=agent_id, model_tier=model_tier, summary_path=summary_path, depends_on=depends_on, started_at_ms=parse_timestamp_ms(started_at) if started_at else None, allow_duplicate=allow_duplicate)
             out: dict[str, Any] = {"ok": True, "task": task}
             if task.get("deduped"):
                 out["deduped"] = True
@@ -198,7 +187,7 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
 def mcp_task_update(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     task_id = str(args["task_id"]).strip()
     cli_args, fields = ["task", "update", "--task-id", task_id], {}
-    for key, flag in (("code", "--code"), ("title", "--title"), ("short_title", "--short-title"), ("state", "--state"), ("state_note", "--state-note"), ("status", "--status"), ("task_type", "--type"), ("lifecycle_state", "--lifecycle-state"), ("revision", "--revision"), ("agent_id", "--agent-id"), ("model_tier", "--model-tier"), ("summary_path", "--summary-path"), ("ext_ref", "--ext-ref")):
+    for key, flag in (("code", "--code"), ("title", "--title"), ("short_title", "--short-title"), ("state", "--state"), ("state_note", "--state-note"), ("task_type", "--type"), ("revision", "--revision"), ("agent_id", "--agent-id"), ("model_tier", "--model-tier"), ("summary_path", "--summary-path"), ("ext_ref", "--ext-ref")):
         if key in args and args[key] is not None:
             fields[key] = args[key]
             cli_args.extend([flag, str(args[key])])
@@ -206,13 +195,6 @@ def mcp_task_update(server: Any, args: dict[str, Any]) -> dict[str, Any]:
         fields["depends_on"] = [str(d).strip() for d in args["depends_on"] if str(d).strip()]
         for dep in fields["depends_on"]:
             cli_args.extend(["--depends-on", dep])
-    if args.get("sublines") is not None:
-        fields["sublines"] = [str(s) for s in args["sublines"]]
-        for sub in fields["sublines"]:
-            cli_args.extend(["--subline", sub])
-    if args.get("queued") is not None:
-        fields["queued"] = bool(args["queued"])
-        cli_args.append("--queued" if args["queued"] else "--no-queued")
     if args.get("expected_version") is not None:
         fields["expected_version"] = int(args["expected_version"])
         cli_args.extend(["--expected-version", str(int(args["expected_version"]))])
@@ -240,14 +222,14 @@ def mcp_task_update(server: Any, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def mcp_task_complete(server: Any, args: dict[str, Any]) -> dict[str, Any]:
-    task_id, status = str(args["task_id"]).strip(), str(args.get("status") or "done").strip()
-    state = str(args["state"]).strip() if args.get("state") is not None else None
+    task_id = str(args["task_id"]).strip()
+    state = str(args.get("state") or "done").strip()
     state_note = str(args["state_note"]).strip() if args.get("state_note") is not None else None
     expected_version = int(args["expected_version"]) if args.get("expected_version") is not None else None
     cwd, revision, force, lease_epoch = str(args.get("cwd") or "").strip(), str(args.get("revision") or "").strip(), bool(args.get("force", False)), args.get("lease_epoch")
 
-    cli_args = ["task", "complete", "--task-id", task_id, "--status", status]
-    for flag, val in (("--state", state or ""), ("--cwd", cwd), ("--revision", revision)):
+    cli_args = ["task", "complete", "--task-id", task_id, "--state", state]
+    for flag, val in (("--cwd", cwd), ("--revision", revision)):
         if val:
             cli_args.extend([flag, val])
     if state_note is not None:
@@ -273,7 +255,7 @@ def mcp_task_complete(server: Any, args: dict[str, Any]) -> dict[str, Any]:
     conn = open_db(server.home)
     try:
         cur_rev = revision or (compute_workspace_revision(cwd) if cwd else "")
-        task = complete_task(conn, server.home, task_id, status=status, state=state, state_note=state_note, expected_version=expected_version, current_revision=cur_rev, force=force, lease_epoch=lease_epoch)
+        task = complete_task(conn, server.home, task_id, state=state, state_note=state_note, expected_version=expected_version, current_revision=cur_rev, force=force, lease_epoch=lease_epoch)
         if task is None:
             raise KernelError(ERROR_NOT_FOUND, f"Task not found: {task_id}")
         receipt = build_task_receipt(conn, task_id, current_revision=cur_rev)

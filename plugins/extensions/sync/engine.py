@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from core.memory_guard import detect_sensitive_secret, redact_sensitive_text
 from core.projection import render_state_md
 from core.schema import bump_rev, open_db, tx
-from core.store import append_event, list_decisions, list_instances, list_tasks
+from core.store import TERMINAL_TASK_STATES, append_event, list_decisions, list_instances, list_tasks
 from core.store_comms import (
     SYNC_TOMBSTONES_META_KEY, _row_to_inbox, get_meta,
     list_sync_tombstones, save_sync_tombstones, set_meta,
@@ -90,7 +90,7 @@ def collect_local_counts(conn: sqlite3.Connection, *, now_ms_val: int | None = N
     return {
         "instances": int(conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0]),
         "tasks": int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]),
-        "activeTasks": int(conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'active'").fetchone()[0]),
+        "activeTasks": int(conn.execute("SELECT COUNT(*) FROM tasks WHERE state NOT IN ('done', 'canceled')").fetchone()[0]),
         "decisions": int(conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]),
         "pendingDecisions": int(conn.execute("SELECT COUNT(*) FROM decisions WHERE status = 'pending'").fetchone()[0]),
         "inbox": int(conn.execute("SELECT COUNT(*) FROM inbox").fetchone()[0]),
@@ -141,20 +141,19 @@ def _write_task_row(conn: sqlite3.Connection, task: dict[str, Any]) -> None:
     conn.execute(
         """
         INSERT INTO tasks (
-            id, lead_name, code, title, status, state, state_note, version, archived_at_ms, lifecycle_state,
-            ext_ref, agent_id, model_tier, summary_path, depends_on_json, sublines_json, raw_text, queued,
+            id, lead_name, code, title, short_title, state, state_note, version, archived_at_ms,
+            ext_ref, agent_id, model_tier, summary_path, depends_on_json, raw_text,
             started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            lead_name=excluded.lead_name, code=excluded.code, title=excluded.title, status=excluded.status,
-            state=excluded.state, state_note=excluded.state_note, version=excluded.version,
-            archived_at_ms=excluded.archived_at_ms, lifecycle_state=excluded.lifecycle_state,
+            lead_name=excluded.lead_name, code=excluded.code, title=excluded.title,
+            short_title=excluded.short_title, state=excluded.state, state_note=excluded.state_note,
+            version=excluded.version, archived_at_ms=excluded.archived_at_ms,
             ext_ref=excluded.ext_ref, agent_id=excluded.agent_id, model_tier=excluded.model_tier,
             summary_path=excluded.summary_path, depends_on_json=excluded.depends_on_json,
-            sublines_json=excluded.sublines_json, raw_text=excluded.raw_text, queued=excluded.queued,
-            started_at_ms=excluded.started_at_ms, started_source=excluded.started_source,
-            created_at_ms=excluded.created_at_ms, updated_at_ms=excluded.updated_at_ms,
-            completed_at_ms=excluded.completed_at_ms
+            raw_text=excluded.raw_text, started_at_ms=excluded.started_at_ms,
+            started_source=excluded.started_source, created_at_ms=excluded.created_at_ms,
+            updated_at_ms=excluded.updated_at_ms, completed_at_ms=excluded.completed_at_ms
         """,
         task_upsert_params(task),
     )
@@ -198,13 +197,13 @@ def _apply_plan_in_tx(
 
     for tid in plan["deletedTasks"]:
         conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
-    # Write non-active tasks first so demoted tasks release active UNIQUE(ext_ref) before inserts.
-    non_active = [t for t in plan["tasks"].values() if t["status"] != "active"]
-    active = [t for t in plan["tasks"].values() if t["status"] == "active"]
+    # Write terminal tasks first so demoted tasks release active UNIQUE(ext_ref) before inserts.
+    non_active = [t for t in plan["tasks"].values() if t.get("state") in TERMINAL_TASK_STATES]
+    active = [t for t in plan["tasks"].values() if t.get("state") not in TERMINAL_TASK_STATES]
     for task in non_active:
         _write_task_row(conn, task)
     if active:
-        conn.execute("UPDATE tasks SET ext_ref = NULL WHERE status = 'active'")
+        conn.execute("UPDATE tasks SET ext_ref = NULL WHERE state NOT IN ('done', 'canceled')")
         for task in active:
             _write_task_row(conn, task)
 

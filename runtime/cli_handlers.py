@@ -529,7 +529,7 @@ def _cmd_doctor(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         min_row = conn.execute("SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'").fetchone()
         min_reader = int(min_row["value"]) if min_row else MIN_READER_SCHEMA_VERSION
         inst_cnt = int(conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0])
-        active_tasks = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'active'").fetchone()[0])
+        active_tasks = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE state NOT IN ('done', 'canceled')").fetchone()[0])
         pending_dec = int(conn.execute("SELECT COUNT(*) FROM decisions WHERE status = 'pending'").fetchone()[0])
         active_leases = int(conn.execute("SELECT COUNT(*) FROM leases WHERE expires_at_ms > ?", (now_ms(),)).fetchone()[0])
         try:

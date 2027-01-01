@@ -337,7 +337,7 @@ def evaluate_task_verification(
         raise KernelError(ERROR_NOT_FOUND, f"Task not found: {tid}")
     tkeys = trow.keys()
     task_type = str(trow["task_type"] or "general") if "task_type" in tkeys else "general"
-    lifecycle = str(trow["lifecycle_state"] or "running") if "lifecycle_state" in tkeys else "running"
+    task_state = str(trow["state"] or "working")
     cur_run = str(trow["current_run_id"] or "") if "current_run_id" in tkeys else ""
     expected_rev = str(current_revision or "").strip()
 
@@ -387,13 +387,12 @@ def evaluate_task_verification(
     else:
         level = "UNVERIFIED"
 
-    if (("state" in tkeys and trow["state"] == "done") or lifecycle in ("delivered", "archived")) and level in ("TEST_VERIFIED", "RUNTIME_VERIFIED"):
+    if task_state == "done" and level in ("TEST_VERIFIED", "RUNTIME_VERIFIED"):
         level = "ACCEPTED"
 
     return {
         "task_id": tid, "task_type": task_type,
-        "state": str(trow["state"] or "") if "state" in tkeys else ("done" if lifecycle in ("delivered", "archived") else ("canceled" if lifecycle == "cancelled" else "working")),
-        "lifecycle_state": lifecycle,
+        "state": task_state,
         "current_revision": expected_rev,
         "level": level,
         "has_test_pass": has_test_pass,
@@ -532,8 +531,7 @@ def build_task_receipt(
         "leadName": trow["lead_name"],
         "title": trow["title"],
         "taskType": ev_eval["task_type"],
-        "status": trow["status"], "state": ev_eval["state"],
-        "lifecycleState": ev_eval["lifecycle_state"],
+        "state": ev_eval["state"],
         "verificationLevel": ev_eval["level"],
         "requiredLevel": required_level,
         "gateSatisfied": gate_satisfied,

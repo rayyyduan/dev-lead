@@ -61,14 +61,7 @@ def strip_markdown_inline(text: str | None) -> str:
 
 
 def _resolve_authoritative_state(task: dict[str, Any]) -> str:
-    raw_state = str(task.get("state") or "").strip()
-    if raw_state:
-        return normalize_task_state(raw_state)
-    return normalize_task_state(
-        lifecycle_state=str(task.get("lifecycle_state") or "").strip() or None,
-        status=str(task.get("status") or "active").strip() or "active",
-        queued=bool(task.get("queued")),
-    )
+    return normalize_task_state(task.get("state"))
 
 
 def _task_priority_key(task: dict[str, Any]) -> tuple[int, int, str]:
@@ -335,8 +328,6 @@ def build_unified_instance_tasks(
         else:
             summary_file = None
 
-        raw_status = str(task.get("status") or ("done" if state == "done" else ("cancelled" if state == "canceled" else "active")))
-        lifecycle = str(task.get("lifecycle_state") or "")
         tasks_out.append({
             "id": tid,
             "taskId": task_id,
@@ -354,12 +345,9 @@ def build_unified_instance_tasks(
             "displayStatusLabel": state_label,
             "displayStatusTone": state_tone,
             "displayStatusDetail": disp_detail,
-            "status": raw_status,
-            "lifecycleState": lifecycle,
             "updatedAtMs": int(task.get("updated_at_ms") or 0),
             "completedAtMs": task.get("completed_at_ms"),
             "modelTier": task.get("model_tier") or None,
-            "sublines": list(task.get("sublines") or []),
             "summaryFile": summary_file,
             "latestSummary": latest_summary,
             "reports": task_reports,

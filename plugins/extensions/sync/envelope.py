@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from core.task_state import derive_legacy_mirrors, normalize_state_note, normalize_task_state
+from core.task_state import TERMINAL_TASK_STATES, normalize_state_note, normalize_task_state
 from core.utils import (
     KERNEL_VERSION,
     SCHEMA_VERSION,
@@ -29,7 +29,6 @@ from core.utils import (
 ENVELOPE_VERSION = 1
 MIN_READER_ENVELOPE_VERSION = 1
 
-VALID_TASK_STATUSES: frozenset[str] = frozenset({"active", "done", "cancelled"})
 VALID_DECISION_STATUSES: frozenset[str] = frozenset({"pending", "resolved", "cancelled"})
 _ABS_WIN_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _LOCAL_INBOX_META_NORM_KEYS = frozenset({
@@ -213,41 +212,19 @@ def portable_instance_view(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _resolve_portable_task_state(raw: dict[str, Any], *, updated_ms: int, created_ms: int) -> tuple[str, int | None, dict[str, Any]]:
-    """Deterministically resolve v11 6-state, `archived_at_ms`, and legacy mirror columns from v1-v11 task dicts."""
+def _resolve_portable_task_state(raw: dict[str, Any]) -> tuple[str, int | None]:
+    """Deterministically resolve authoritative v12 6-state and `archived_at_ms`."""
     raw_state = str(raw.get("state") or "").strip()
-    raw_life = str(raw.get("lifecycle_state") or "").strip()
-    raw_status = str(raw.get("status") or "active").strip().lower()
-    eff_status = raw_status if raw_status in VALID_TASK_STATUSES else "active"
-    raw_queued = bool(raw.get("queued"))
-
-    if raw_state:
-        try:
-            state = normalize_task_state(raw_state)
-        except Exception:
-            state = normalize_task_state(status=eff_status, queued=raw_queued)
-    else:
-        try:
-            state = normalize_task_state(lifecycle_state=raw_life or None, status=eff_status, queued=raw_queued)
-        except Exception:
-            state = normalize_task_state(status=eff_status, queued=raw_queued)
-
-    # Reconcile legacy writers (e.g. sync ext_ref conflict cancellation setting `status='cancelled'`).
-    if eff_status == "cancelled" and state != "canceled":
-        state = "canceled"
-    elif eff_status == "done" and state != "done":
-        state = "done"
-
-    archived_at_ms = as_opt_int(raw.get("archived_at_ms"))
-    if archived_at_ms is None and state == "done" and raw_life.lower() == "archived":
-        archived_at_ms = updated_ms or as_opt_int(raw.get("completed_at_ms")) or created_ms
-    if state != "done":
-        archived_at_ms = None
-    return state, archived_at_ms, derive_legacy_mirrors(state, archived_at_ms=archived_at_ms)
+    try:
+        state = normalize_task_state(raw_state or None, default="working")
+    except Exception:
+        state = "working"
+    archived_at_ms = as_opt_int(raw.get("archived_at_ms")) if state == "done" else None
+    return state, archived_at_ms
 
 
 def portable_task_view(raw: dict[str, Any]) -> dict[str, Any] | None:
-    """Normalize a task dict into its v11 portable-only representation (strips agent_id and abs paths)."""
+    """Normalize a task dict into its v12 portable-only representation (strips agent_id and abs paths)."""
     tid = str(raw.get("id") or "").strip()
     lead = str(raw.get("lead_name") or "").strip()
     title = str(raw.get("title") or "").strip()
@@ -255,20 +232,18 @@ def portable_task_view(raw: dict[str, Any]) -> dict[str, Any] | None:
         return None
     updated_ms = max(0, as_int(raw.get("updated_at_ms"), 0))
     created_ms = max(0, as_int(raw.get("created_at_ms"), updated_ms))
-    state, archived_at_ms, mirrors = _resolve_portable_task_state(raw, updated_ms=updated_ms, created_ms=created_ms)
+    state, archived_at_ms = _resolve_portable_task_state(raw)
     norm_ref = normalize_ext_ref(str(raw.get("ext_ref") or "")) if raw.get("ext_ref") else ""
     return {
         "id": tid, "lead_name": lead, "code": str(raw.get("code") or "").strip(),
-        "title": title, "status": mirrors["status"],
+        "title": title, "short_title": str(raw.get("short_title") or "").strip(),
         "state": state, "state_note": normalize_state_note(raw.get("state_note")),
         "version": max(1, as_int(raw.get("version"), 1)), "archived_at_ms": archived_at_ms,
         "ext_ref": norm_ref,
         "model_tier": str(raw.get("model_tier") or "").strip(),
         "summary_path": sanitize_summary_path(raw.get("summary_path")),
         "depends_on": [str(x).strip() for x in as_list(raw.get("depends_on"), raw.get("depends_on_json")) if str(x).strip()],
-        "sublines": [str(x) for x in as_list(raw.get("sublines"), raw.get("sublines_json")) if str(x).strip()],
         "raw_text": str(raw.get("raw_text") or ""),
-        "queued": bool(mirrors["queued"]),
         "started_at_ms": as_opt_int(raw.get("started_at_ms")),
         "started_source": str(raw.get("started_source") or "unknown").strip() or "unknown",
         "created_at_ms": created_ms, "updated_at_ms": updated_ms,
@@ -277,37 +252,39 @@ def portable_task_view(raw: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def task_upsert_params(task: dict[str, Any]) -> tuple[Any, ...]:
-    """Build parameter tuple for Schema v11 `tasks` upsert in `engine.py` (keeps engine zero-growth)."""
+    """Build parameter tuple for Schema v12 `tasks` upsert in `engine.py`."""
     updated_ms = max(0, as_int(task.get("updated_at_ms"), 0))
     created_ms = max(0, as_int(task.get("created_at_ms"), updated_ms))
-    state, archived_at_ms, mirrors = _resolve_portable_task_state(task, updated_ms=updated_ms, created_ms=created_ms)
+    state, archived_at_ms = _resolve_portable_task_state(task)
     ext_ref = normalize_ext_ref(str(task.get("ext_ref") or "")) or None
     return (
         task["id"], task["lead_name"], task.get("code", ""), task["title"],
-        mirrors["status"], state, normalize_state_note(task.get("state_note")),
-        max(1, as_int(task.get("version"), 1)), archived_at_ms, mirrors["lifecycle_state"],
+        str(task.get("short_title") or ""), state, normalize_state_note(task.get("state_note")),
+        max(1, as_int(task.get("version"), 1)), archived_at_ms,
         ext_ref, str(task.get("agent_id") or ""), str(task.get("model_tier") or ""),
         str(task.get("summary_path") or ""), jdumps(task.get("depends_on") or []),
-        jdumps(task.get("sublines") or []), str(task.get("raw_text") or ""),
-        mirrors["queued"], task.get("started_at_ms"),
+        str(task.get("raw_text") or ""), task.get("started_at_ms"),
         str(task.get("started_source") or "unknown"), created_ms, updated_ms, task.get("completed_at_ms"),
     )
 
 
-_TASK_STATUS_RANK: dict[str, int] = {"active": 0, "cancelled": 1, "done": 2}
-_TERMINAL_TASK_STATES = frozenset({"done", "canceled"})
+_TASK_STATE_RANK: dict[str, int] = {
+    "planned": 0, "working": 1, "waiting": 2, "needs_you": 3, "canceled": 4, "done": 5,
+}
 
 
 def pick_merged_task_winner(loc: dict[str, Any], rem: dict[str, Any]) -> dict[str, Any]:
     """Pick deterministic sync winner for a task while preserving monotonic terminal states."""
-    loc_term = str(loc.get("state") or "") in _TERMINAL_TASK_STATES or loc.get("status") in ("done", "cancelled")
-    rem_term = str(rem.get("state") or "") in _TERMINAL_TASK_STATES or rem.get("status") in ("done", "cancelled")
+    loc_state = str(loc.get("state") or "working")
+    rem_state = str(rem.get("state") or "working")
+    loc_term = loc_state in TERMINAL_TASK_STATES
+    rem_term = rem_state in TERMINAL_TASK_STATES
     if rem_term != loc_term:
         return rem if rem_term else loc
     if rem["updated_at_ms"] != loc["updated_at_ms"]:
         return rem if rem["updated_at_ms"] > loc["updated_at_ms"] else loc
-    rem_rank = _TASK_STATUS_RANK.get(str(rem.get("status") or ""), 0)
-    loc_rank = _TASK_STATUS_RANK.get(str(loc.get("status") or ""), 0)
+    rem_rank = _TASK_STATE_RANK.get(rem_state, 0)
+    loc_rank = _TASK_STATE_RANK.get(loc_state, 0)
     if rem_rank != loc_rank:
         return rem if rem_rank > loc_rank else loc
     return rem if canonical_json_bytes(rem) > canonical_json_bytes(loc) else loc
@@ -398,7 +375,7 @@ def portable_inbox_view(raw: dict[str, Any]) -> dict[str, Any] | None:
 __all__ = [
     "ENVELOPE_VERSION", "MIN_READER_ENVELOPE_VERSION", "SyncEnvelopeError",
     "SyncIntegrityError", "SyncVersionError", "VALID_DECISION_STATUSES",
-    "VALID_TASK_STATUSES", "as_int", "as_list", "as_opt_int", "build_envelope",
+    "as_int", "as_list", "as_opt_int", "build_envelope",
     "canonical_json_bytes", "compute_payload_sha256", "compute_text_sha256",
     "pick_merged_task_winner", "portable_decision_view", "portable_inbox_view",
     "portable_instance_view", "portable_task_view", "prepare_decisions_for_write",

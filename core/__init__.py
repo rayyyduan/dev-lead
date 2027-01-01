@@ -98,12 +98,12 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "bump_rev": (".schema", "bump_rev"),
     "open_db": (".schema", "open_db"),
     "apply_v11_migrations": (".schema_v11", "apply_v11_migrations"),
+    "apply_v12_migrations": (".schema_v12", "apply_v12_migrations"),
     # task_state
     "ACTIVE_TASK_STATES": (".task_state", "ACTIVE_TASK_STATES"),
     "ALLOWED_TASK_TRANSITIONS": (".task_state", "ALLOWED_TASK_TRANSITIONS"),
     "TASK_STATES": (".task_state", "TASK_STATES"),
     "TERMINAL_TASK_STATES": (".task_state", "TERMINAL_TASK_STATES"),
-    "derive_legacy_mirrors": (".task_state", "derive_legacy_mirrors"),
     "normalize_task_state": (".task_state", "normalize_task_state"),
     "validate_task_transition": (".task_state", "validate_task_transition"),
     "schedule_post_commit": (".schema", "schedule_post_commit"),

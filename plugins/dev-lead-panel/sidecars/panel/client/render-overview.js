@@ -22,7 +22,6 @@ const STATE_TONES = Object.freeze({ needs_you: 'amber', working: 'active', waiti
 
 function resolveTaskState(task) {
   const raw = String(task?.state || task?.displayStatus || 'working').trim().toLowerCase();
-  if (raw === 'cancelled') return 'canceled';
   return Object.prototype.hasOwnProperty.call(STATE_LABELS, raw) ? raw : 'working';
 }
 
@@ -125,12 +124,6 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
     const fullTitle = String(task.fullTitle || '').trim();
     const title = String(task.title || '').trim();
     if (fullTitle && fullTitle !== title) details.appendChild(mkEl('div', 'ov-task-detail-full', fullTitle));
-    const sublines = Array.isArray(task.sublines) ? task.sublines.filter((s) => String(s || '').trim()) : [];
-    if (sublines.length > 0) {
-      const subBox = mkEl('div', 'ov-task-detail-sublines');
-      for (const line of sublines) subBox.appendChild(mkEl('div', 'ov-task-detail-subline', String(line)));
-      details.appendChild(subBox);
-    }
     if (task.latestSummary) {
       const plain = cleanPlainSummary(task.latestSummary.preview) || String(task.latestSummary.cleanPreview || '').trim();
       details.appendChild(mkEl('div', 'ov-task-detail-summary', plain || '（空简报）'));
@@ -185,10 +178,9 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
 
       const taskKey = `${inst.name}::${task.id || task.taskId}`;
       const reports = (Array.isArray(task.reports) ? task.reports : []).filter((r) => r && (r.reportFile || r.file));
-      const sublines = Array.isArray(task.sublines) ? task.sublines.filter((s) => String(s || '').trim()) : [];
       const fullTitle = String(task.fullTitle || '').trim();
       const title = String(task.title || '').trim() || String(task.taskId || '');
-      const hasDetails = Boolean((fullTitle && fullTitle !== title) || sublines.length > 0 || task.latestSummary || reports.length > 1);
+      const hasDetails = Boolean((fullTitle && fullTitle !== title) || task.latestSummary || reports.length > 1);
       const isExpanded = hasDetails && state.expandedTasks.has(taskKey);
       const stateLabel = String(task.stateLabel || task.displayStatusLabel || STATE_LABELS[taskState] || '进行中');
       const tone = String(task.stateTone || task.displayStatusTone || STATE_TONES[taskState] || 'muted');

@@ -38,7 +38,7 @@ from .task_ops import (
 )
 from .task_state import (
     ACTIVE_TASK_STATES, ALLOWED_TASK_TRANSITIONS, TASK_STATES, TERMINAL_TASK_STATES,
-    derive_legacy_mirrors, normalize_task_state, validate_task_transition,
+    normalize_task_state, validate_task_transition,
 )
 from .utils import (
     DEFAULT_HARNESS, ROLE_LEAD, ext_refs_match, is_valid_instance_name, jdumps, jloads,
@@ -51,7 +51,7 @@ __all__ = [
     "archive_done_tasks", "archive_task", "assert_no_pending_decisions_for_task", "bind_session",
     "cascade_cancel_task_decisions", "claim_deliveries",
     "claim_owner", "clear_pending_ack", "complete_task", "create_decision", "create_task",
-    "delete_decision", "delete_instance", "delete_task", "derive_legacy_mirrors",
+    "delete_decision", "delete_instance", "delete_task",
     "drain_inbox", "enqueue_inbox", "finish_delivery", "finish_run",
     "get_active_task_by_ext_ref", "get_decision", "get_instance", "get_lease", "get_meta",
     "get_owner", "get_run", "get_session_binding", "get_task", "heartbeat_run",
@@ -351,11 +351,11 @@ def get_active_task_by_ext_ref(
     norm = normalize_ext_ref(ext_ref, repo=repo)
     if not norm:
         return None
-    row = conn.execute("SELECT * FROM tasks WHERE ext_ref = ? AND status = 'active'", (norm,)).fetchone()
+    row = conn.execute("SELECT * FROM tasks WHERE ext_ref = ? AND state NOT IN ('done', 'canceled')", (norm,)).fetchone()
     if row is not None:
         return _row_to_task(row)
     rows = conn.execute(
-        "SELECT * FROM tasks WHERE status = 'active' AND ext_ref IS NOT NULL AND ext_ref != ''"
+        "SELECT * FROM tasks WHERE state NOT IN ('done', 'canceled') AND ext_ref IS NOT NULL AND ext_ref != ''"
     ).fetchall()
     for cand in rows:
         if ext_refs_match(norm, str(cand["ext_ref"] or "")):
@@ -367,7 +367,6 @@ def list_tasks(
     conn: sqlite3.Connection,
     lead_name: str | None = None,
     *,
-    status: str | None = None,
     state: str | Iterable[str] | None = None,
     include_archived: bool = True,
 ) -> list[dict[str, Any]]:
@@ -376,9 +375,6 @@ def list_tasks(
     if lead_name:
         clauses.append("lead_name = ?")
         params.append(lead_name.strip())
-    if status:
-        clauses.append("status = ?")
-        params.append(status)
     if state is not None:
         if isinstance(state, str):
             clauses.append("state = ?")

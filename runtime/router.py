@@ -106,7 +106,6 @@ def intake_in_tx(
             task = create_task(
                 conn, home_path, chosen, clean_title,
                 code=code, state="planned", ext_ref=norm_ref or None,
-                sublines=[body.strip()] if body.strip() else [],
                 raw_text=f"{clean_title}\n{body}".strip(),
                 bump=False,
                 project=False,
@@ -304,7 +303,6 @@ def dispatch_to_lead(
                 created = create_task(
                     conn, home_path, dst, clean_title,
                     code=created_task_id, state="planned", ext_ref=norm_ref, depends_on=deps,
-                    sublines=[body.strip()] if body.strip() else [],
                     raw_text=f"{clean_title}\n{body}".strip(),
                     bump=False, project=False,
                 )
@@ -317,7 +315,6 @@ def dispatch_to_lead(
                     created = create_task(
                         conn, home_path, dst, clean_title,
                         code=raw_task_id, state="planned", ext_ref=None, depends_on=deps,
-                        sublines=[body.strip()] if body.strip() else [],
                         raw_text=f"{clean_title}\n{body}".strip(),
                         bump=False, project=False,
                     )

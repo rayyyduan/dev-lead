@@ -912,10 +912,10 @@ describe('client/render-mobile.js — 4-zone mobile PWA layout, touch rules, and
           {
             name: 'app',
             inProgress: [
-              { id: 't1', code: 'T1', title: '构建失败', lifecycleState: 'failed', lastError: 'exit 1' },
-              { id: 't2', code: 'T2', title: '超期任务', lifecycleState: 'running', healthObservation: 'overdue' },
-              { id: 't3', code: 'T3', title: '待验收功能', lifecycleState: 'awaiting_review', verificationLevel: 'RUNTIME_VERIFIED', readySummaryFile: 'reports/T3.summary.md' },
-              { id: 't4', code: 'T4', title: '正常推进', lifecycleState: 'running', healthObservation: 'observed_running' },
+              { id: 't1', code: 'T1', title: '构建失败', state: 'working', signals: { latestRunStatus: 'failed' }, lastError: 'exit 1' },
+              { id: 't2', code: 'T2', title: '超期任务', state: 'working', signals: { runHealth: 'overdue' } },
+              { id: 't3', code: 'T3', title: '待验收功能', state: 'working', signals: { hasFreshSummary: true }, verificationLevel: 'RUNTIME_VERIFIED', readySummaryFile: 'reports/T3.summary.md' },
+              { id: 't4', code: 'T4', title: '正常推进', state: 'working', signals: { runHealth: 'observed_running' } },
             ],
           },
         ],
@@ -1897,12 +1897,9 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 displayStatusLabel: '进行中',
                 displayStatusTone: 'active',
                 displayStatusDetail: '待核收',
-                status: 'active',
-                lifecycleState: 'running',
                 updatedAtMs: now - 60_000,
                 completedAtMs: null,
                 modelTier: null,
-                sublines: ['经典脚本打包已完成'],
                 summaryFile: 'reports/T17-review.summary.md',
                 latestSummary: {
                   file: 'T17-review.summary.md',
@@ -1945,12 +1942,9 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 displayStatusLabel: '待拍板',
                 displayStatusTone: 'amber',
                 displayStatusDetail: '拍板 P1',
-                status: 'active',
-                lifecycleState: 'waiting_decision',
                 updatedAtMs: now - 120_000,
                 completedAtMs: null,
                 modelTier: 'flash',
-                sublines: [],
                 summaryFile: null,
                 latestSummary: null,
                 reports: [],
@@ -1972,12 +1966,9 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 displayStatusLabel: '待办',
                 displayStatusTone: 'muted',
                 displayStatusDetail: '',
-                status: 'active',
-                lifecycleState: 'queued',
                 updatedAtMs: now - 180_000,
                 completedAtMs: null,
                 modelTier: null,
-                sublines: [],
                 summaryFile: null,
                 latestSummary: null,
                 reports: [],
@@ -1999,12 +1990,9 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 displayStatusLabel: '已完成',
                 displayStatusTone: 'done',
                 displayStatusDetail: '',
-                status: 'done',
-                lifecycleState: 'delivered',
                 updatedAtMs: now - 300_000,
                 completedAtMs: now - 300_000,
                 modelTier: null,
-                sublines: [],
                 summaryFile: 'reports/T18.summary.md',
                 latestSummary: {
                   file: 'T18.summary.md',
@@ -2102,7 +2090,7 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       reportBtns[1].click();
       assert.equal(openedReports[1].reportPath, 'reports/T18.md');
 
-      // Click T17 row to expand details: fullTitle, sublines, plain-text summary (no raw Markdown **/`), and 2 report pills
+      // Click T17 row to expand details: fullTitle, plain-text summary (no raw Markdown **/`), and 2 report pills
       t17Toggle.click();
       const details = walkElements(scrollEl, (el) => el.classList.contains('ov-task-details'));
       assert.equal(details.length, 1);

@@ -100,7 +100,6 @@ class TestT52DispatchClaimAndGate(unittest.TestCase):
         self.assertEqual(claimed["agent_id"], "sub-scout-1")
         self.assertEqual(claimed["summary_path"], "reports/T41-6.summary.md")
         self.assertEqual(claimed["state"], "working")
-        self.assertFalse(claimed["queued"])
         self.assertIsNotNone(claimed["started_at_ms"])
         self.assertEqual(claimed["version"], 2)
 
@@ -110,7 +109,7 @@ class TestT52DispatchClaimAndGate(unittest.TestCase):
         self.assertIn("task_shell_claimed", events)
 
         # Because shell is now `working`, `complete_task` closes cleanly.
-        done = complete_task(self.conn, self.home, shell_id, status="done")
+        done = complete_task(self.conn, self.home, shell_id, state="done")
         assert done is not None
         self.assertEqual(done["state"], "done")
 

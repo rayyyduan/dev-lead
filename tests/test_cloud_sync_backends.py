@@ -1436,16 +1436,16 @@ class TestTwoMachineFullPipeline(unittest.TestCase):
 
                     tasks_by_id = {t["id"]: t for t in core.list_tasks(conn, "core-lead")}
                     self.assertIn(t_only_a["id"], tasks_by_id)
-                    self.assertEqual(tasks_by_id[t_only_a["id"]]["status"], "active")
+                    self.assertEqual(tasks_by_id[t_only_a["id"]]["state"], "working")
                     self.assertIn(t_only_b["id"], tasks_by_id)
-                    self.assertEqual(tasks_by_id[t_only_b["id"]]["status"], "active")
+                    self.assertEqual(tasks_by_id[t_only_b["id"]]["state"], "working")
                     # Tombstone prevented resurrection on both machines
                     self.assertNotIn(t_shared_del["id"], tasks_by_id)
 
-                    # ext_ref collision converged to exactly 1 active + 1 cancelled
+                    # ext_ref collision converged to exactly 1 active + 1 canceled
                     race_tasks = [tasks_by_id[t_race_a["id"]], tasks_by_id[t_race_b["id"]]]
-                    active_race = [t for t in race_tasks if t["status"] == "active"]
-                    cancelled_race = [t for t in race_tasks if t["status"] == "cancelled"]
+                    active_race = [t for t in race_tasks if t["state"] not in ("done", "canceled")]
+                    cancelled_race = [t for t in race_tasks if t["state"] == "canceled"]
                     self.assertEqual(len(active_race), 1, f"Machine {label} race active={active_race}")
                     self.assertEqual(len(cancelled_race), 1, f"Machine {label} race cancelled={cancelled_race}")
                     winner_ids.append(active_race[0]["id"])

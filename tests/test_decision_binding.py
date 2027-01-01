@@ -81,9 +81,6 @@ class TestDecisionBinding(unittest.TestCase):
         t_after = get_task(self.conn, t["id"])
         assert t_after is not None
         self.assertEqual(t_after["state"], "needs_you")
-        self.assertEqual(t_after["status"], "active")
-        self.assertFalse(t_after["queued"])
-        self.assertEqual(t_after["lifecycle_state"], "waiting_decision")
         self.assertEqual(t_after["version"], 2)
 
         # Validation: nonexistent task -> NOT_FOUND
@@ -98,7 +95,7 @@ class TestDecisionBinding(unittest.TestCase):
 
         # Validation: terminal task (done / canceled) -> INVALID_STATE_TRANSITION
         t_done = create_task(self.conn, self.home, "alpha", "已完结任务", state="working")
-        complete_task(self.conn, self.home, t_done["id"], status="done", force=True)
+        complete_task(self.conn, self.home, t_done["id"], state="done", force=True)
         with self.assertRaises(KernelError) as term:
             open_bound_decision(self.conn, self.home, "alpha", "终态任务测试", task_id=t_done["id"], body=BODY_OK, options=OPTS_OK)
         self.assertEqual(term.exception.error_code, ERROR_INVALID_STATE_TRANSITION)
@@ -294,10 +291,10 @@ class TestDecisionBinding(unittest.TestCase):
         t1 = create_task(self.conn, self.home, "alpha", "未决拍板硬拦关单", state="working")
         d1 = open_bound_decision(self.conn, self.home, "alpha", "上线前是否开启强校验", task_id=t1["id"], body=BODY_OK, options=OPTS_OK)["decision"]
 
-        # Even with force=True, complete_task(..., status='done') MUST fail with ERROR_DECISION_REQUIRED!
+        # Even with force=True, complete_task(..., state='done') MUST fail with ERROR_DECISION_REQUIRED!
         for force_flag in (False, True):
             with self.assertRaises(KernelError) as ctx:
-                complete_task(self.conn, self.home, t1["id"], status="done", force=force_flag)
+                complete_task(self.conn, self.home, t1["id"], state="done", force=force_flag)
             self.assertEqual(ctx.exception.error_code, ERROR_DECISION_REQUIRED)
             self.assertIn(d1["decision_id"], str(ctx.exception))
             self.assertIn("上线前是否开启强校验", str(ctx.exception))
@@ -305,7 +302,7 @@ class TestDecisionBinding(unittest.TestCase):
 
         # After resolving P1 -> task returns to working -> complete_task(force=True) succeeds
         resolve_bound_decision(self.conn, self.home, d1["id"], selected_option="A")
-        done_t1 = complete_task(self.conn, self.home, t1["id"], status="done", force=True)
+        done_t1 = complete_task(self.conn, self.home, t1["id"], state="done", force=True)
         assert done_t1 is not None
         self.assertEqual(done_t1["state"], "done")
 
@@ -314,7 +311,7 @@ class TestDecisionBinding(unittest.TestCase):
         d2 = open_bound_decision(self.conn, self.home, "alpha", "取消任务后的僵尸拍板清理", task_id=t2["id"], body=BODY_OK, options=OPTS_OK)["decision"]
         sub_q = submit_decision_delivery(self.conn, self.home, d2["id"], option_id="A", request_id="req-cancel-q", resolve=False)
 
-        canceled_t2 = complete_task(self.conn, self.home, t2["id"], status="canceled", state_note="需求已废弃")
+        canceled_t2 = complete_task(self.conn, self.home, t2["id"], state="canceled", state_note="需求已废弃")
         assert canceled_t2 is not None
         self.assertEqual(canceled_t2["state"], "canceled")
         self.assertEqual(canceled_t2["state_note"], "需求已废弃")
@@ -377,7 +374,7 @@ class TestDecisionBinding(unittest.TestCase):
 
         # CLI task complete + reopen
         c_res = dispatch_cli_command(self.home, self.parser.parse_args([
-            "task", "complete", "--task-id", tid, "--status", "done", "--force",
+            "task", "complete", "--task-id", tid, "--state", "done", "--force",
         ]))
         self.assertEqual(c_res["task"]["state"], "done")
         re_res = dispatch_cli_command(self.home, self.parser.parse_args([
@@ -414,7 +411,7 @@ class TestDecisionBinding(unittest.TestCase):
 
         # MCP complete while pending -> DECISION_REQUIRED
         with self.assertRaises(KernelError) as mcp_req:
-            srv.call_tool("devlead_task_complete", {"task_id": m_tid, "status": "done", "force": True})
+            srv.call_tool("devlead_task_complete", {"task_id": m_tid, "state": "done", "force": True})
         self.assertEqual(mcp_req.exception.error_code, ERROR_DECISION_REQUIRED)
 
         # MCP resolve + idempotent replay
@@ -434,7 +431,7 @@ class TestDecisionBinding(unittest.TestCase):
             self.conn, self.home, d1["id"], option_id="A", request_id="req-p1-cancel",
             expected_version=1, undo_window_ms=5000, resolve=True, now_ms_val=t0,
         )
-        canceled = complete_task(self.conn, self.home, t1["id"], status="canceled", state_note="老板叫停")
+        canceled = complete_task(self.conn, self.home, t1["id"], state="canceled", state_note="老板叫停")
         assert canceled is not None and canceled["completed_at_ms"] is not None
         with self.assertRaises(KernelError) as undo_cancel:
             undo_bound_decision(self.conn, self.home, delivery_id=sub1["delivery"]["delivery_id"], now_ms_val=t0 + 1000)
@@ -452,7 +449,7 @@ class TestDecisionBinding(unittest.TestCase):
             self.conn, self.home, d1b["id"], option_id="A", request_id="req-p1-done",
             expected_version=1, undo_window_ms=5000, resolve=True, now_ms_val=t0,
         )
-        complete_task(self.conn, self.home, t1b["id"], status="done", force=True)
+        complete_task(self.conn, self.home, t1b["id"], state="done", force=True)
         with self.assertRaises(KernelError) as undo_done:
             undo_bound_decision(self.conn, self.home, delivery_id=sub1b["delivery"]["delivery_id"], now_ms_val=t0 + 1000)
         self.assertEqual(undo_done.exception.error_code, ERROR_STATE_CONFLICT)

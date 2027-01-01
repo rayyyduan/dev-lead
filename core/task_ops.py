@@ -16,7 +16,7 @@ from .schema import bump_rev, schedule_projection, tx
 from .store_comms import append_event as _append_event_raw
 from .store_runs import append_outbox_event, check_remaining_teardown_leases, get_lease, release_lease, verify_lease
 from .task_dedup import RECENT_TITLE_DEDUP_WINDOW_MS, claim_planned_shell, find_duplicate_or_claimable_task
-from .task_state import TERMINAL_TASK_STATES, derive_legacy_mirrors, normalize_state_note, normalize_task_state, resolve_row_state, validate_task_transition
+from .task_state import TERMINAL_TASK_STATES, normalize_state_note, normalize_task_state, validate_task_transition
 from .task_titles import normalize_short_title
 from .utils import TASK_TYPES, jdumps, jloads, normalize_ext_ref, now_ms
 from .verification import enforce_completion_gate
@@ -35,7 +35,7 @@ _UPDATABLE_COLS: dict[str, str] = {
 
 
 def _check_expected_version(row: sqlite3.Row, task_id: str, cur_state: str, expected_version: int | None) -> int:
-    cur_ver = int(row["version"] or 1) if "version" in row.keys() else 1
+    cur_ver = int(row["version"] or 1)
     if expected_version is not None and int(expected_version) != cur_ver:
         raise KernelError(
             ERROR_STATE_CONFLICT,
@@ -46,26 +46,23 @@ def _check_expected_version(row: sqlite3.Row, task_id: str, cur_state: str, expe
 
 
 def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
-    """Serialize a `tasks` row with authoritative 6-state fields and derived legacy mirrors."""
-    keys = row.keys()
-    state = resolve_row_state(row)
-    archived_at_ms = row["archived_at_ms"] if "archived_at_ms" in keys else None
-    mirrors = derive_legacy_mirrors(state, archived_at_ms)
+    """Serialize a v12 `tasks` row with authoritative 6-state fields only."""
+    state = normalize_task_state(row["state"])
+    archived_at_ms = row["archived_at_ms"]
     return {
         "id": row["id"], "lead_name": row["lead_name"], "code": row["code"], "title": row["title"],
-        "short_title": str(row["short_title"] or "") if "short_title" in keys else "",
-        "state": state, "state_note": str(row["state_note"] or "") if "state_note" in keys else "",
-        "version": int(row["version"] or 1) if "version" in keys else 1,
+        "short_title": str(row["short_title"] or ""),
+        "state": state, "state_note": str(row["state_note"] or ""),
+        "version": int(row["version"] or 1),
         "archived_at_ms": int(archived_at_ms) if archived_at_ms is not None else None,
-        "status": mirrors["status"], "lifecycle_state": mirrors["lifecycle_state"],
-        "task_type": str(row["task_type"] or "general") if "task_type" in keys else "general",
-        "verification_level": str(row["verification_level"] or "UNVERIFIED") if "verification_level" in keys else "UNVERIFIED",
-        "current_run_id": str(row["current_run_id"] or "") if "current_run_id" in keys else "",
-        "revision": str(row["revision"] or "") if "revision" in keys else "",
+        "task_type": str(row["task_type"] or "general"),
+        "verification_level": str(row["verification_level"] or "UNVERIFIED"),
+        "current_run_id": str(row["current_run_id"] or ""),
+        "revision": str(row["revision"] or ""),
         "ext_ref": row["ext_ref"] or "", "agent_id": row["agent_id"],
         "model_tier": row["model_tier"], "summary_path": row["summary_path"],
-        "depends_on": jloads(row["depends_on_json"], []), "sublines": jloads(row["sublines_json"], []),
-        "raw_text": row["raw_text"], "queued": bool(mirrors["queued"]),
+        "depends_on": jloads(row["depends_on_json"], []),
+        "raw_text": row["raw_text"],
         "started_at_ms": row["started_at_ms"], "started_source": row["started_source"],
         "created_at_ms": int(row["created_at_ms"]), "updated_at_ms": int(row["updated_at_ms"]),
         "completed_at_ms": row["completed_at_ms"],
@@ -94,15 +91,14 @@ def apply_evidence_to_task(
     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
         return False
-    if resolve_row_state(row) == "planned":
-        mirrors = derive_legacy_mirrors("working", None)
+    if normalize_task_state(row["state"]) == "planned":
         conn.execute(
-            "UPDATE tasks SET state = 'working', status = ?, lifecycle_state = ?, queued = ?, "
+            "UPDATE tasks SET state = 'working', "
             "verification_level = ?, revision = CASE WHEN ? != '' THEN ? ELSE revision END, "
             "started_at_ms = COALESCE(started_at_ms, ?), "
             "started_source = CASE WHEN started_at_ms IS NULL AND (started_source IS NULL OR started_source = '' OR started_source = 'unknown') "
             "THEN 'evidence' ELSE started_source END, version = version + 1, updated_at_ms = ? WHERE id = ?",
-            (mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], verification_level, revision, revision, ts, ts, task_id),
+            (verification_level, revision, revision, ts, ts, task_id),
         )
         lead = str(row["lead_name"] or "")
         conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, lead))
@@ -126,16 +122,16 @@ def create_task(
     conn: sqlite3.Connection, home: str | Path, lead_name: str, title: str, *,
     task_id: str | None = None, code: str = "", short_title: str = "",
     state: str | None = None, state_note: str = "", archived_at_ms: int | None = None,
-    status: str = "active", lifecycle_state: str | None = None, task_type: str = "general",
-    verification_level: str = "UNVERIFIED", current_run_id: str = "", revision: str = "",
-    ext_ref: str | None = None, agent_id: str = "", model_tier: str = "", summary_path: str = "",
-    depends_on: list[str] | None = None, sublines: list[str] | None = None, raw_text: str = "",
-    queued: bool = False, started_at_ms: int | None = None, started_source: str = "unknown",
+    task_type: str = "general", verification_level: str = "UNVERIFIED",
+    current_run_id: str = "", revision: str = "", ext_ref: str | None = None,
+    agent_id: str = "", model_tier: str = "", summary_path: str = "",
+    depends_on: list[str] | None = None, raw_text: str = "",
+    started_at_ms: int | None = None, started_source: str = "unknown",
     created_at_ms: int | None = None, repo: str | None = None,
     allow_system_transition: bool = False, allow_duplicate: bool = False,
     bump: bool = True, project: bool = True,
 ) -> dict[str, Any]:
-    """Create a task with authoritative 6-state `state`, `version=1`, and derived legacy mirrors."""
+    """Create a task with authoritative 6-state `state` and `version=1`."""
     clean_title = str(title or "").strip()
     if not clean_title:
         raise ValueError("Task title must not be empty")
@@ -144,26 +140,18 @@ def create_task(
     if clean_type not in TASK_TYPES:
         raise KernelError(ERROR_INVALID_ARGS, f"Invalid task_type: {task_type!r}")
 
-    eff_state = normalize_task_state(
-        state=state, lifecycle_state=lifecycle_state,
-        status=status if (state is None and lifecycle_state is None) else None,
-        queued=bool(queued) if (state is None and lifecycle_state is None) else None,
-    )
-    if eff_state == "needs_you" and not allow_system_transition and state is not None:
+    eff_state = normalize_task_state(state, default="working")
+    if eff_state == "needs_you" and not allow_system_transition:
         raise KernelError(ERROR_INVALID_STATE_TRANSITION, "禁止直接创建 needs_you 状态任务，请先建单再通过 open_decision 自动流转", details={"requestedState": state})
     eff_note = normalize_state_note(state_note)
     clean_deps = list(depends_on or [])
     if eff_state == "waiting" and not eff_note and not any(str(d or "").strip() for d in clean_deps):
-        if state is None and str(lifecycle_state or "").strip().lower() == "waiting_external":
-            eff_note = "等待外部回复"
-        else:
-            raise KernelError(ERROR_INVALID_ARGS, "创建 waiting 状态任务须提供非空 state_note（等待原因）或非空 depends_on（前置依赖）", details={"requestedState": eff_state})
+        raise KernelError(ERROR_INVALID_ARGS, "创建 waiting 状态任务须提供非空 state_note（等待原因）或非空 depends_on（前置依赖）", details={"requestedState": eff_state})
 
     tid = (task_id or "").strip() or f"t-{uuid.uuid4().hex[:10]}"
     norm_ref = normalize_ext_ref(ext_ref, repo=repo) if ext_ref else None
     ts = now_ms() if created_at_ms is None else int(created_at_ms)
-    eff_archived = int(archived_at_ms) if archived_at_ms is not None else (ts if (state is None and str(lifecycle_state or "").strip().lower() == "archived") else None)
-    mirrors = derive_legacy_mirrors(eff_state, eff_archived)
+    eff_archived = int(archived_at_ms) if (archived_at_ms is not None and eff_state == "done") else None
     eff_source = started_source if started_at_ms is None else (started_source if started_source != "unknown" else "explicit")
     lead = lead_name.strip()
     clean_code, clean_rev = str(code or "").strip(), str(revision or "").strip()
@@ -181,7 +169,7 @@ def create_task(
                         clean_code=clean_code, clean_short_title=clean_short_title, clean_type=clean_type,
                         eff_state=eff_state, eff_note=eff_note, norm_ref=norm_ref,
                         agent_id=agent_id, model_tier=model_tier, summary_path=summary_path,
-                        clean_deps=clean_deps, sublines=list(sublines or []), clean_rev=clean_rev,
+                        clean_deps=clean_deps, clean_rev=clean_rev,
                         current_run_id=current_run_id, started_at_ms=started_at_ms, eff_source=eff_source,
                         allow_system_transition=allow_system_transition, ts=ts, bump=bump, project=project,
                         row_to_task_fn=row_to_task, emit_fn=_emit_task_mutation,
@@ -196,49 +184,26 @@ def create_task(
         conn.execute(
             "INSERT INTO tasks ("
             "id, lead_name, code, title, short_title, state, state_note, version, archived_at_ms, "
-            "status, lifecycle_state, task_type, verification_level, current_run_id, revision, "
-            "ext_ref, agent_id, model_tier, summary_path, depends_on_json, sublines_json, "
-            "raw_text, queued, started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "task_type, verification_level, current_run_id, revision, "
+            "ext_ref, agent_id, model_tier, summary_path, depends_on_json, "
+            "raw_text, started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 tid, lead, clean_code, clean_title, clean_short_title, eff_state, eff_note, eff_archived,
-                mirrors["status"], mirrors["lifecycle_state"], clean_type,
-                str(verification_level or "UNVERIFIED").strip(), str(current_run_id or "").strip(),
+                clean_type, str(verification_level or "UNVERIFIED").strip(), str(current_run_id or "").strip(),
                 clean_rev, norm_ref or None, str(agent_id or "").strip(), str(model_tier or "").strip(),
-                str(summary_path or "").strip(), jdumps(clean_deps), jdumps(sublines or []),
-                str(raw_text or ""), mirrors["queued"], started_at_ms, eff_source, ts, ts,
+                str(summary_path or "").strip(), jdumps(clean_deps),
+                str(raw_text or ""), started_at_ms, eff_source, ts, ts,
                 ts if eff_state in TERMINAL_TASK_STATES else None,
             ),
         )
         _emit_task_mutation(
             conn, home, lead, tid, "created",
-            {"leadName": lead, "code": clean_code, "title": clean_title, "shortTitle": clean_short_title, "taskType": clean_type, "state": eff_state, "version": 1, "lifecycleState": mirrors["lifecycle_state"]},
+            {"leadName": lead, "code": clean_code, "title": clean_title, "shortTitle": clean_short_title, "taskType": clean_type, "state": eff_state, "version": 1},
             ts, expected_revision=clean_rev, bump=bump, project=project,
         )
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
     return row_to_task(row)
-
-
-def _resolve_update_target_state(
-    state: str | None, req_life: Any, req_status: Any, fields: dict[str, Any], cur_state: str,
-) -> str | None:
-    if state is not None:
-        return state
-    if req_life is not None:
-        return normalize_task_state(lifecycle_state=req_life)
-    if req_status is not None:
-        low_st = str(req_status).strip().lower()
-        if low_st in ("cancelled", "canceled"):
-            return "canceled"
-        if low_st == "active":
-            return "planned" if fields.get("queued") else ("working" if cur_state in TERMINAL_TASK_STATES else cur_state)
-        raise KernelError(ERROR_INVALID_ARGS, f"Invalid task status: {req_status!r}")
-    if "queued" in fields and fields["queued"] is not None:
-        if fields["queued"] and cur_state != "planned":
-            return "planned"
-        if not fields["queued"] and cur_state == "planned":
-            return "working"
-    return None
 
 
 def update_task(
@@ -249,25 +214,19 @@ def update_task(
     project: bool = True, **fields: Any,
 ) -> dict[str, Any] | None:
     """Update a task with strict 6-state validation, optimistic `expected_version`, and `version + 1`."""
-    req_status, req_life = fields.get("status"), fields.get("lifecycle_state")
-    req_state_low = str(state).strip().lower() if state is not None else ""
-    req_status_low = str(req_status).strip().lower() if req_status is not None else ""
-    req_life_low = str(req_life).strip().lower() if req_life is not None else ""
-    if req_state_low in ("done", "delivered", "archived") or req_status_low == "done" or req_life_low in ("delivered", "archived"):
-        raise KernelError(
-            ERROR_INVALID_STATE_TRANSITION,
-            "禁止通过通用 update_task 直接将任务设为完成态（done/delivered/archived），请改用 complete_task / `task complete` / `task deliver` 走状态机与证据验收门禁。",
-            details={"taskId": task_id, "requestedState": state, "requestedStatus": req_status, "requestedLifecycleState": req_life},
-        )
+    if state is not None:
+        state = normalize_task_state(state)
+        if state == "done":
+            raise KernelError(
+                ERROR_INVALID_STATE_TRANSITION,
+                "禁止通过通用 update_task 直接将任务设为完成态（done），请改用 complete_task / `task complete` / `task deliver` 走状态机与证据验收门禁。",
+                details={"taskId": task_id, "requestedState": state},
+            )
     if "task_type" in fields and fields["task_type"] is not None:
         clean_type = str(fields["task_type"]).strip().lower()
         if clean_type not in TASK_TYPES:
             raise KernelError(ERROR_INVALID_ARGS, f"Invalid task_type: {fields['task_type']!r}")
         fields["task_type"] = clean_type
-    if state is not None:
-        state = normalize_task_state(state)
-    elif req_life is not None:
-        normalize_task_state(lifecycle_state=req_life)
     if "short_title" in fields and fields["short_title"] is not None:
         fields["short_title"] = normalize_short_title(fields["short_title"])
 
@@ -279,24 +238,20 @@ def update_task(
         if lease_epoch is not None:
             verify_lease(conn, "task", task_id, epoch=int(lease_epoch), now_ms_val=ts)
 
-        cur_state = resolve_row_state(row)
+        cur_state = normalize_task_state(row["state"])
         _check_expected_version(row, task_id, cur_state, expected_version)
-        cur_archived = row["archived_at_ms"] if "archived_at_ms" in row.keys() else None
-        cur_note = str(row["state_note"] or "") if "state_note" in row.keys() else ""
+        cur_note = str(row["state_note"] or "")
         cur_deps = jloads(row["depends_on_json"], [])
 
-        target_state = _resolve_update_target_state(state, req_life, req_status, fields, cur_state)
         eff_note = normalize_state_note(state_note) if state_note is not None else cur_note
         eff_deps = fields["depends_on"] if ("depends_on" in fields and fields["depends_on"] is not None) else cur_deps
-        if target_state == "waiting" and state is None and req_life_low == "waiting_external" and not eff_note and not any(str(d or "").strip() for d in (eff_deps or [])):
-            eff_note = "等待外部回复"
 
         next_state = (
             validate_task_transition(
-                cur_state, target_state, state_note=eff_note, depends_on=eff_deps,
+                cur_state, state, state_note=eff_note, depends_on=eff_deps,
                 allow_system_transition=allow_system_transition, reopen=reopen,
                 allow_complete=False, task_id=task_id,
-            ) if target_state is not None else cur_state
+            ) if state is not None else cur_state
         )
         if next_state == "waiting" and not eff_note and not any(str(d or "").strip() for d in (eff_deps or [])):
             raise KernelError(
@@ -305,10 +260,9 @@ def update_task(
                 details={"taskId": task_id, "state": "waiting"},
             )
         is_reopen = cur_state == "done" and next_state == "working"
-        mirrors = derive_legacy_mirrors(next_state, None if is_reopen else cur_archived)
 
-        sets = ["state = ?", "status = ?", "lifecycle_state = ?", "queued = ?", "version = version + 1", "updated_at_ms = ?"]
-        vals: list[Any] = [next_state, mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], ts]
+        sets = ["state = ?", "version = version + 1", "updated_at_ms = ?"]
+        vals: list[Any] = [next_state, ts]
         if state_note is not None or eff_note != cur_note:
             sets.append("state_note = ?"); vals.append(eff_note)
         for key, col in _UPDATABLE_COLS.items():
@@ -318,8 +272,6 @@ def update_task(
             sets.append("ext_ref = ?"); vals.append(normalize_ext_ref(fields["ext_ref"]) or None)
         if "depends_on" in fields and fields["depends_on"] is not None:
             sets.append("depends_on_json = ?"); vals.append(jdumps(fields["depends_on"]))
-        if "sublines" in fields and fields["sublines"] is not None:
-            sets.append("sublines_json = ?"); vals.append(jdumps(fields["sublines"]))
         if next_state == "canceled" and cur_state != "canceled":
             sets.append("completed_at_ms = ?"); vals.append(ts)
         elif is_reopen:
@@ -333,9 +285,9 @@ def update_task(
             conn, home, row["lead_name"], task_id, "updated",
             {
                 "leadName": updated["lead_name"], "code": updated["code"], "title": updated["title"],
-                "shortTitle": str(updated["short_title"] or "") if "short_title" in updated.keys() else "",
-                "state": next_state, "version": int(updated["version"] or 1), "status": updated["status"],
-                "lifecycleState": updated["lifecycle_state"], "taskType": updated["task_type"],
+                "shortTitle": str(updated["short_title"] or ""),
+                "state": next_state, "version": int(updated["version"] or 1),
+                "taskType": updated["task_type"],
                 "verificationLevel": updated["verification_level"], "summaryPath": updated["summary_path"],
                 "updatedAtMs": ts,
             },
@@ -346,19 +298,14 @@ def update_task(
 
 def complete_task(
     conn: sqlite3.Connection, home: str | Path, task_id: str, *,
-    status: str = "done", state: str | None = None, state_note: str | None = None,
+    state: str = "done", state_note: str | None = None,
     expected_version: int | None = None, current_revision: str = "",
     force: bool = False, lease_epoch: int | None = None, project: bool = True,
 ) -> dict[str, Any] | None:
     """Complete (`done`) or cancel (`canceled`) a task through strict 6-state & evidence gates."""
-    raw_target = state if state is not None else status
-    clean_raw = str(raw_target or "done").strip().lower()
-    if clean_raw == "done":
-        target_state = "done"
-    elif clean_raw in ("canceled", "cancelled"):
-        target_state = "canceled"
-    else:
-        raise KernelError(ERROR_INVALID_ARGS, f"Invalid completion status: {raw_target!r} (expected done or canceled)")
+    target_state = normalize_task_state(state, default="done")
+    if target_state not in TERMINAL_TASK_STATES:
+        raise KernelError(ERROR_INVALID_ARGS, f"Invalid completion state: {state!r} (expected done or canceled)")
 
     ts = now_ms()
     updated_dict: dict[str, Any] | None = None
@@ -369,26 +316,24 @@ def complete_task(
         if lease_epoch is not None:
             verify_lease(conn, "task", task_id, epoch=int(lease_epoch), now_ms_val=ts)
 
-        cur_state = resolve_row_state(row)
+        cur_state = normalize_task_state(row["state"])
         _check_expected_version(row, task_id, cur_state, expected_version)
         if target_state == "done":
             assert_no_pending_decisions_for_task(conn, task_id)
         validate_task_transition(cur_state, target_state, allow_complete=True, task_id=task_id)
 
-        next_level = str(row["verification_level"] or "UNVERIFIED") if "verification_level" in row.keys() else "UNVERIFIED"
-        eff_rev = str(current_revision or "").strip() or (str(row["revision"] or "") if "revision" in row.keys() else "")
+        next_level = str(row["verification_level"] or "UNVERIFIED")
+        eff_rev = str(current_revision or "").strip() or str(row["revision"] or "")
         if target_state == "done":
             gate = enforce_completion_gate(conn, task_id, home=home, current_revision=str(current_revision or "").strip(), force=force)
             next_level = "ACCEPTED" if (gate["level"] in ("TEST_VERIFIED", "RUNTIME_VERIFIED", "ACCEPTED") and not gate["bypassed"]) else gate["level"]
 
-        cur_archived = row["archived_at_ms"] if ("archived_at_ms" in row.keys() and cur_state == "done" and target_state == "done") else None
-        mirrors = derive_legacy_mirrors(target_state, cur_archived)
-        next_note = normalize_state_note(state_note) if state_note is not None else (str(row["state_note"] or "") if "state_note" in row.keys() else "")
+        next_note = normalize_state_note(state_note) if state_note is not None else str(row["state_note"] or "")
         conn.execute(
-            "UPDATE tasks SET state = ?, state_note = ?, status = ?, lifecycle_state = ?, queued = ?, "
+            "UPDATE tasks SET state = ?, state_note = ?, "
             "version = version + 1, verification_level = ?, revision = CASE WHEN ? != '' THEN ? ELSE revision END, "
             "completed_at_ms = ?, updated_at_ms = ? WHERE id = ?",
-            (target_state, next_note, mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], next_level, eff_rev, eff_rev, ts, ts, task_id),
+            (target_state, next_note, next_level, eff_rev, eff_rev, ts, ts, task_id),
         )
         if target_state == "canceled":
             cascade_cancel_task_decisions(conn, task_id, ts)
@@ -404,15 +349,14 @@ def complete_task(
             conn, home, updated_dict["lead_name"], "task_completed",
             {
                 "taskId": updated_dict["id"], "code": updated_dict["code"], "title": updated_dict["title"],
-                "state": updated_dict["state"], "version": updated_dict["version"], "status": updated_dict["status"],
-                "lifecycleState": updated_dict["lifecycle_state"], "verificationLevel": updated_dict["verification_level"],
-                "extRef": updated_dict["ext_ref"],
+                "state": updated_dict["state"], "version": updated_dict["version"],
+                "verificationLevel": updated_dict["verification_level"], "extRef": updated_dict["ext_ref"],
             },
             ts_ms=ts, bump=False,
         )
         _emit_task_mutation(
-            conn, home, updated_dict["lead_name"], updated_dict["id"], mirrors["lifecycle_state"],
-            {"leadName": updated_dict["lead_name"], "state": target_state, "version": updated_dict["version"], "status": updated_dict["status"], "lifecycleState": mirrors["lifecycle_state"], "verificationLevel": updated_dict["verification_level"]},
+            conn, home, updated_dict["lead_name"], updated_dict["id"], target_state,
+            {"leadName": updated_dict["lead_name"], "state": target_state, "version": updated_dict["version"], "verificationLevel": updated_dict["verification_level"]},
             ts, expected_revision=eff_rev, project=project,
         )
     if updated_dict is not None and not conn.in_transaction:
@@ -431,18 +375,16 @@ def archive_task(
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row is None:
             return None
-        cur_state = resolve_row_state(row)
+        cur_state = normalize_task_state(row["state"])
         _check_expected_version(row, task_id, cur_state, expected_version)
         if cur_state != "done":
             raise KernelError(
                 ERROR_INVALID_STATE_TRANSITION, f"仅允许将已完成（done）任务归档，当前状态：{cur_state}",
                 details={"taskId": task_id, "from": cur_state, "to": "archived"},
             )
-        mirrors = derive_legacy_mirrors("done", archived_at_ms=ts)
         conn.execute(
-            "UPDATE tasks SET state = 'done', archived_at_ms = ?, status = ?, lifecycle_state = ?, queued = ?, "
-            "version = version + 1, updated_at_ms = ? WHERE id = ?",
-            (ts, mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], ts, task_id),
+            "UPDATE tasks SET state = 'done', archived_at_ms = ?, version = version + 1, updated_at_ms = ? WHERE id = ?",
+            (ts, ts, task_id),
         )
         _emit_task_mutation(
             conn, home, row["lead_name"], task_id, "archived",

@@ -15,7 +15,7 @@ from typing import Any
 from .schema import bump_rev, schedule_projection, tx
 from .store_comms import append_event as _append_event_raw
 from .store_runs import append_outbox_event
-from .task_state import derive_legacy_mirrors, resolve_row_state
+from .task_state import normalize_task_state
 from .utils import now_ms
 
 __all__ = [
@@ -121,7 +121,7 @@ def handle_subagent_dispatch(
                 "handled": True, "matched": False, "ignored_reason": "cross_lead",
                 "task_id": tid, "transitioned": False, "reminder": "",
             }
-        cur_state = resolve_row_state(row)
+        cur_state = normalize_task_state(row["state"])
         if cur_state != "planned":
             return {
                 "handled": True, "matched": True, "task_id": tid,
@@ -129,7 +129,6 @@ def handle_subagent_dispatch(
             }
 
         ts = now_ms()
-        mirrors = derive_legacy_mirrors("working", None)
         with tx(conn):
             locked = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
             if locked is None or str(locked["lead_name"] or "").strip() != clean_lead:
@@ -137,18 +136,18 @@ def handle_subagent_dispatch(
                     "handled": True, "matched": False, "ignored_reason": "changed",
                     "task_id": tid, "transitioned": False, "reminder": "",
                 }
-            locked_state = resolve_row_state(locked)
+            locked_state = normalize_task_state(locked["state"])
             if locked_state != "planned":
                 return {
                     "handled": True, "matched": True, "task_id": tid,
                     "transitioned": False, "state": locked_state, "reminder": "",
                 }
             conn.execute(
-                "UPDATE tasks SET state = 'working', status = ?, lifecycle_state = ?, queued = ?, "
+                "UPDATE tasks SET state = 'working', "
                 "version = version + 1, started_at_ms = COALESCE(started_at_ms, ?), "
                 "started_source = CASE WHEN started_at_ms IS NULL AND (started_source IS NULL OR started_source = '' OR started_source = 'unknown') "
                 "THEN 'dispatch_guard' ELSE started_source END, updated_at_ms = ? WHERE id = ?",
-                (mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"], ts, ts, tid),
+                (ts, ts, tid),
             )
             conn.execute("UPDATE instances SET updated_at_ms = ? WHERE name = ?", (ts, clean_lead))
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
@@ -163,8 +162,7 @@ def handle_subagent_dispatch(
                 expected_revision=str(updated["revision"] or ""),
                 payload={
                     "leadName": clean_lead, "code": updated["code"], "title": updated["title"],
-                    "state": "working", "version": new_ver, "status": updated["status"],
-                    "lifecycleState": updated["lifecycle_state"], "updatedAtMs": ts,
+                    "state": "working", "version": new_ver, "updatedAtMs": ts,
                 },
                 created_at_ms=ts,
             )

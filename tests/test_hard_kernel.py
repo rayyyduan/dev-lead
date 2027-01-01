@@ -26,6 +26,7 @@ from core import (  # noqa: E402
     KernelError,
     MIN_READER_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    SchemaVersionError,
     ack_delivery,
     acquire_lease,
     archive_task,
@@ -99,12 +100,36 @@ class HardKernelTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_1_schema_v4_idempotent_migration_hot_backup_and_bidirectional_compat(self) -> None:
-        # Build a realistic Schema v3 DB first.
+        # Build a realistic legacy Schema v3 DB first.
         db_path = self.home / core.DB_FILENAME
         raw = sqlite3.connect(str(db_path), isolation_level=None)
         try:
             for stmt in CORE_DDL_STATEMENTS + PLUGIN_DDL_STATEMENTS + INSTANCE_RULES_DDL_STATEMENTS:
                 raw.execute(stmt)
+            raw.execute("DROP TABLE tasks")
+            raw.execute(
+                """
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY,
+                    lead_name TEXT NOT NULL,
+                    code TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    queued INTEGER NOT NULL DEFAULT 0,
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    model_tier TEXT NOT NULL DEFAULT '',
+                    summary_path TEXT NOT NULL DEFAULT '',
+                    depends_on_json TEXT NOT NULL DEFAULT '[]',
+                    sublines_json TEXT NOT NULL DEFAULT '[]',
+                    ext_ref TEXT,
+                    raw_text TEXT NOT NULL DEFAULT '',
+                    started_at_ms INTEGER,
+                    created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL,
+                    completed_at_ms INTEGER
+                )
+                """
+            )
             raw.execute("PRAGMA user_version=3")
             ts = 1_766_700_000_000
             raw.execute(
@@ -134,19 +159,19 @@ class HardKernelTests(unittest.TestCase):
         finally:
             raw.close()
 
-        # Upgrade v3 -> v4 automatically with 0600 hot backup.
+        # Upgrade v3 -> v12 automatically with 0600 hot backup.
         conn = open_db(self.home)
         try:
-            self.assertGreaterEqual(SCHEMA_VERSION, 4)
-            self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+            self.assertGreaterEqual(SCHEMA_VERSION, 12)
+            self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
             self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             for expected in ("task_runs", "evidences", "leases", "decision_deliveries", "outbox_events"):
                 self.assertIn(expected, tables)
 
-            self.assertEqual(get_task(conn, "t-run")["lifecycle_state"], "running")
-            self.assertEqual(get_task(conn, "t-q")["lifecycle_state"], "queued")
-            self.assertEqual(get_task(conn, "t-done")["lifecycle_state"], "delivered")
+            self.assertEqual(get_task(conn, "t-run")["state"], "working")
+            self.assertEqual(get_task(conn, "t-q")["state"], "planned")
+            self.assertEqual(get_task(conn, "t-done")["state"], "done")
             self.assertEqual(get_task(conn, "t-run")["task_type"], "general")
             self.assertEqual(get_task(conn, "t-run")["verification_level"], "UNVERIFIED")
             self.assertEqual(get_decision(conn, "dec-1")["version"], 1)
@@ -170,12 +195,9 @@ class HardKernelTests(unittest.TestCase):
         finally:
             conn2.close()
 
-        # Bidirectional compatibility: kernel v1 reader still opens v4 DB cleanly.
-        conn_old = open_db(self.home, kernel_schema_version=1)
-        try:
-            self.assertEqual(len(list_tasks(conn_old, "work")), 3)
-        finally:
-            conn_old.close()
+        # Zero backward-compat reader guard: outdated kernel v1 reader is fail-closed rejected.
+        with self.assertRaises(SchemaVersionError):
+            open_db(self.home, kernel_schema_version=1)
 
     def test_2_ten_concurrent_threads_writes_and_deliveries_zero_loss(self) -> None:
         conn = open_db(self.home)
@@ -274,7 +296,7 @@ class HardKernelTests(unittest.TestCase):
         # Docs task is allowed without test/runtime evidence.
         ok_docs = _run_cli(self.home, "task", "complete", "--task-id", docs_id)
         self.assertEqual(ok_docs.returncode, 0, ok_docs.stderr)
-        self.assertEqual(json.loads(ok_docs.stdout)["task"]["lifecycle_state"], "delivered")
+        self.assertEqual(json.loads(ok_docs.stdout)["task"]["state"], "done")
 
         # 3. Deterministic `core/cli.py run` stores SHA-256 log (0600) + DB evidence + compact JSON.
         run_proc = _run_cli(
@@ -325,8 +347,7 @@ class HardKernelTests(unittest.TestCase):
         done_code = _run_cli(self.home, "task", "deliver", "--task-id", code_id, "--cwd", str(repo_dir))
         self.assertEqual(done_code.returncode, 0, done_code.stderr)
         done_task = json.loads(done_code.stdout)["task"]
-        self.assertEqual(done_task["status"], "done")
-        self.assertEqual(done_task["lifecycle_state"], "delivered")
+        self.assertEqual(done_task["state"], "done")
         self.assertEqual(done_task["verification_level"], "ACCEPTED")
 
         receipt_proc = _run_cli(self.home, "task", "receipt", "--task-id", code_id, "--cwd", str(repo_dir))
@@ -341,7 +362,9 @@ class HardKernelTests(unittest.TestCase):
         # Archive delivered task works; archiving non-delivered fails with INVALID_STATE_TRANSITION.
         arch_ok = _run_cli(self.home, "task", "archive", "--task-id", code_id)
         self.assertEqual(arch_ok.returncode, 0, arch_ok.stderr)
-        self.assertEqual(json.loads(arch_ok.stdout)["task"]["lifecycle_state"], "archived")
+        arch_task = json.loads(arch_ok.stdout)["task"]
+        self.assertEqual(arch_task["state"], "done")
+        self.assertIsNotNone(arch_task["archived_at_ms"])
         arch_bad = _run_cli(self.home, "task", "archive", "--task-id", ui_id)
         self.assertEqual(arch_bad.returncode, 1)
         self.assertEqual(json.loads(arch_bad.stderr)["errorCode"], ERROR_INVALID_STATE_TRANSITION)
@@ -574,8 +597,8 @@ class HardKernelTests(unittest.TestCase):
             for idx in range(3):
                 heartbeat_run(conn, self.home, r3["run_id"], error=f"err-{idx}", now_ms_val=t_run + 1000 * (idx + 1))
 
-            # Task T4 queued -> `idle`.
-            create_task(conn, self.home, "wd", "Queued task", code="T4", queued=True, started_at_ms=t_run)
+            # Task T4 planned -> `idle`.
+            create_task(conn, self.home, "wd", "Queued task", code="T4", state="planned", started_at_ms=t_run)
 
             # Task T5 overdue (past next_check_ms) -> `overdue`.
             t5 = create_task(conn, self.home, "wd", "Overdue task", code="T5", agent_id="ag-5")
@@ -604,23 +627,22 @@ class HardKernelTests(unittest.TestCase):
             self.assertEqual(by_code2["T1"]["healthStatus"], "ready_to_collect")
             self.assertIsNone(by_code2["T1"]["staleSummaryIgnored"])
 
-            # Schema v11 6-state kernel: finish_run keeps task in `working` (mirror `running`),
-            # while run completion facts live on `task_runs` instead of removed `awaiting_review`.
+            # Schema v12 6-state kernel: finish_run keeps task in `working`,
+            # while run completion facts live on `task_runs`.
             finish_run(conn, self.home, r1["run_id"], status="succeeded", now_ms_val=now_val)
             t1_after = get_task(conn, t1["id"])
             self.assertEqual(t1_after["state"], "working")
-            self.assertEqual(t1_after["lifecycle_state"], "running")
             self.assertEqual(core.get_run(conn, r1["run_id"])["status"], "succeeded")
 
-            # Generic update_task(..., status='done') is blocked with INVALID_STATE_TRANSITION.
+            # Generic update_task(..., state='done') is blocked with INVALID_STATE_TRANSITION.
             with self.assertRaises(KernelError) as u_ctx:
-                update_task(conn, self.home, t1["id"], status="done")
+                update_task(conn, self.home, t1["id"], state="done")
             self.assertEqual(u_ctx.exception.error_code, ERROR_INVALID_STATE_TRANSITION)
         finally:
             conn.close()
 
-        # CLI `task update --status done` is also blocked with INVALID_STATE_TRANSITION.
-        cli_bad = _run_cli(self.home, "task", "update", "--task-id", t1["id"], "--status", "done")
+        # CLI `task update --state done` is also blocked with INVALID_STATE_TRANSITION.
+        cli_bad = _run_cli(self.home, "task", "update", "--task-id", t1["id"], "--state", "done")
         self.assertEqual(cli_bad.returncode, 1)
         self.assertEqual(json.loads(cli_bad.stderr)["errorCode"], ERROR_INVALID_STATE_TRANSITION)
 

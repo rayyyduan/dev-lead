@@ -24,6 +24,7 @@ from core.schema import (
     MIN_READER_SCHEMA_VERSION,
     PLUGIN_DDL_STATEMENTS,
     SCHEMA_VERSION,
+    SchemaVersionError,
     open_db,
 )
 from core.schema_extensions import V6_COLUMN_EXTENSIONS, V8_COLUMN_EXTENSIONS, apply_v7_ddl
@@ -108,8 +109,8 @@ class TestSchemaV9(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_v8_to_v9_lossless_migration_idempotency_and_backfill(self) -> None:
-        self.assertGreaterEqual(SCHEMA_VERSION, 9)
-        self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+        self.assertGreaterEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
 
         db_path = self.home / DB_FILENAME
         _build_v8_db(db_path)
@@ -178,13 +179,10 @@ class TestSchemaV9(unittest.TestCase):
         finally:
             conn2.close()
 
-        # Backward reader compatibility (MIN_READER_SCHEMA_VERSION == 1)
+        # Zero backward-compat: older v1 and v8 readers are rejected fail-closed.
         for old_ver in (1, 8):
-            c_old = open_db(self.home, kernel_schema_version=old_ver)
-            try:
-                self.assertEqual(int(c_old.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
-            finally:
-                c_old.close()
+            with self.assertRaises(SchemaVersionError):
+                open_db(self.home, kernel_schema_version=old_ver)
 
     def test_mc_owners_composite_primary_key_prevents_cross_channel_collision(self) -> None:
         conn = open_db(self.home)

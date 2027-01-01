@@ -391,7 +391,7 @@ class TestCloudSyncKernel(unittest.TestCase):
             core.create_task(conn_a, self.home_a, "alpha", "A任务", task_id="t-a", agent_id="ag-a", created_at_ms=1100)
             core.create_task(conn_a, self.home_a, "alpha", "共享任务", task_id="t-shared", agent_id="ag-local-keep", created_at_ms=1500)
             core.create_task(conn_b, self.home_b, "beta", "B任务", task_id="t-b", created_at_ms=1200)
-            core.create_task(conn_b, self.home_b, "alpha", "共享任务", task_id="t-shared", status="done", created_at_ms=1500)
+            core.create_task(conn_b, self.home_b, "alpha", "共享任务", task_id="t-shared", state="done", created_at_ms=1500)
 
             # Decision: A resolved D-1 earlier, B still pending & snoozed later -> resolved must NEVER roll back!
             d_a = core.create_decision(conn_a, self.home_a, "alpha", "上线窗口确认", decision_id="D-1", id="dec-shared-d1", body="确认本轮迭代在今晚还是明早发布上线", allow_freeform=True)
@@ -439,7 +439,7 @@ class TestCloudSyncKernel(unittest.TestCase):
             # Equal timestamp tie: done beat active AND local agent_id preserved
             shared_task = core.get_task(conn_a, "t-shared")
             assert shared_task is not None
-            self.assertEqual(shared_task["status"], "done")
+            self.assertEqual(shared_task["state"], "done")
             self.assertEqual(shared_task["agent_id"], "ag-local-keep")
 
             # Resolved decision NOT rolled back by newer pending snooze
@@ -487,8 +487,8 @@ class TestCloudSyncKernel(unittest.TestCase):
             winner = core.get_task(conn_a, "t-remote-2")
             loser = core.get_task(conn_a, "t-local-1")
             assert winner is not None and loser is not None
-            self.assertEqual(winner["status"], "active")
-            self.assertEqual(loser["status"], "cancelled")
+            self.assertEqual(winner["state"], "working")
+            self.assertEqual(loser["state"], "canceled")
             self.assertEqual(core.get_active_task_by_ext_ref(conn_a, "github:org/repo#42")["id"], "t-remote-2")
         finally:
             conn_a.close()

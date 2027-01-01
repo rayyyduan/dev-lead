@@ -22,10 +22,7 @@ from .store_decisions import (
     _next_decision_id, find_decision_row, row_to_decision, row_to_delivery,
 )
 from .store_runs import append_outbox_event
-from .task_state import (
-    TERMINAL_TASK_STATES, derive_legacy_mirrors, normalize_task_state,
-    resolve_row_state, validate_task_transition,
-)
+from .task_state import TERMINAL_TASK_STATES, normalize_task_state, validate_task_transition
 from .utils import (
     DEFAULT_UNDO_WINDOW_MS, PENDING_ACK_TTL_MS, format_decision_message,
     jdumps, jloads, normalize_harness, now_ms,
@@ -59,12 +56,12 @@ def _invalidate_deliveries(conn: sqlite3.Connection, dec_uuid: str, lead: str, d
 
 
 def _set_task_state_in_tx(conn: sqlite3.Connection, task_row: sqlite3.Row, next_state: str, ts: int) -> sqlite3.Row:
-    m, tid = derive_legacy_mirrors(next_state), str(task_row["id"])
+    tid = str(task_row["id"])
     extra = ", completed_at_ms = ?" if next_state == "canceled" else (", completed_at_ms = NULL" if next_state == "needs_you" else "")
-    params: list[Any] = [next_state, m["status"], m["lifecycle_state"], m["queued"], ts, *([ts] if next_state == "canceled" else []), tid]
-    conn.execute(f"UPDATE tasks SET state = ?, status = ?, lifecycle_state = ?, queued = ?, version = version + 1, updated_at_ms = ?{extra} WHERE id = ?", params)
+    params: list[Any] = [next_state, ts, *([ts] if next_state == "canceled" else []), tid]
+    conn.execute(f"UPDATE tasks SET state = ?, version = version + 1, updated_at_ms = ?{extra} WHERE id = ?", params)
     upd = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
-    append_outbox_event(conn, entity_type="task", entity_id=tid, op="updated", payload={"leadName": upd["lead_name"], "code": upd["code"], "title": upd["title"], "state": next_state, "version": int(upd["version"] or 1), "status": upd["status"], "lifecycleState": upd["lifecycle_state"], "updatedAtMs": ts}, created_at_ms=ts)
+    append_outbox_event(conn, entity_type="task", entity_id=tid, op="updated", payload={"leadName": upd["lead_name"], "code": upd["code"], "title": upd["title"], "state": next_state, "version": int(upd["version"] or 1), "updatedAtMs": ts}, created_at_ms=ts)
     return upd
 
 
@@ -74,7 +71,7 @@ def resume_bound_task_in_tx(conn: sqlite3.Connection, task_id: str, ts: int, *, 
     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone() if tid else None
     if row is None:
         return "", None, False
-    prev = resolve_row_state(row)
+    prev = normalize_task_state(row["state"])
     if prev != "needs_you" or conn.execute("SELECT 1 FROM decisions WHERE task_id = ? AND status = 'pending' LIMIT 1", (tid,)).fetchone() is not None:
         return prev, row, False
     norm_t = normalize_task_state(target_state)
@@ -113,7 +110,7 @@ def open_bound_decision(
                 raise KernelError(ERROR_NOT_FOUND, f"关联任务不存在：{tid}", details={"taskId": tid})
             if str(task_row["lead_name"] or "").strip() != lead:
                 raise KernelError(ERROR_INVALID_ARGS, f"关联任务 {tid} 属于 {task_row['lead_name']}，与目标管家 {lead} 不一致", details={"taskId": tid, "taskLead": task_row["lead_name"], "lead": lead})
-            cur_t = resolve_row_state(task_row)
+            cur_t = normalize_task_state(task_row["state"])
             if cur_t in TERMINAL_TASK_STATES:
                 raise KernelError(ERROR_INVALID_STATE_TRANSITION, f"关联任务 {tid} 已处于终态 {cur_t}，禁止发起新拍板", details={"taskId": tid, "state": cur_t})
             existing = conn.execute("SELECT * FROM decisions WHERE task_id = ? AND status = 'pending'", (tid,)).fetchone()
@@ -206,7 +203,7 @@ def submit_and_resolve_decision(
             conn.execute("UPDATE decisions SET pending_ack_json = ?, snoozed_until_ms = NULL, snooze_duration = '', version = ?, delivery_state = 'queued', updated_at_ms = ? WHERE id = ?", (jdumps(ack), next_ver, ref_ms, row["id"]))
             if btid:
                 task_after = conn.execute("SELECT * FROM tasks WHERE id = ?", (btid,)).fetchone()
-                prev_t = resolve_row_state(task_after) if task_after is not None else ""
+                prev_t = normalize_task_state(task_after["state"]) if task_after is not None else ""
 
         inbox_id = enqueue_inbox(conn, home, row["lead_name"], final_msg, source="panel", title=row["title"], decision_id=row["decision_id"], meta={"selectedOption": opt, "note": clean_note, "delivery": del_mode, "deliveryId": del_id, "requestId": req_id}, created_at_ms=ref_ms, bump=False)["id"] if enqueue_inbox_compat else None
         _append_event_raw(conn, home, row["lead_name"], "decision_sent", {"decisionId": row["decision_id"], "key": dec_key, "taskId": btid, "deliveryId": del_id, "requestId": req_id, "version": next_ver, "title": row["title"], "selectedOption": opt, "note": clean_note, "conversationId": str(owner or "").strip(), "harness": norm_h, "delivery": del_mode, "undoUntilMs": undo_until, "resolved": bool(resolve), "prevTaskState": prev_t}, ts_ms=ref_ms, bump=False)
@@ -257,7 +254,7 @@ def undo_bound_decision(
         ob_p = jloads(ob_row["payload_json"], {}) if ob_row is not None else {}
         task_after = conn.execute("SELECT * FROM tasks WHERE id = ?", (btid,)).fetchone() if btid else None
         if task_after is not None:
-            cur_t = resolve_row_state(task_after)
+            cur_t = normalize_task_state(task_after["state"])
             if (bool(ob_p.get("taskTransitioned")) and str(ob_p.get("prevTaskState") or "") == "needs_you") or (dec_row is not None and dec_row["status"] == "resolved" and cur_t == "working"):
                 if cur_t in TERMINAL_TASK_STATES:
                     raise KernelError(ERROR_STATE_CONFLICT, f"关联任务 {btid} 已处于终态（{cur_t}），无法撤回拍板并复活任务", details={"taskId": btid, "taskState": cur_t})
@@ -320,7 +317,7 @@ def resolve_bound_decision(
 
 
 def assert_no_pending_decisions_for_task(conn: sqlite3.Connection, task_id: str) -> None:
-    """Fail-closed gate: block `complete_task(..., status='done')` whenever pending decisions remain."""
+    """Fail-closed gate: block `complete_task(..., state='done')` whenever pending decisions remain."""
     tid = str(task_id or "").strip()
     rows = conn.execute("SELECT id, decision_id, title FROM decisions WHERE task_id = ? AND status = 'pending' ORDER BY since_ms ASC, decision_id ASC", (tid,)).fetchall() if tid else []
     if not rows:

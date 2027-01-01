@@ -22,6 +22,7 @@ from core.schema import (
     MIN_READER_SCHEMA_VERSION,
     PLUGIN_DDL_STATEMENTS,
     SCHEMA_VERSION,
+    SchemaVersionError,
     _V4_COLUMN_EXTENSIONS,
     _V6_COLUMN_EXTENSIONS,
     open_db,
@@ -57,9 +58,35 @@ def _build_v7_db(db_path: Path) -> None:
         ):
             for stmt in stmts:
                 raw.execute(stmt)
-        for _tbl, _col, alter_sql in _V4_COLUMN_EXTENSIONS:
-            raw.execute(alter_sql)
-        for tbl, col, alter_sql in _V6_COLUMN_EXTENSIONS:
+        raw.execute("DROP TABLE tasks")
+        raw.execute(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                lead_name TEXT NOT NULL,
+                code TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                lifecycle_state TEXT NOT NULL DEFAULT 'running',
+                queued INTEGER NOT NULL DEFAULT 0,
+                task_type TEXT NOT NULL DEFAULT 'general',
+                verification_level TEXT NOT NULL DEFAULT 'UNVERIFIED',
+                agent_id TEXT NOT NULL DEFAULT '',
+                model_tier TEXT NOT NULL DEFAULT '',
+                summary_path TEXT NOT NULL DEFAULT '',
+                depends_on_json TEXT NOT NULL DEFAULT '[]',
+                sublines_json TEXT NOT NULL DEFAULT '[]',
+                ext_ref TEXT,
+                raw_text TEXT NOT NULL DEFAULT '',
+                started_at_ms INTEGER,
+                started_source TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER
+            )
+            """
+        )
+        for tbl, col, alter_sql in (*_V4_COLUMN_EXTENSIONS, *_V6_COLUMN_EXTENSIONS):
             cols = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
             if col not in cols:
                 raw.execute(alter_sql)
@@ -95,8 +122,8 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_v7_to_v8_idempotent_migration_and_backward_compat(self) -> None:
-        self.assertGreaterEqual(SCHEMA_VERSION, 8)
-        self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+        self.assertGreaterEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
 
         db_path = self.home / DB_FILENAME
         _build_v7_db(db_path)
@@ -132,11 +159,8 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
             conn2.close()
 
         for old_ver in (1, 7):
-            conn_old = open_db(self.home, kernel_schema_version=old_ver)
-            try:
-                self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
-            finally:
-                conn_old.close()
+            with self.assertRaises(SchemaVersionError):
+                open_db(self.home, kernel_schema_version=old_ver)
 
     def test_store_cli_and_mcp_read_write_and_clear_short_title(self) -> None:
         conn = open_db(self.home)
@@ -367,65 +391,65 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
         try:
             upsert_instance(conn, self.home, "core-lead")
 
-            # 1. Active `todo` (captured & queued)
+            # 1. Active `planned`
             t_cap = create_task(
                 conn, self.home, "core-lead", "收集用户反馈", code="T1",
-                lifecycle_state="captured", created_at_ms=base_now - 3_600_000,
+                state="planned", created_at_ms=base_now - 3_600_000,
             )
             t_queued = create_task(
                 conn, self.home, "core-lead", "排队等待执行", code="T2",
-                lifecycle_state="queued", created_at_ms=base_now - 3_000_000,
+                state="planned", created_at_ms=base_now - 3_000_000,
             )
 
-            # 2. Active `in_progress` (running & awaiting_review without ready summary)
+            # 2. Active `working`
             t_run = create_task(
                 conn, self.home, "core-lead", "实现总览任务状态清单", code="T3",
-                short_title="总览任务状态清单", lifecycle_state="running",
+                short_title="总览任务状态清单", state="working",
                 agent_id="sub-1", model_tier="flash",
                 started_at_ms=base_now - 60_000, created_at_ms=base_now - 60_000,
-                sublines=["正在改 render-overview.js"],
             )
             t_rev = create_task(
                 conn, self.home, "core-lead", "复核权限策略", code="T4",
-                lifecycle_state="awaiting_review", agent_id="sub-2",
+                state="working", agent_id="sub-2",
                 started_at_ms=base_now - 45 * 60_000, created_at_ms=base_now - 45 * 60_000,
             )
 
-            # 3. Active `needs_attention` variants: ready_to_collect, waiting_decision, waiting_external, stalled, blocked
+            # 3. Active attention variants: ready_to_collect, needs_you, waiting, stalled, blocked
             t_ready = create_task(
                 conn, self.home, "core-lead", "侧栏面板白屏修复", code="T5",
-                lifecycle_state="running", agent_id="sub-3",
+                state="working", agent_id="sub-3",
                 summary_path="reports/T5-review.summary.md",
                 started_at_ms=base_now - 180_000, created_at_ms=base_now - 180_000,
             )
             t_wait_dec = create_task(
                 conn, self.home, "core-lead", "拍板目录结构方案", code="T6",
-                lifecycle_state="waiting_decision", created_at_ms=base_now - 240_000,
+                state="working", created_at_ms=base_now - 240_000,
             )
+            update_task(conn, self.home, t_wait_dec["id"], state="needs_you", allow_system_transition=True)
             t_wait_ext = create_task(
                 conn, self.home, "core-lead", "等企微审批回调", code="T7",
-                lifecycle_state="waiting_external", created_at_ms=base_now - 300_000,
+                state="waiting", state_note="等企微审批回调", created_at_ms=base_now - 300_000,
             )
             t_stalled = create_task(
                 conn, self.home, "core-lead", "长耗时同步任务", code="T8",
-                lifecycle_state="running", agent_id="sub-4",
+                state="working", agent_id="sub-4",
                 started_at_ms=base_now - 40 * 60_000, created_at_ms=base_now - 40 * 60_000,
             )
             t_blocked = create_task(
                 conn, self.home, "core-lead", "等待 T3 完成后的收尾", code="T9",
-                lifecycle_state="queued", depends_on=["T3"], created_at_ms=base_now - 60_000,
+                state="planned", depends_on=["T3"], created_at_ms=base_now - 60_000,
             )
 
-            # 4. Terminal tasks: 1 failed + 1 cancelled + 6 done (> 5 terminal limit!)
+            # 4. Active older working task + 1 canceled + 6 done (> 5 terminal limit!)
             t_fail = create_task(
                 conn, self.home, "core-lead", "打包脚本失败", code="T10",
-                lifecycle_state="failed", created_at_ms=base_now - 50_000,
+                state="working", created_at_ms=base_now - 50_000,
             )
             t_cancel = create_task(
                 conn, self.home, "core-lead", "作废的旧方案", code="T11",
                 created_at_ms=base_now - 40_000,
             )
-            complete_task(conn, self.home, t_cancel["id"], status="cancelled", force=True)
+            complete_task(conn, self.home, t_cancel["id"], state="canceled", force=True)
 
             done_ids: list[str] = []
             for idx in range(1, 7):
@@ -433,7 +457,7 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
                     conn, self.home, "core-lead", f"历史已完成任务 {idx}", code=f"D{idx}",
                     created_at_ms=base_now - (20 - idx) * 60_000,
                 )
-                complete_task(conn, self.home, dt["id"], status="done", force=True)
+                complete_task(conn, self.home, dt["id"], state="done", force=True)
                 done_ids.append(dt["id"])
 
             # Pin deterministic updated_at_ms:
@@ -514,7 +538,7 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
         self.assertEqual(by_code["T3"]["title"], "总览任务状态清单")
         self.assertEqual(by_code["T3"]["fullTitle"], "实现总览任务状态清单")
         self.assertEqual(by_code["T3"]["modelTier"], "flash")
-        self.assertEqual(by_code["T3"]["sublines"], ["正在改 render-overview.js"])
+        self.assertNotIn("sublines", by_code["T3"])
         # M3: task stays in authoritative `working` state; >25m without summary adds light badge `疑似停滞`
         self.assertEqual(
             (by_code["T4"]["state"], by_code["T4"]["displayStatusLabel"], by_code["T4"]["displayStatusTone"], by_code["T4"]["displayStatusDetail"]),

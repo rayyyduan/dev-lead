@@ -246,10 +246,7 @@ def start_run(
         conn.execute(
             """
             UPDATE tasks
-            SET state = CASE WHEN state IN ('', 'planned', 'waiting') THEN 'working' ELSE state END,
-                status = CASE WHEN state IN ('', 'planned', 'waiting', 'working', 'needs_you') THEN 'active' ELSE status END,
-                queued = CASE WHEN state IN ('', 'planned', 'waiting') THEN 0 ELSE queued END,
-                lifecycle_state = CASE WHEN state IN ('', 'planned', 'waiting', 'working') THEN 'running' ELSE lifecycle_state END,
+            SET state = CASE WHEN state IN ('planned', 'waiting') THEN 'working' ELSE state END,
                 version = version + 1, current_run_id = ?,
                 revision = CASE WHEN ? != '' THEN ? ELSE revision END,
                 started_at_ms = ?, started_source = 'run', updated_at_ms = ?
@@ -377,14 +374,12 @@ def finish_run(
             """,
             (clean_status, ts, ts, ts, next_err_count, next_last_err, next_summary, next_rev, ts, rid),
         )
-        task_row = conn.execute("SELECT status, state FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
-        if task_row is not None and task_row["status"] == "active":
+        task_row = conn.execute("SELECT state FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
+        if task_row is not None and task_row["state"] not in ("done", "canceled"):
             conn.execute(
                 """
                 UPDATE tasks
-                SET state = CASE WHEN COALESCE(state, '') = '' THEN 'working' ELSE state END,
-                    lifecycle_state = CASE WHEN COALESCE(state, 'working') IN ('', 'working') THEN 'running' ELSE lifecycle_state END,
-                    version = version + 1,
+                SET version = version + 1,
                     summary_path = CASE WHEN ? != '' THEN ? ELSE summary_path END,
                     revision = CASE WHEN ? != '' THEN ? ELSE revision END,
                     updated_at_ms = ?

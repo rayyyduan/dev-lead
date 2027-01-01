@@ -594,10 +594,10 @@ class TestChannelPortPhase2(unittest.TestCase):
             self.assertEqual(r_chats_full["result"]["chats"][0]["displayId"], "[c1]")
             self.assertEqual(r_chats_full["result"]["chats"][0]["memberCount"], 5)
 
-            # UDS: comm history --chat c1 --cursor ...
+            # UDS: comm history --chat-id c1 --cursor ...
             r_hist = send_service_request(
                 self.home,
-                {"op": "cli", "args": ["comm", "history", "--chat", "c1", "--cursor", "opaque-c1", "--limit", "10"]},
+                {"op": "cli", "args": ["comm", "history", "--chat-id", "c1", "--cursor", "opaque-c1", "--limit", "10"]},
                 socket_path=sock_path,
             )
             self.assertTrue(r_hist["ok"], r_hist)
@@ -605,14 +605,14 @@ class TestChannelPortPhase2(unittest.TestCase):
             self.assertFalse(r_hist["result"]["is_end"])
             self.assertNotIn("seq", r_hist["result"]["messages"][0])
 
-            # UDS: comm send --to c1 "hi" --file <f>
+            # UDS: comm send --chat-id c1 "hi" --file <f>
             f_path = self.home / "hello.png"
             f_path.write_bytes(b"\x89PNG\r\n")
             r_send = send_service_request(
                 self.home,
                 {
                     "op": "cli",
-                    "args": ["comm", "send", "--to", "c1", "hi from uds", "--file", str(f_path)],
+                    "args": ["comm", "send", "--chat-id", "c1", "hi from uds", "--file", str(f_path)],
                     "env": {"DEV_LEAD_SESSION_ID": "sess-alpha", "DEV_LEAD_HARNESS": "codex"},
                 },
                 socket_path=sock_path,
@@ -768,7 +768,7 @@ class TestChannelPortPhase2(unittest.TestCase):
         jpg_f.write_bytes(b"\xff\xd8\xff")
         r_media = handle_comm_cli_entry(
             self.home,
-            parser.parse_args(["comm", "send", "--to", c_media, "media test", "--file", str(gif_f), "--file", str(jpg_f)]),
+            parser.parse_args(["comm", "send", "--chat-id", c_media, "media test", "--file", str(gif_f), "--file", str(jpg_f)]),
             supervisor=sup,
             env={"DEV_LEAD_SESSION_ID": "sess-alpha", "DEV_LEAD_HARNESS": "codex"},
         )
@@ -776,11 +776,11 @@ class TestChannelPortPhase2(unittest.TestCase):
         last_send = [p for op, p in sent_ops if op == "channel.send"][-1]
         self.assertEqual([a["type"] for a in last_send["content"]["attachments"]], ["file", "image"])
 
-        # P3-2: comm send --to <lead> --file rejects explicitly instead of silently ignoring
+        # P3-2: comm send --chat-id lead_<name> --file rejects explicitly instead of silently ignoring
         with self.assertRaises(KernelError) as ctx_lead_file:
             handle_comm_cli_entry(
                 self.home,
-                parser.parse_args(["comm", "send", "--to", "lead-beta", "hi", "--file", str(gif_f)]),
+                parser.parse_args(["comm", "send", "--chat-id", "lead_lead-beta", "hi", "--file", str(gif_f)]),
                 supervisor=sup,
                 env={"DEV_LEAD_SESSION_ID": "sess-alpha", "DEV_LEAD_HARNESS": "codex"},
             )
@@ -791,7 +791,7 @@ class TestChannelPortPhase2(unittest.TestCase):
             upsert_chat(self.conn, "ch-wecom", f"wr_many_{idx}", name=f"群{idx}")
         r_all_chats = handle_comm_cli_entry(self.home, parser.parse_args(["comm", "chats"]), supervisor=sup)
         self.assertGreaterEqual(r_all_chats["count"], 25)
-        r_hist_def = handle_comm_cli_entry(self.home, parser.parse_args(["comm", "history", "--chat", c_media]), supervisor=sup)
+        r_hist_def = handle_comm_cli_entry(self.home, parser.parse_args(["comm", "history", "--chat-id", c_media]), supervisor=sup)
         self.assertTrue(r_hist_def["ok"])
         last_hist_payload = [p for op, p in sent_ops if op == "channel.get_messages"][-1]
         self.assertEqual(last_hist_payload["limit"], 20)

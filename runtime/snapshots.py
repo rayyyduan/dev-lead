@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.schema import open_db
-from core.store import get_session_binding, list_decisions, list_events, list_instances, list_tasks
+from core.store import TERMINAL_TASK_STATES, get_session_binding, list_decisions, list_events, list_instances, list_tasks
 from core.task_titles import build_unified_instance_tasks, enrich_recent_summaries
 from core.utils import (
     DEFAULT_HARNESS,
@@ -230,7 +230,7 @@ def build_decisions_snapshot(
             harness = inst["owner_harness"] or DEFAULT_HARNESS
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
             all_tasks = list_tasks(conn, name) if conn is not None else []
-            active_tasks = [t for t in all_tasks if t.get("status") == "active"]
+            active_tasks = [t for t in all_tasks if t.get("state") not in TERMINAL_TASK_STATES]
             tasks_by_id = {str(t["id"]): t for t in all_tasks}
             counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id)
             all_decisions.extend(counts["enriched"])

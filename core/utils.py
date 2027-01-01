@@ -16,8 +16,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 KERNEL_VERSION = "0.0.1"
-SCHEMA_VERSION = 11
-MIN_READER_SCHEMA_VERSION = 1
+SCHEMA_VERSION = 12
+MIN_READER_SCHEMA_VERSION = SCHEMA_VERSION
 DB_FILENAME = "dev-lead.db"
 REV_FILENAME = ".rev"
 PROJECTION_MARKER = "<!-- dev-lead:projection:readonly -->"
@@ -56,10 +56,6 @@ DEFAULT_UNDO_WINDOW_MS = 5 * 1000
 DEFAULT_DELIVERY_CLAIM_TTL_MS = 2 * 60 * 1000
 DEFAULT_LEASE_TTL_MS = 2 * 60 * 1000
 
-TASK_LIFECYCLE_STATES: tuple[str, ...] = (
-    "captured", "queued", "running", "waiting_decision", "waiting_external",
-    "failed", "awaiting_review", "delivered", "archived", "cancelled",
-)
 TASK_TYPES: tuple[str, ...] = ("general", "code", "ui", "investigation", "docs", "ops")
 VERIFICATION_LEVELS: tuple[str, ...] = ("UNVERIFIED", "TEST_VERIFIED", "RUNTIME_VERIFIED", "ACCEPTED")
 RUN_STATUSES: tuple[str, ...] = ("running", "succeeded", "failed", "cancelled", "superseded")

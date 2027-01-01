@@ -847,7 +847,7 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
 
         # 4. P0-2 CLI anti-spoofing: comm send without session or spoofing --from is rejected!
         no_sess_send = self._run_cli(
-            "comm", "send", "--from", "大总管", "--to", "dev-lead-core", "--text", "anon spoof", check=False
+            "comm", "send", "--from", "大总管", "--chat-id", "lead_dev-lead-core", "--text", "anon spoof", check=False
         )
         self.assertFalse(no_sess_send["ok"])
         self.assertEqual(no_sess_send["errorCode"], ERR_UNAUTHORIZED)
@@ -856,7 +856,7 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
             "comm", "send",
             "--session-id", "sess-cli-1",
             "--from", "大总管",
-            "--to", "dev-lead-core",
+            "--chat-id", "lead_dev-lead-core",
             "--text", "impersonate meta",
             check=False,
         )
@@ -867,7 +867,7 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         send_res = self._run_cli(
             "comm", "send",
             "--session-id", "sess-cli-meta",
-            "--to", "dev-lead-core",
+            "--chat-id", "lead_dev-lead-core",
             "--text", "CLI 烟雾验证",
             "--kind", "chat",
             "--reply-expected",

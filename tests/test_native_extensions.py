@@ -310,7 +310,7 @@ class MCPServerSubprocessTest(unittest.TestCase):
 
             _send_ndjson(proc, {
                 "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                "params": {"name": "devlead_task_update", "arguments": {"task_id": task_id, "status": "done"}},
+                "params": {"name": "devlead_task_update", "arguments": {"task_id": task_id, "state": "done"}},
             })
             bad_upd = _recv_ndjson(proc)["result"]
             self.assertTrue(bad_upd["isError"])
@@ -355,7 +355,7 @@ class MCPServerSubprocessTest(unittest.TestCase):
             comp_res = _recv_ndjson(proc)["result"]
             self.assertFalse(comp_res["isError"])
             comp_data = json.loads(comp_res["content"][0]["text"])
-            self.assertEqual(comp_data["task"]["status"], "done")
+            self.assertEqual(comp_data["task"]["state"], "done")
             self.assertTrue(comp_data["receipt"]["gateSatisfied"])
             self.assertEqual(comp_data["receipt"]["verificationLevel"], "ACCEPTED")
 

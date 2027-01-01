@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core import (  # noqa: E402
+    ACTIVE_TASK_STATES,
     PROJECTION_MARKER,
     SCHEMA_VERSION,
     append_event,
@@ -219,7 +220,7 @@ class TestSchemaAndProjection(unittest.TestCase):
                 create_task(conn, self.home, "api", "撞单任务", ext_ref="github:org/web#10")
 
             # After completion, same ext_ref can be claimed again.
-            complete_task(conn, self.home, t1["id"], status="done")
+            complete_task(conn, self.home, t1["id"], state="done")
             t2 = create_task(conn, self.home, "api", "复开单号", code="T2", ext_ref="github:org/web#10")
             self.assertEqual(get_active_task_by_ext_ref(conn, "github:org/web#10")["id"], t2["id"])
 
@@ -283,7 +284,7 @@ class TestWatchdog(unittest.TestCase):
 
             # Prerequisite T0 already completed.
             t_done = create_task(conn, self.home, "core-lead", "已完成前置", code="T0", created_at_ms=t0)
-            complete_task(conn, self.home, t_done["id"], status="done")
+            complete_task(conn, self.home, t_done["id"], state="done")
 
             # Pending decision P1 for dependency check.
             create_decision(
@@ -305,7 +306,7 @@ class TestWatchdog(unittest.TestCase):
             create_task(conn, self.home, "core-lead", "等待 P1", code="T2B", depends_on=["P1"], started_at_ms=t0, created_at_ms=t0)
 
             # 3. next_ready (depends on T0 which is DONE, waiting/no agent, 3 hours elapsed — MUST be next_ready, NOT stalled!)
-            create_task(conn, self.home, "core-lead", "可启动后续", code="T3", depends_on=["T0"], queued=True, started_at_ms=t0, created_at_ms=t0)
+            create_task(conn, self.home, "core-lead", "可启动后续", code="T3", depends_on=["T0"], state="planned", started_at_ms=t0, created_at_ms=t0)
 
             # 4. stalled (running 3 hours, no summary, no blocking deps)
             create_task(conn, self.home, "core-lead", "真停滞任务", code="T4", agent_id="a4", started_at_ms=t0, created_at_ms=t0)
@@ -400,7 +401,7 @@ class TestConcurrencyAndRouting(unittest.TestCase):
 
         conn = open_db(self.home)
         try:
-            active = list_tasks(conn, status="active")
+            active = list_tasks(conn, state=ACTIVE_TASK_STATES)
             self.assertEqual(len(active), 1)
             self.assertEqual(active[0]["ext_ref"], "github:org/pay#999")
             self.assertEqual(len(list_inbox(conn, winner_lead, unread_only=True)), 1)
@@ -626,7 +627,7 @@ class TestPreToolUseHardGates(unittest.TestCase):
         # After completion, lead-b is ALLOWED.
         conn = open_db(self.home)
         try:
-            complete_task(conn, self.home, self.task_a["id"], status="done")
+            complete_task(conn, self.home, self.task_a["id"], state="done")
         finally:
             conn.close()
         self.assertEqual(

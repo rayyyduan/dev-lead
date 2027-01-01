@@ -14,7 +14,7 @@ from typing import Any
 
 from .extensions import get_health_evaluator
 from .schema import open_db
-from .store import list_decisions, list_instances, list_tasks
+from .store import ACTIVE_TASK_STATES, list_decisions, list_instances, list_tasks
 from .utils import DEFAULT_HARNESS, ROLE_LEAD, ROLE_META, db_path_for, ms_to_iso, resolve_home
 
 _CMD_PREFIX_RE = re.compile(r"^(?:/compact\s+)?/dev-lead(?:\s+|$)", re.IGNORECASE)
@@ -108,7 +108,7 @@ def list_lead_directory(
     for inst in list_instances(conn):
         name = inst["name"]
         pending_count = len(list_decisions(conn, name, status="pending"))
-        active_tasks = list_tasks(conn, name, status="active")
+        active_tasks = list_tasks(conn, name, state=ACTIVE_TASK_STATES)
         alert_count = 0
         if home is not None and active_tasks:
             health_evaluator = get_health_evaluator()

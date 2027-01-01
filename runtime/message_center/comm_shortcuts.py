@@ -16,7 +16,6 @@ from typing import Any
 
 from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
 from core.schema import open_db
-from core.store import get_instance
 from core.utils import now_ms
 
 from ..cli_views import compact_comm_chats_result, compact_comm_history_result
@@ -308,55 +307,40 @@ def _handle_comm_send(home: Path, args: argparse.Namespace, *, supervisor: Messa
     raw_files = [str(f or "").strip() for f in (getattr(args, "file", None) or []) if str(f or "").strip()]
     raw_chat_id = str(getattr(args, "chat_id", "") or "").strip()
     raw_lead = str(getattr(args, "lead", "") or "").strip()
-    raw_to = str(getattr(args, "to_lead", "") or "").strip()
     raw_ch = str(getattr(args, "channel_id", "") or "").strip()
 
-    if raw_chat_id and raw_lead:
-        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass both --chat-id and --lead to `comm send`.")
-    if raw_chat_id and raw_to and raw_chat_id != raw_to:
-        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --chat-id and --to.")
-    if raw_lead and raw_to and raw_lead != raw_to:
-        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --lead and --to.")
-
     if raw_lead:
-        return _send_to_internal_lead(home, args, lead_name=raw_lead, eff_text=eff_text, raw_files=raw_files, raw_ch=raw_ch, supervisor=supervisor, env=env)
-
-    target = raw_chat_id or raw_to
-    if not target:
-        raise KernelError(ERROR_INVALID_ARGS, "comm send requires --chat-id <group_N|dm_N|lead_<name>|cN> (or legacy --lead / --to).")
-    if raw_chat_id and (lead_name := _parse_lead_target(raw_chat_id)) is not None:
+        raise KernelError(ERROR_INVALID_ARGS, "`comm send` does not accept --lead; pass --chat-id lead_<name>.")
+    if not raw_chat_id:
+        raise KernelError(ERROR_INVALID_ARGS, "comm send requires --chat-id <group_N|dm_N|lead_<name>|cN>.")
+    if (lead_name := _parse_lead_target(raw_chat_id)) is not None:
         return _send_to_internal_lead(home, args, lead_name=lead_name, eff_text=eff_text, raw_files=raw_files, raw_ch=raw_ch, supervisor=supervisor, env=env)
 
     conn = open_db(home)
     try:
-        resolved_chat = resolve_chat_short_ref(conn, target)
+        resolved_chat = resolve_chat_short_ref(conn, raw_chat_id)
         if resolved_chat is not None:
             ch_id, chat_id, seq = resolved_chat
             if raw_ch and raw_ch != ch_id:
-                raise KernelError(ERROR_INVALID_ARGS, f"--channel-id {raw_ch!r} conflicts with {target!r} channel {ch_id!r}.")
+                raise KernelError(ERROR_INVALID_ARGS, f"--channel-id {raw_ch!r} conflicts with {raw_chat_id!r} channel {ch_id!r}.")
             return _send_to_channel_chat(
                 conn, home, args, ch_id=ch_id, chat_id=chat_id, seq=seq,
                 eff_text=eff_text, attachments=_build_file_attachments(raw_files), supervisor=supervisor, src_env=src_env,
             )
-        if raw_chat_id:
-            if is_chat_short_syntax(raw_chat_id):
-                raise KernelError(ERROR_NOT_FOUND, f"Unknown chat short ID: {raw_chat_id!r}")
-            eff_ch = raw_ch
-            if not eff_ch:
-                rows = conn.execute("SELECT DISTINCT channel_id FROM mc_chats WHERE chat_id = ?", (raw_chat_id,)).fetchall()
-                if len(rows) != 1:
-                    raise KernelError(ERROR_INVALID_ARGS, "--channel-id is required when raw --chat-id is not uniquely cached.")
-                eff_ch = str(rows[0]["channel_id"])
-            return _send_to_channel_chat(
-                conn, home, args, ch_id=eff_ch, chat_id=raw_chat_id, seq=None,
-                eff_text=eff_text, attachments=_build_file_attachments(raw_files), supervisor=supervisor, src_env=src_env,
-            )
-        if is_chat_short_syntax(target) and get_instance(conn, target) is None:
-            raise KernelError(ERROR_NOT_FOUND, f"Unknown chat short ID: {target!r}")
-        lead_target = target if get_instance(conn, target) is not None else (_parse_lead_target(target) or target)
+        if is_chat_short_syntax(raw_chat_id):
+            raise KernelError(ERROR_NOT_FOUND, f"Unknown chat short ID: {raw_chat_id!r}")
+        eff_ch = raw_ch
+        if not eff_ch:
+            rows = conn.execute("SELECT DISTINCT channel_id FROM mc_chats WHERE chat_id = ?", (raw_chat_id,)).fetchall()
+            if len(rows) != 1:
+                raise KernelError(ERROR_INVALID_ARGS, "--channel-id is required when raw --chat-id is not uniquely cached.")
+            eff_ch = str(rows[0]["channel_id"])
+        return _send_to_channel_chat(
+            conn, home, args, ch_id=eff_ch, chat_id=raw_chat_id, seq=None,
+            eff_text=eff_text, attachments=_build_file_attachments(raw_files), supervisor=supervisor, src_env=src_env,
+        )
     finally:
         conn.close()
-    return _send_to_internal_lead(home, args, lead_name=lead_target, eff_text=eff_text, raw_files=raw_files, raw_ch=raw_ch, supervisor=supervisor, env=env)
 
 
 def _handle_comm_chats(home: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -386,11 +370,7 @@ def _handle_comm_chats(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_comm_history(home: Path, args: argparse.Namespace, *, supervisor: MessageCenterSupervisor | None = None) -> dict[str, Any]:
-    arg_chat_id = str(getattr(args, "chat_id", "") or "").strip()
-    arg_chat = str(getattr(args, "chat", "") or "").strip()
-    if arg_chat_id and arg_chat and arg_chat_id != arg_chat:
-        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --chat-id and --chat.")
-    raw_chat = arg_chat_id or arg_chat or str(getattr(args, "body", "") or "").strip()
+    raw_chat = str(getattr(args, "chat_id", "") or "").strip() or str(getattr(args, "body", "") or "").strip()
     raw_ch = str(getattr(args, "channel_id", "") or "").strip()
     cursor = str(getattr(args, "cursor", "") or "").strip() or None
     raw_limit = getattr(args, "limit", None)

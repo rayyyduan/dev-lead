@@ -68,7 +68,6 @@ class TestCliCompactViews(unittest.TestCase):
             code="T44", agent_id="agent-44", model_tier="pro",
             summary_path="/tmp/t44.summary.md",
             depends_on=["T40", "T41"],
-            sublines=["子线1：task list", "子线2：decision list", "子线3：comm"],
             raw_text="一大段原始任务正文" * 40,
             ext_ref="github:acme/repo#44",
         )
@@ -76,7 +75,6 @@ class TestCliCompactViews(unittest.TestCase):
             self.conn, self.home, "alpha", "已完成旧任务",
             code="T43", agent_id="agent-43",
             depends_on=["T40"],
-            sublines=["已完成子线"],
             raw_text="已完成任务的大段原始记录" * 40,
         )
         complete_task(self.conn, self.home, t_done["id"], force=True)
@@ -84,7 +82,7 @@ class TestCliCompactViews(unittest.TestCase):
             self.conn, self.home, "alpha", "已取消实验任务",
             code="T42", raw_text="取消说明" * 20,
         )
-        update_task(self.conn, self.home, t_cancel["id"], lifecycle_state="cancelled")
+        update_task(self.conn, self.home, t_cancel["id"], state="canceled")
         t_beta = create_task(
             self.conn, self.home, "beta", "跨实例在途任务",
             code="B01", agent_id="agent-b1",
@@ -198,7 +196,7 @@ class TestCliCompactViews(unittest.TestCase):
         task_item = res_lead["tasks"][0]
         self.assertEqual(
             set(task_item.keys()),
-            {"id", "code", "state", "version", "status", "lifecycle_state", "title", "agent_id", "verification_level", "summary_path", "updated_at_ms"},
+            {"id", "code", "state", "version", "title", "agent_id", "verification_level", "summary_path", "updated_at_ms"},
         )
         self.assertEqual(task_item["state"], "working")
         self.assertEqual(task_item["version"], 1)
@@ -227,19 +225,19 @@ class TestCliCompactViews(unittest.TestCase):
         self.assertEqual([t["id"] for t in res_full["tasks"]], [ids["active"]])
         self.assertIn("raw_text", res_full["tasks"][0])
         self.assertEqual(res_full["tasks"][0]["depends_on"], ["T40", "T41"])
-        self.assertEqual(len(res_full["tasks"][0]["sublines"]), 3)
+        self.assertNotIn("sublines", res_full["tasks"][0])
 
-        # --all --full: all statuses + full fields
+        # --all --full: all states + full fields
         res_all_full = dispatch_cli_command(self.home, self.parser.parse_args(["task", "list", "--lead", "alpha", "--all", "--full"]))
         self.assertEqual(len(res_all_full["tasks"]), 3)
         self.assertIn("raw_text", res_all_full["tasks"][0])
 
-        # Explicit --status overrides --all
-        res_done = dispatch_cli_command(self.home, self.parser.parse_args(["task", "list", "--lead", "alpha", "--status", "done", "--all"]))
+        # Explicit --state overrides --all
+        res_done = dispatch_cli_command(self.home, self.parser.parse_args(["task", "list", "--lead", "alpha", "--state", "done", "--all"]))
         self.assertEqual([t["id"] for t in res_done["tasks"]], [ids["done"]])
         self.assertNotIn("raw_text", res_done["tasks"][0])
 
-        res_cancel_full = dispatch_cli_command(self.home, self.parser.parse_args(["task", "list", "--lead", "alpha", "--status", "cancelled", "--full"]))
+        res_cancel_full = dispatch_cli_command(self.home, self.parser.parse_args(["task", "list", "--lead", "alpha", "--state", "canceled", "--full"]))
         self.assertEqual([t["id"] for t in res_cancel_full["tasks"]], [ids["cancelled"]])
         self.assertIn("raw_text", res_cancel_full["tasks"][0])
 
@@ -391,7 +389,7 @@ class TestCliCompactViews(unittest.TestCase):
                 ["task", "list", "--lead", "alpha", "--all"],
                 ["task", "list", "--lead", "alpha", "--full"],
                 ["task", "list", "--lead", "alpha", "--all", "--full"],
-                ["task", "list", "--lead", "alpha", "--status", "done"],
+                ["task", "list", "--lead", "alpha", "--state", "done"],
                 ["decision", "list"],
                 ["decision", "list", "--lead", "alpha"],
                 ["decision", "list", "--lead", "alpha", "--status", "pending"],

@@ -19,7 +19,6 @@ from core.utils import (
     MEMORY_KINDS,
     MEMORY_SCOPES,
     OUTBOX_DOMAINS,
-    TASK_LIFECYCLE_STATES,
     TASK_TYPES,
 )
 
@@ -60,11 +59,10 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "lead": {"type": "string", "minLength": 1, "description": "Target dev-lead instance name."},
                     "title": {"type": "string", "minLength": 1, "description": "6–14 字一眼看懂的人话短标题（例如：总览重构为任务状态清单、侧栏面板白屏修复），长背景请写入简报/详报。"},
-                    "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符，向后兼容；推荐直接把 title 写简短）。"},
+                    "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符；推荐直接把 title 写简短）。"},
                     "code": {"type": "string", "description": "Short task code (e.g. T17-1, W7)."},
-                    "state": {"type": "string", "enum": [*TASK_STATES, "cancelled"], "description": "Authoritative 6-state task state (planned/working/waiting/done/canceled)."},
+                    "state": {"type": "string", "enum": list(TASK_STATES), "description": "Authoritative 6-state task state (planned/working/waiting/done/canceled)."},
                     "state_note": {"type": "string", "description": "Single-line reason required for waiting state (<=200 chars)."},
-                    "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES), "description": "Legacy alias mapped into 6-state."},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES), "default": "general"},
                     "ext_ref": {"type": "string", "description": "External issue/PR reference for collision protection."},
                     "agent_id": {"type": "string", "description": "Assigned subagent conversation ID."},
@@ -73,7 +71,6 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "summary_path": {"type": "string", "description": "Relative summary report path."},
                     "cwd": {"type": "string", "description": "Optional git workspace path for revision fingerprint."},
                     "started_at": {"type": "string", "description": "Optional start timestamp."},
-                    "queued": {"type": "boolean", "default": False},
                     "allow_duplicate": {"type": "boolean", "default": False, "description": "Bypass active code / 10-minute same-title deduplication when explicitly intended."},
                 },
                 "additionalProperties": False,
@@ -82,8 +79,8 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "devlead_task_update",
             "description": (
-                "Update an in-flight task via strict state-machine validation. "
-                "Directly setting status=`done` or lifecycle_state=`delivered`/`archived` is forbidden."
+                "Update an in-flight task via strict 6-state machine validation. "
+                "Directly setting state=`done` is forbidden; use `devlead_task_complete`."
             ),
             "inputSchema": {
                 "type": "object",
@@ -92,22 +89,18 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "task_id": {"type": "string", "minLength": 1},
                     "code": {"type": "string"},
                     "title": {"type": "string", "description": "6–14 字一眼看懂的人话短标题。"},
-                    "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符，向后兼容；传空串可清空）。"},
-                    "status": {"type": "string", "enum": ["active", "done", "cancelled", "canceled"]},
-                    "state": {"type": "string", "enum": [*TASK_STATES, "cancelled"]},
+                    "short_title": {"type": "string", "description": "可选覆盖短标题（≤32 字符；传空串可清空）。"},
+                    "state": {"type": "string", "enum": list(TASK_STATES)},
                     "state_note": {"type": "string"},
                     "expected_version": {"type": "integer", "minimum": 1},
                     "reopen": {"type": "boolean", "default": False},
                     "task_type": {"type": "string", "enum": list(TASK_TYPES)},
-                    "lifecycle_state": {"type": "string", "enum": list(TASK_LIFECYCLE_STATES)},
                     "revision": {"type": "string"},
                     "agent_id": {"type": "string"},
                     "model_tier": {"type": "string"},
                     "summary_path": {"type": "string"},
                     "ext_ref": {"type": "string"},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
-                    "sublines": {"type": "array", "items": {"type": "string"}},
-                    "queued": {"type": "boolean"},
                     "lease_epoch": {"type": "integer"},
                 },
                 "additionalProperties": False,
@@ -121,8 +114,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "required": ["task_id"],
                 "properties": {
                     "task_id": {"type": "string", "minLength": 1},
-                    "status": {"type": "string", "enum": ["done", "canceled", "cancelled"], "default": "done"},
-                    "state": {"type": "string", "enum": ["done", "canceled", "cancelled"]},
+                    "state": {"type": "string", "enum": ["done", "canceled"], "default": "done"},
                     "state_note": {"type": "string"},
                     "expected_version": {"type": "integer", "minimum": 1},
                     "cwd": {"type": "string"},

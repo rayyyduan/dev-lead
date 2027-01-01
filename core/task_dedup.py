@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .store_comms import append_event as _append_event_raw
-from .task_state import derive_legacy_mirrors, resolve_row_state, validate_task_transition
+from .task_state import normalize_task_state, validate_task_transition
 from .utils import ext_refs_match, extract_ext_refs, jdumps, jloads
 
 __all__ = [
@@ -39,7 +39,7 @@ def normalize_dedup_title(title: str) -> str:
 
 def is_uncoded_planned_shell(row: sqlite3.Row) -> bool:
     """Return True iff `row` is an uncoded `planned` shell task eligible for in-place claim."""
-    return resolve_row_state(row) == "planned" and not str(row["code"] or "").strip()
+    return normalize_task_state(row["state"]) == "planned" and not str(row["code"] or "").strip()
 
 
 def _ext_refs_conflict(existing_ref: str | None, incoming_ref: str | None) -> bool:
@@ -82,7 +82,7 @@ def find_duplicate_or_claimable_task(
     """
     if norm_ref:
         ext_owner = conn.execute(
-            "SELECT id, lead_name FROM tasks WHERE ext_ref = ? AND status = 'active' LIMIT 1",
+            "SELECT id, lead_name FROM tasks WHERE ext_ref = ? AND state NOT IN ('done', 'canceled') LIMIT 1",
             (norm_ref,),
         ).fetchone()
         if ext_owner is not None and str(ext_owner["lead_name"] or "") != lead:
@@ -172,7 +172,6 @@ def claim_planned_shell(
     model_tier: str,
     summary_path: str,
     clean_deps: list[str],
-    sublines: list[str],
     clean_rev: str,
     current_run_id: str,
     started_at_ms: int | None,
@@ -188,9 +187,7 @@ def claim_planned_shell(
     shell_id = str(row["id"])
     lead = str(row["lead_name"])
     cur_deps = jloads(row["depends_on_json"], [])
-    cur_subs = jloads(row["sublines_json"], [])
     merged_deps = _merge_str_lists(cur_deps, clean_deps) if clean_deps else cur_deps
-    merged_subs = _merge_str_lists(cur_subs, sublines) if sublines else cur_subs
 
     sets: list[str] = []
     vals: list[Any] = []
@@ -213,8 +210,6 @@ def claim_planned_shell(
             sets.append(f"{col} = ?"); vals.append(val)
     if clean_deps and merged_deps != cur_deps:
         sets.append("depends_on_json = ?"); vals.append(jdumps(merged_deps))
-    if sublines and merged_subs != cur_subs:
-        sets.append("sublines_json = ?"); vals.append(jdumps(merged_subs))
 
     next_state = "planned"
     if eff_state != "planned":
@@ -222,9 +217,8 @@ def claim_planned_shell(
             "planned", eff_state, state_note=eff_note, depends_on=merged_deps,
             allow_system_transition=allow_system_transition, allow_complete=False, task_id=shell_id,
         )
-        mirrors = derive_legacy_mirrors(next_state, None)
-        sets.extend(["state = ?", "status = ?", "lifecycle_state = ?", "queued = ?"])
-        vals.extend([next_state, mirrors["status"], mirrors["lifecycle_state"], mirrors["queued"]])
+        sets.append("state = ?")
+        vals.append(next_state)
         if eff_note:
             sets.append("state_note = ?"); vals.append(eff_note)
         if next_state == "working":
@@ -260,8 +254,7 @@ def claim_planned_shell(
         {
             "leadName": lead, "code": updated["code"], "title": updated["title"],
             "shortTitle": str(updated["short_title"] or ""), "state": next_state,
-            "version": int(updated["version"] or 1), "status": updated["status"],
-            "lifecycleState": updated["lifecycle_state"], "taskType": updated["task_type"],
+            "version": int(updated["version"] or 1), "taskType": updated["task_type"],
             "verificationLevel": updated["verification_level"], "summaryPath": updated["summary_path"],
             "updatedAtMs": ts,
         },

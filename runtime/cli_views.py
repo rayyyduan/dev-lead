@@ -65,8 +65,6 @@ def compact_task_view(task: dict[str, Any], *, include_lead: bool = False) -> di
         "code": _s(task.get("code")),
         "state": _s(task.get("state")),
         "version": int(task.get("version") or 1),
-        "status": _s(task.get("status")),
-        "lifecycle_state": _s(task.get("lifecycle_state")),
         "title": str(task.get("title") or ""),
         "agent_id": _s(task.get("agent_id")),
         "verification_level": _s(task.get("verification_level")),

@@ -283,7 +283,7 @@ export function createMobileRenderer({ $, store, callbacks }) {
           row.className = 'mobile-mini-task-row';
           const label = String(t.shortTitle || '').trim() || String(t.title || '').trim();
           const stKey = String(t.state || '').toLowerCase();
-          const stText = t.stateLabel || MOBILE_STATE_LABELS[stKey] || t.displayStatusLabel || t.lifecycleState || t.healthStatus || '进行中';
+          const stText = t.stateLabel || MOBILE_STATE_LABELS[stKey] || t.displayStatusLabel || '进行中';
           row.innerHTML = `
             <span class="mobile-mini-task-title" title="${escHtml(t.title || label)}">${escHtml(t.code ? `${t.code} · ${label}` : label)}</span>
             <span class="mobile-status-pill is-muted">${escHtml(stText)}</span>

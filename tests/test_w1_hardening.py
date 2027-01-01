@@ -114,9 +114,8 @@ class TestW1Hardening(unittest.TestCase):
             self.assertIsNotNone(task)
             assert task is not None
             self.assertEqual(task["lead_name"], "build")
-            self.assertEqual(task["status"], "active")
+            self.assertEqual(task["state"], "planned")
             self.assertEqual(task["title"], "调查公司大仓最近构建速度变慢的原因")
-            self.assertEqual(task["sublines"], ["明天下午给我结论"])
 
             inbox = core.list_inbox(conn, "build", unread_only=True)
             self.assertEqual(len(inbox), 1)
@@ -174,8 +173,8 @@ class TestW1Hardening(unittest.TestCase):
 
             # 2) Legacy DB row storing unprefixed `legacy/repo#99` is still matched & deduped!
             conn.execute(
-                "INSERT INTO tasks (id, lead_name, code, title, status, ext_ref, created_at_ms, updated_at_ms) "
-                "VALUES ('t-legacy-99', 'pay', '', '历史任务', 'active', 'legacy/repo#99', 1000, 1000)"
+                "INSERT INTO tasks (id, lead_name, code, title, state, ext_ref, created_at_ms, updated_at_ms) "
+                "VALUES ('t-legacy-99', 'pay', '', '历史任务', 'working', 'legacy/repo#99', 1000, 1000)"
             )
             found = core.get_active_task_by_ext_ref(conn, "https://github.com/legacy/repo/issues/99")
             self.assertIsNotNone(found)

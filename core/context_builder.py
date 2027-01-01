@@ -25,7 +25,7 @@ from .layers import collect_rule_layers
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, search_memories
 from .store import get_instance, list_decisions, list_tasks
 from .store_runs import list_leases
-from .task_state import normalize_task_state
+from .task_state import ACTIVE_TASK_STATES, normalize_task_state
 from .utils import is_valid_instance_name, now_ms, resolve_home
 from .verification import list_evidences
 
@@ -254,7 +254,7 @@ def _build_active_task_items(tasks: list[dict[str, Any]], health_by_id: dict[str
     for t in tasks:
         tid = t["code"] or t["id"]
         h = health_by_id.get(t["id"]) or {}
-        st = normalize_task_state(t.get("state"), lifecycle_state=t.get("lifecycle_state"), status=t.get("status"), queued=t.get("queued"))
+        st = normalize_task_state(t.get("state"))
         ver_num = int(t.get("version") or 1)
         note = str(t.get("state_note") or "").strip()
         ver = t.get("verification_level") or "UNVERIFIED"
@@ -272,9 +272,6 @@ def _build_active_task_items(tasks: list[dict[str, Any]], health_by_id: dict[str
             parts.append(f"agent={t['agent_id']}")
         if t.get("summary_path"):
             parts.append(f"简报={t['summary_path']}")
-        sublines = t.get("sublines") or []
-        if sublines:
-            parts.append(f"下一步={str(sublines[0]).strip()[:70]}")
         items.append("- " + " | ".join(parts))
     return items
 
@@ -437,8 +434,8 @@ def build_recovery_context(
         ev_fn = get_health_evaluator()
         eff_health = ev_fn(conn, home_path, lead_name, emit_stalled_events=False) if callable(ev_fn) else {"tasks": [], "alertCount": 0}
 
-    active_tasks = list_tasks(conn, lead_name, status="active")
-    done_tasks = list_tasks(conn, lead_name, status="done")
+    active_tasks = list_tasks(conn, lead_name, state=ACTIVE_TASK_STATES)
+    done_tasks = list_tasks(conn, lead_name, state="done")
     pending_decisions = list_decisions(conn, lead_name, status="pending")
     sum_fn = get_recent_summaries_reader()
     summaries = sum_fn(home_path, lead_name, limit=12) if callable(sum_fn) else _fallback_recent_summaries(home_path, lead_name, limit=12)
@@ -464,11 +461,11 @@ def build_recovery_context(
          f"- …（省略了 {{n}} 条身份信息，可用 `{cli} instance get --name {lead_name}` 分页查看）"),
         ("rules", rule_items, rules_notice_tpl),
         ("active_tasks", _build_active_task_items(active_tasks, health_by_id),
-         f"- …（省略了 {{n}} 条活跃任务，可用 `{cli} task list --lead {lead_name} --status active` 分页查看）"),
+         f"- …（省略了 {{n}} 条活跃任务，可用 `{cli} task list --lead {lead_name}` 分页查看）"),
         ("decisions_and_blockers", _build_decision_blocker_items(pending_decisions, eff_health),
          f"- …（省略了 {{n}} 条待决定/阻塞项，可用 `{cli} decision list --lead {lead_name} --status pending` 分页查看）"),
         ("recent_conclusions", _build_conclusion_items(inst, done_tasks, summaries),
-         f"- …（省略了 {{n}} 条近期结论，可用 `{cli} task list --lead {lead_name} --status done` 分页查看）"),
+         f"- …（省略了 {{n}} 条近期结论，可用 `{cli} task list --lead {lead_name} --state done` 分页查看）"),
         ("evidence_index", _build_evidence_items(conn, lead_name, summaries),
          f"- …（省略了 {{n}} 条证据索引，可用 `{cli} events list --lead {lead_name}` / `task receipt` 分页查看）"),
     ]

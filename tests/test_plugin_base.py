@@ -156,6 +156,30 @@ def _create_v1_database(home: Path) -> Path:
     conn.execute("PRAGMA foreign_keys=ON")
     for stmt in CORE_DDL_STATEMENTS:
         conn.execute(stmt)
+    conn.execute("DROP TABLE tasks")
+    conn.execute(
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            lead_name TEXT NOT NULL,
+            code TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            queued INTEGER NOT NULL DEFAULT 0,
+            agent_id TEXT NOT NULL DEFAULT '',
+            model_tier TEXT NOT NULL DEFAULT '',
+            summary_path TEXT NOT NULL DEFAULT '',
+            depends_on_json TEXT NOT NULL DEFAULT '[]',
+            sublines_json TEXT NOT NULL DEFAULT '[]',
+            ext_ref TEXT,
+            raw_text TEXT NOT NULL DEFAULT '',
+            started_at_ms INTEGER,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            completed_at_ms INTEGER
+        )
+        """
+    )
     conn.execute("PRAGMA user_version=1")
     conn.execute(
         "INSERT INTO meta_kv(key, value, updated_at_ms) VALUES ('schema_version', '1', 1000), ('rev', '3', 1000)"
@@ -213,19 +237,20 @@ class TestSchemaV2AndBidirectionalGuard(unittest.TestCase):
             conn.close()
 
     def test_bidirectional_reader_guard_allows_compatible_and_blocks_incompatible(self) -> None:
-        conn_v2 = open_db(self.home)
+        conn_v12 = open_db(self.home)
         try:
-            upsert_instance(conn_v2, self.home, "alpha", scope="test")
+            upsert_instance(conn_v12, self.home, "alpha", scope="test")
+            create_task(conn_v12, self.home, "alpha", "Written by v12 kernel")
+            self.assertEqual(len(list_tasks(conn_v12, "alpha")), 1)
         finally:
-            conn_v2.close()
+            conn_v12.close()
 
-        conn_old = open_db(self.home, kernel_schema_version=1)
-        try:
-            self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
-            create_task(conn_old, self.home, "alpha", "Written by v1 kernel")
-            self.assertEqual(len(list_tasks(conn_old, "alpha")), 1)
-        finally:
-            conn_old.close()
+        # Zero backward-compat: outdated v1 reader MUST be rejected fail-closed.
+        with self.assertRaises(SchemaVersionError) as ctx_old:
+            open_db(self.home, kernel_schema_version=1)
+        self.assertEqual(ctx_old.exception.db_version, SCHEMA_VERSION)
+        self.assertEqual(ctx_old.exception.min_reader_version, MIN_READER_SCHEMA_VERSION)
+        self.assertEqual(ctx_old.exception.kernel_version, 1)
 
         future_ver = SCHEMA_VERSION + 1
         conn_future = open_db(self.home)

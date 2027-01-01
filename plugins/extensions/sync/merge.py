@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from core.store_comms import prune_sync_tombstones
+from core.task_state import TERMINAL_TASK_STATES, normalize_state_note
 from .envelope import (
     ENVELOPE_VERSION, MIN_READER_ENVELOPE_VERSION, SyncEnvelopeError,
     SyncIntegrityError, SyncVersionError, as_int, build_envelope,
@@ -20,7 +21,6 @@ from .envelope import (
 )
 from core.utils import DEFAULT_HARNESS, is_valid_instance_name, normalize_ext_ref, now_ms
 
-_TASK_STATUS_RANK: dict[str, int] = {"active": 0, "cancelled": 1, "done": 2}
 _DECISION_STATUS_RANK: dict[str, int] = {"pending": 0, "cancelled": 1, "resolved": 2}
 
 
@@ -115,7 +115,7 @@ def _resolve_active_ext_ref_conflicts(
     by_ext_ref: dict[str, list[dict[str, Any]]] = {}
     for task in merged.values():
         ref = normalize_ext_ref(str(task.get("ext_ref") or ""))
-        if task.get("status") == "active" and ref:
+        if task.get("state") not in TERMINAL_TASK_STATES and ref:
             task["ext_ref"] = ref
             by_ext_ref.setdefault(ref, []).append(task)
 
@@ -126,14 +126,11 @@ def _resolve_active_ext_ref_conflicts(
         group.sort(key=lambda t: (-int(t["updated_at_ms"]), int(t["created_at_ms"]), str(t["id"])))
         winner = group[0]
         for loser in group[1:]:
-            loser["status"], loser["state"] = "cancelled", "canceled"
+            loser["state"] = "canceled"
             loser["completed_at_ms"] = now_ms_val
             loser["updated_at_ms"] = max(int(loser["updated_at_ms"]), now_ms_val)
             note = f"[云同步去重] 活跃 ext_ref ({ext_ref}) 与任务 {winner['id']}（{winner['lead_name']}）冲突，已自动取消"
-            sublines = list(loser.get("sublines") or [])
-            if note not in sublines:
-                sublines.append(note)
-            loser["sublines"] = sublines
+            loser["state_note"] = normalize_state_note(note)
             affected.add(str(loser["lead_name"]))
             if loser["id"] in local_ids and stats["unchanged"] > 0:
                 stats["unchanged"] -= 1
@@ -144,7 +141,7 @@ def _resolve_active_ext_ref_conflicts(
                 "cancelledTaskId": loser["id"], "cancelledLead": loser["lead_name"],
                 "reason": (
                     f"多机并发新增相同 ext_ref（{ext_ref}）的进行中任务，"
-                    f"已保留 {winner['id']}（{winner['lead_name']}），并将重复任务 {loser['id']} 标记为 cancelled。"
+                    f"已保留 {winner['id']}（{winner['lead_name']}），并将重复任务 {loser['id']} 标记为 canceled。"
                 ),
             })
     return conflicts
@@ -517,7 +514,7 @@ def merge_snapshots(
         "changes": {"instances": inst_stats, "tasks": task_stats, "decisions": dec_stats, "inbox": inbox_stats, "preferences": pref_plan["action"]},
         "counts": {
             "instances": len(instances), "tasks": len(tasks),
-            "activeTasks": sum(1 for t in tasks.values() if t["status"] == "active"),
+            "activeTasks": sum(1 for t in tasks.values() if t.get("state") not in TERMINAL_TASK_STATES),
             "decisions": len(decisions), "pendingDecisions": sum(1 for d in decisions.values() if d["status"] == "pending"),
             "inbox": len(inbox), "tombstones": len(merged_tombs),
         },

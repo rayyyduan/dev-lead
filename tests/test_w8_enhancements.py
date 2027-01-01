@@ -80,8 +80,10 @@ class TestW8Enhancements(unittest.TestCase):
                 + HARD_KERNEL_DDL_STATEMENTS
             ):
                 raw.execute(stmt)
-            for _tbl, _col, alter_sql in _V4_COLUMN_EXTENSIONS:
-                raw.execute(alter_sql)
+            for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
+                existing_cols = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if col not in existing_cols:
+                    raw.execute(alter_sql)
             raw.execute(
                 """
                 CREATE TABLE memories (
@@ -324,7 +326,7 @@ class TestW8Enhancements(unittest.TestCase):
 
             # Completing t1 auto-releases ("task", t1["id"]) AND warns about device + worktree leases.
             done1 = complete_task(conn, self.home, t1["id"], lease_epoch=1)
-            self.assertEqual(done1["status"], "done")
+            self.assertEqual(done1["state"], "done")
             task_lease_after = get_lease(conn, "task", t1["id"])
             self.assertIsNotNone(task_lease_after)
             self.assertEqual(task_lease_after["expires_at_ms"], 0)

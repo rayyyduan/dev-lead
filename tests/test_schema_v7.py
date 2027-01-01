@@ -20,6 +20,7 @@ from core.schema import (
     PLUGIN_DDL_STATEMENTS,
     SCHEMA_MIGRATIONS,
     SCHEMA_VERSION,
+    SchemaVersionError,
     V7_CORE_DDL_STATEMENTS,
     V7_DDL_STATEMENTS,
     V7_FTS_DDL_STATEMENTS,
@@ -55,8 +56,10 @@ def _build_legacy_db(db_path: Path, version: int) -> None:
         for stmts in groups:
             for stmt in stmts:
                 raw.execute(stmt)
-        for _tbl, _col, alter_sql in _V4_COLUMN_EXTENSIONS:
-            raw.execute(alter_sql)
+        for tbl, col, alter_sql in _V4_COLUMN_EXTENSIONS:
+            cols = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if col not in cols:
+                raw.execute(alter_sql)
         if version >= 6:
             for tbl, col, alter_sql in _V6_COLUMN_EXTENSIONS:
                 cols = {r[1] for r in raw.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -106,8 +109,8 @@ class TestSchemaV7(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_constants_and_reexports(self) -> None:
-        self.assertGreaterEqual(SCHEMA_VERSION, 7)
-        self.assertEqual(MIN_READER_SCHEMA_VERSION, 1)
+        self.assertGreaterEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(MIN_READER_SCHEMA_VERSION, SCHEMA_VERSION)
         self.assertIs(MESSAGE_CENTER_DDL_STATEMENTS, EXT_MC_DDL)
         self.assertIs(_V6_COLUMN_EXTENSIONS, EXT_V6_COLS)
         self.assertIs(V7_DDL_STATEMENTS, EXT_V7_DDL)
@@ -124,7 +127,7 @@ class TestSchemaV7(unittest.TestCase):
                 "SELECT value FROM meta_kv WHERE key = 'min_reader_schema_version'"
             ).fetchone()["value"]
             self.assertEqual(schema_ver, str(SCHEMA_VERSION))
-            self.assertEqual(min_reader, "1")
+            self.assertEqual(min_reader, str(MIN_READER_SCHEMA_VERSION))
 
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             for expected_table in (
@@ -423,13 +426,10 @@ class TestSchemaV7(unittest.TestCase):
         finally:
             conn_writer.close()
 
-        # Older v1 and v6 readers remain compatible because MIN_READER_SCHEMA_VERSION == 1.
+        # Zero backward-compat: older v1 and v6 readers are rejected fail-closed.
         for old_ver in (1, 6):
-            conn_old = open_db(self.home, kernel_schema_version=old_ver)
-            try:
-                self.assertEqual(int(conn_old.execute("PRAGMA user_version").fetchone()[0]), SCHEMA_VERSION)
-            finally:
-                conn_old.close()
+            with self.assertRaises(SchemaVersionError):
+                open_db(self.home, kernel_schema_version=old_ver)
 
     def test_fts5_missing_graceful_degradation(self) -> None:
         raw = sqlite3.connect(":memory:", isolation_level=None)

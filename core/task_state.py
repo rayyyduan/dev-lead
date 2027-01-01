@@ -1,4 +1,4 @@
-"""Authoritative 6-state task state machine, strict transition matrix, and legacy mirror derivation.
+"""Authoritative 6-state task state machine and strict transition matrix.
 
 Zero external dependencies — Python 3.12 standard library only.
 """
@@ -6,7 +6,6 @@ Zero external dependencies — Python 3.12 standard library only.
 from __future__ import annotations
 
 import re
-import sqlite3
 from typing import Any, Iterable
 
 from .errors import ERROR_INVALID_ARGS, ERROR_INVALID_STATE_TRANSITION, KernelError
@@ -18,10 +17,8 @@ __all__ = [
     "TASK_STATES",
     "TASK_STATE_SET",
     "TERMINAL_TASK_STATES",
-    "derive_legacy_mirrors",
     "normalize_state_note",
     "normalize_task_state",
-    "resolve_row_state",
     "validate_task_transition",
 ]
 
@@ -42,29 +39,6 @@ ALLOWED_TASK_TRANSITIONS: dict[str, frozenset[str]] = {
     "canceled": frozenset({"canceled"}),
 }
 
-_LEGACY_LIFECYCLE_TO_STATE: dict[str, str] = {
-    "captured": "planned",
-    "queued": "planned",
-    "running": "working",
-    "awaiting_review": "working",
-    "failed": "working",
-    "waiting_external": "waiting",
-    "waiting_decision": "needs_you",
-    "delivered": "done",
-    "archived": "done",
-    "cancelled": "canceled",
-    "canceled": "canceled",
-}
-
-_STATE_TO_LEGACY_LIFECYCLE: dict[str, str] = {
-    "planned": "queued",
-    "working": "running",
-    "waiting": "waiting_external",
-    "needs_you": "waiting_decision",
-    "done": "delivered",
-    "canceled": "cancelled",
-}
-
 
 def normalize_state_note(raw: str | None, *, max_len: int = MAX_STATE_NOTE_CHARS) -> str:
     """Trim, collapse newlines/whitespace into a single line, and bound `state_note` length."""
@@ -74,64 +48,19 @@ def normalize_state_note(raw: str | None, *, max_len: int = MAX_STATE_NOTE_CHARS
     return cleaned[:max_len].strip() if max_len > 0 and len(cleaned) > max_len else cleaned
 
 
-def normalize_task_state(
-    state: str | None = None,
-    *,
-    lifecycle_state: str | None = None,
-    status: str | None = None,
-    queued: bool | None = None,
-    default: str = "working",
-) -> str:
-    """Normalize a 6-state value (accepting `cancelled` -> `canceled`) or map legacy fields into 6 states."""
+def normalize_task_state(state: str | None = None, *, default: str = "working") -> str:
+    """Validate and normalize an authoritative 6-state task value."""
     if state is not None and str(state).strip():
         low = str(state).strip().lower()
-        if low == "cancelled":
-            return "canceled"
         if low in TASK_STATE_SET:
             return low
-        if low in _LEGACY_LIFECYCLE_TO_STATE:
-            return _LEGACY_LIFECYCLE_TO_STATE[low]
         raise KernelError(
             ERROR_INVALID_ARGS,
             f"Invalid task state: {state!r} (expected one of {', '.join(TASK_STATES)})",
             details={"requestedState": state, "allowedStates": list(TASK_STATES)},
         )
 
-    if lifecycle_state is not None and str(lifecycle_state).strip():
-        low_life = str(lifecycle_state).strip().lower()
-        if low_life in TASK_STATE_SET:
-            return low_life
-        mapped = _LEGACY_LIFECYCLE_TO_STATE.get(low_life)
-        if mapped is not None:
-            return mapped
-        raise KernelError(
-            ERROR_INVALID_ARGS,
-            f"Invalid lifecycle_state: {lifecycle_state!r}",
-            details={"requestedLifecycleState": lifecycle_state},
-        )
-
-    if status is not None and str(status).strip():
-        low_st = str(status).strip().lower()
-        if low_st == "done":
-            return "done"
-        if low_st in ("cancelled", "canceled"):
-            return "canceled"
-        if low_st == "active":
-            return "planned" if queued else "working"
-        raise KernelError(
-            ERROR_INVALID_ARGS,
-            f"Invalid task status: {status!r}",
-            details={"requestedStatus": status},
-        )
-
-    if queued is True:
-        return "planned"
-    if queued is False:
-        return "working"
-
     clean_default = str(default or "working").strip().lower()
-    if clean_default == "cancelled":
-        return "canceled"
     if clean_default in TASK_STATE_SET:
         return clean_default
     raise KernelError(ERROR_INVALID_ARGS, f"Invalid default task state: {default!r}")
@@ -245,47 +174,3 @@ def validate_task_transition(
         f"非法任务状态迁移：{cur} -> {nxt}",
         details=details,
     )
-
-
-def derive_legacy_mirrors(state: str, archived_at_ms: int | None = None) -> dict[str, Any]:
-    """Derive read-only legacy mirror columns (`status`, `queued`, `lifecycle_state`) from 6-state `state`."""
-    st = normalize_task_state(state)
-    if st == "done":
-        return {
-            "status": "done",
-            "queued": 0,
-            "lifecycle_state": "archived" if archived_at_ms is not None else "delivered",
-        }
-    if st == "canceled":
-        return {
-            "status": "cancelled",
-            "queued": 0,
-            "lifecycle_state": "cancelled",
-        }
-    return {
-        "status": "active",
-        "queued": 1 if st == "planned" else 0,
-        "lifecycle_state": _STATE_TO_LEGACY_LIFECYCLE[st],
-    }
-
-
-def resolve_row_state(row: sqlite3.Row) -> str:
-    """Resolve authoritative 6-state from a `tasks` row, reconciling legacy v1-v10 direct SQL writers."""
-    keys = row.keys()
-    raw_state = str(row["state"] or "").strip() if "state" in keys else ""
-    raw_status = str(row["status"] or "active").strip().lower() if "status" in keys else "active"
-    raw_queued = bool(row["queued"]) if "queued" in keys else False
-    if raw_state:
-        st = normalize_task_state(raw_state)
-    else:
-        raw_life = str(row["lifecycle_state"] or "").strip() if "lifecycle_state" in keys else ""
-        st = normalize_task_state(lifecycle_state=raw_life or None, status=raw_status, queued=raw_queued)
-    if raw_status == "done" and st != "done":
-        return "done"
-    if raw_status in ("cancelled", "canceled") and st != "canceled":
-        return "canceled"
-    if raw_status == "active" and st in TERMINAL_TASK_STATES:
-        return "planned" if raw_queued else "working"
-    if raw_status == "active" and raw_queued and st == "working":
-        return "planned"
-    return st

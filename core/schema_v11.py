@@ -142,7 +142,7 @@ def apply_v11_migrations(conn: sqlite3.Connection, *, now_ms_val: int | None = N
         indexes_ensured += 2
 
     tasks_backfilled = 0
-    if task_cols and "state" in task_cols:
+    if task_cols and "state" in task_cols and "status" in task_cols:
         ts = int(time.time() * 1000) if now_ms_val is None else int(now_ms_val)
         tasks_backfilled = _backfill_tasks_v11(
             conn,

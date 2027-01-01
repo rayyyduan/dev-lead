@@ -20,6 +20,7 @@ from core.context_builder import DEFAULT_TOKEN_BUDGET, build_recovery_context
 from core.errors import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, KernelError
 from core.extensions import DEFAULT_IDLE_MINUTES, register_session_provider
 from core.store import (
+    ACTIVE_TASK_STATES,
     append_event,
     bind_session,
     claim_owner,
@@ -109,7 +110,7 @@ def _collect_lead_stats(
 ) -> dict[str, dict[str, Any]]:
     lead_stats: dict[str, dict[str, Any]] = {}
     for name in inst_by_name:
-        active_tasks = list_tasks(conn, name, status="active")
+        active_tasks = list_tasks(conn, name, state=ACTIVE_TASK_STATES)
         pending_decs = list_decisions(conn, name, status="pending")
         health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if active_tasks else {
             "stalledCount": 0, "readyToCollectCount": 0, "alertCount": 0,

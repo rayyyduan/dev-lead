@@ -59,16 +59,6 @@
   word-break: break-word;
 }
 
-.ov-task-detail-sublines {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--fg-secondary);
-  word-break: break-word;
-}
-
 .ov-task-detail-summary {
   font-size: 13px;
   line-height: 1.62;

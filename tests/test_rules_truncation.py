@@ -70,7 +70,6 @@ def _seed_large_instance(
             f"处理恢复链路与预算裁剪边界任务 #{i:02d} 并补齐回归测试验证",
             code=f"T{i}",
             agent_id=f"agent-{i}",
-            sublines=[f"下一步：核验任务 {i} 的预算摘要与规则注入完整性"],
         )
 
 

@@ -116,7 +116,7 @@ class TestM4DispatchAndCapture(unittest.TestCase):
 
         # Done/canceled tasks do not count as active -> still reminds
         t_done = create_task(self.conn, self.home, "alpha", "历史已完成任务", state="working")
-        complete_task(self.conn, self.home, t_done["id"], status="done", force=True)
+        complete_task(self.conn, self.home, t_done["id"], state="done", force=True)
         r_after_done = handle_subagent_dispatch(
             self.conn, self.home, "alpha", "invoke_subagent",
             {"Prompt": "再次排查无活跃任务场景"},
@@ -144,9 +144,6 @@ class TestM4DispatchAndCapture(unittest.TestCase):
         t_after = get_task(self.conn, t_alpha["id"])
         assert t_after is not None
         self.assertEqual(t_after["state"], "working")
-        self.assertEqual(t_after["status"], "active")
-        self.assertEqual(t_after["lifecycle_state"], "running")
-        self.assertFalse(t_after["queued"])
         self.assertEqual(t_after["version"], 2)
         self.assertIsNotNone(t_after["started_at_ms"])
         self.assertEqual(t_after["started_source"], "dispatch_guard")
@@ -307,7 +304,7 @@ class TestM4DispatchAndCapture(unittest.TestCase):
 
         # 4. Terminal task code can be reused freely
         t3 = create_task(self.conn, self.home, "alpha", "一次性测试任务", code="T99", state="working")
-        complete_task(self.conn, self.home, t3["id"], status="done", force=True)
+        complete_task(self.conn, self.home, t3["id"], state="done", force=True)
         t3_reused = create_task(self.conn, self.home, "alpha", "复用编号的新任务", code="T99", state="planned")
         self.assertFalse(t3_reused.get("deduped", False))
         self.assertNotEqual(t3_reused["id"], t3["id"])
@@ -339,8 +336,6 @@ class TestM4DispatchAndCapture(unittest.TestCase):
         t_in = get_task(self.conn, r_in["task_id"])
         assert t_in is not None
         self.assertEqual(t_in["state"], "planned")
-        self.assertTrue(t_in["queued"])
-        self.assertEqual(t_in["lifecycle_state"], "queued")
 
         r_d1 = dispatch_to_lead(self.home, "boss", "alpha", "总管旧通道派单", ext_ref="github:acme/pay#402")
         self.assertTrue(r_d1["ok"])
@@ -360,7 +355,6 @@ class TestM4DispatchAndCapture(unittest.TestCase):
         t_mc = get_task(self.conn, r_mc["task_id"])
         assert t_mc is not None
         self.assertEqual(t_mc["state"], "planned")
-        self.assertTrue(t_mc["queued"])
 
     def test_record_evidence_auto_promotes_planned_to_working(self) -> None:
         t = create_task(self.conn, self.home, "alpha", "存证自动推进测试", code="E1", state="planned", task_type="code")
@@ -374,9 +368,6 @@ class TestM4DispatchAndCapture(unittest.TestCase):
         t_after = get_task(self.conn, t["id"])
         assert t_after is not None
         self.assertEqual(t_after["state"], "working")
-        self.assertEqual(t_after["status"], "active")
-        self.assertEqual(t_after["lifecycle_state"], "running")
-        self.assertFalse(t_after["queued"])
         self.assertEqual(t_after["version"], 2)
         self.assertEqual(t_after["verification_level"], "TEST_VERIFIED")
         self.assertIsNotNone(t_after["started_at_ms"])
@@ -422,7 +413,7 @@ class TestM4DispatchAndCapture(unittest.TestCase):
 
         # 4. complete_task(force=True) MUST be hard-rejected with ERROR_DECISION_REQUIRED
         with self.assertRaises(KernelError) as exc_ctx:
-            complete_task(self.conn, self.home, tid, status="done", force=True)
+            complete_task(self.conn, self.home, tid, state="done", force=True)
         self.assertEqual(exc_ctx.exception.error_code, ERROR_DECISION_REQUIRED)
         self.assertEqual(get_task(self.conn, tid)["state"], "needs_you")
 
@@ -443,10 +434,9 @@ class TestM4DispatchAndCapture(unittest.TestCase):
         self.assertEqual(get_task(self.conn, tid)["verification_level"], "TEST_VERIFIED")
 
         # 7. complete_task(done) passes both gates and transitions to done (ACCEPTED)
-        done_task = complete_task(self.conn, self.home, tid, status="done")
+        done_task = complete_task(self.conn, self.home, tid, state="done")
         assert done_task is not None
         self.assertEqual(done_task["state"], "done")
-        self.assertEqual(done_task["status"], "done")
         self.assertEqual(done_task["verification_level"], "ACCEPTED")
 
     def test_mcp_schema_and_agent_templates_synced(self) -> None:
