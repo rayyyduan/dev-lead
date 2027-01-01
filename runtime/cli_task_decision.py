@@ -94,6 +94,8 @@ def handle_task_cli(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             if task.get("deduped"):
                 out_create["deduped"] = True
                 out_create["dedupReason"] = task.get("dedupReason", "")
+            if task.get("claimed"):
+                out_create["claimed"] = True
             return out_create
         fields = {k: v for k in ("code", "title", "short_title", "status", "task_type", "lifecycle_state", "revision", "agent_id", "model_tier", "summary_path", "ext_ref") if (v := getattr(args, k, None)) is not None}
         if args.depends_on is not None:
@@ -184,6 +186,8 @@ def mcp_task_capture(server: Any, args: dict[str, Any]) -> dict[str, Any]:
             if task.get("deduped"):
                 out["deduped"] = True
                 out["dedupReason"] = task.get("dedupReason", "")
+            if task.get("claimed"):
+                out["claimed"] = True
             return out
         finally:
             conn.close()

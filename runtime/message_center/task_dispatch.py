@@ -57,7 +57,11 @@ def _build_dispatch_text(
         meta.append(f"ext_ref={ext_ref}")
     if depends_on:
         meta.append(f"depends_on={','.join(depends_on)}")
-    lines = [f"{prefix} {title}", f"({' | '.join(meta)})"]
+    claim_hint = (
+        f"已预建 planned 任务 task_id={task_id}：开工请直接 `task update --task-id {task_id} --state working`"
+        f"（可补 --code），完成后 `task complete --task-id {task_id}`，勿重复新建。"
+    )
+    lines = [f"{prefix} {title}", f"({' | '.join(meta)})", claim_hint]
     return "\n".join([*lines, body.strip()] if body.strip() else lines)
 
 

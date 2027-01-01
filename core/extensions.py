@@ -32,6 +32,7 @@ _ASYNC_PUMP_TRIGGER: Callable[..., bool] | None = None
 _HEALTH_EVALUATOR: Callable[..., dict[str, Any]] | None = None
 _RECENT_SUMMARIES_READER: Callable[..., list[dict[str, Any]]] | None = None
 _HOME_NON_INSTANCE_PROVIDER: Callable[[], Any] | None = None
+_GATE_EXEMPT_COMMANDS_PROVIDER: Callable[[], Any] | None = None
 
 
 def register_extension_activator(activator: Callable[[str], bool]) -> None:
@@ -178,6 +179,42 @@ def get_extra_non_instance_home_entries() -> frozenset[str]:
         return frozenset(str(item).strip().lower() for item in items if isinstance(item, str) and item.strip())
     except Exception:
         return frozenset()
+
+
+# -- Gate exempt command prefixes provider (optional, registered by runtime) --
+
+def register_gate_exempt_commands_provider(provider: Callable[[], Any]) -> None:
+    """Register provider returning pure-communication CLI prefixes exempt from Gate 4 ext_ref_collision."""
+    global _GATE_EXEMPT_COMMANDS_PROVIDER
+    with _LOCK:
+        _GATE_EXEMPT_COMMANDS_PROVIDER = provider
+
+
+def unregister_gate_exempt_commands_provider() -> None:
+    global _GATE_EXEMPT_COMMANDS_PROVIDER
+    with _LOCK:
+        _GATE_EXEMPT_COMMANDS_PROVIDER = None
+
+
+def get_extra_gate_exempt_commands() -> tuple[tuple[str, ...], ...]:
+    """Return normalized command-prefix tuples registered by runtime for Gate 4 exemption."""
+    with _LOCK:
+        provider = _GATE_EXEMPT_COMMANDS_PROVIDER
+    if not callable(provider):
+        return ()
+    try:
+        items = provider()
+        if not items:
+            return ()
+        out: list[tuple[str, ...]] = []
+        for raw in items:
+            parts = raw.split() if isinstance(raw, str) else list(raw) if isinstance(raw, (list, tuple)) else []
+            toks = tuple(str(p).strip().lower() for p in parts if isinstance(p, str) and str(p).strip())
+            if toks:
+                out.append(toks)
+        return tuple(dict.fromkeys(out))
+    except Exception:
+        return ()
 
 
 # -- Session PA provider ---------------------------------------------------
@@ -328,6 +365,7 @@ __all__ = [
     "ensure_extension_loaded",
     "get_default_turn_tracker",
     "get_extension_activator",
+    "get_extra_gate_exempt_commands",
     "get_extra_non_instance_home_entries",
     "get_health_evaluator",
     "get_plugin_gate_evaluator",
@@ -337,6 +375,7 @@ __all__ = [
     "get_sync_provider",
     "register_async_pump_trigger",
     "register_extension_activator",
+    "register_gate_exempt_commands_provider",
     "register_health_evaluator",
     "register_home_non_instance_provider",
     "register_plugin_gate_evaluator",
@@ -351,6 +390,7 @@ __all__ = [
     "trigger_async_pump_if_registered",
     "unregister_async_pump_trigger",
     "unregister_extension_activator",
+    "unregister_gate_exempt_commands_provider",
     "unregister_health_evaluator",
     "unregister_home_non_instance_provider",
     "unregister_plugin_gate_evaluator",

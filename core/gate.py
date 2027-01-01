@@ -21,6 +21,7 @@ from typing import Any
 
 from .errors import GateSecurityError
 from .extensions import get_default_turn_tracker, get_plugin_gate_evaluator
+from .gate_commands import is_ext_ref_collision_exempt
 from .projection import is_readonly_projection_file
 from .schema import open_db
 from .store import get_instance, get_owner, get_session_binding, list_tasks
@@ -66,7 +67,6 @@ _SHELL_WRITE_RE = re.compile(
     r"|set-content|add-content|out-file|remove-item|move-item|copy-item|clear-content)\b)",
     re.IGNORECASE,
 )
-_CORE_CLI_CONTROL_RE = re.compile(r"(?:core|runtime)[/\\]cli\.py\b.*\b(?:handoff|intake|gate)\b", re.IGNORECASE)
 _TOKEN_PATH_RE = re.compile(r"""(?:["']([^"'\n]+)["']|([^\s"'`|&;<>()]+))""")
 
 
@@ -416,7 +416,7 @@ def evaluate_pre_tool_use(
 
         # Gate 4: Active `ext_ref` collision block on dispatch/write operations.
         if bound_lead and conn is not None and (is_dispatch or is_write):
-            if not (is_shell and _CORE_CLI_CONTROL_RE.search(shell_cmd)):
+            if not is_ext_ref_collision_exempt(tool_name, shell_cmd, is_shell=is_shell, conn=conn):
                 text_chunks: list[str] = []
                 _collect_strings(tool_input, text_chunks)
                 refs = extract_ext_refs("\n".join(text_chunks))

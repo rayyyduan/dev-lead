@@ -48,6 +48,17 @@
           "card": true
         },
         "inboundDir": "wecom-inbound",
+        "sendCliCommands": [
+          ["wb-wecom", "send"],
+          ["wb-wecom", "send-report"],
+          ["wb-wecom", "send-media"],
+          ["wb-wecom", "reply"],
+          ["wb-wecom", "reply-stream"],
+          ["wb-wecom", "card-update"],
+          ["wb-wecom", "status"],
+          ["wb-wecom", "chats"],
+          ["wb-wecom", "history"]
+        ],
         "httpBridge": {
           "bridgeFilename": "wecom-bridge.json",
           "inboundPath": "/v1/channels/wecom/inbound",

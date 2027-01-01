@@ -14,6 +14,7 @@ from typing import Any
 from core.extensions import (
     register_async_pump_trigger,
     register_extension_activator,
+    register_gate_exempt_commands_provider,
     register_health_evaluator,
     register_home_non_instance_provider,
     register_plugin_gate_evaluator,
@@ -57,6 +58,12 @@ def _lazy_builtin_channel_inbound_dirs() -> frozenset[str]:
     return get_builtin_channel_inbound_dirs()
 
 
+def _lazy_builtin_channel_exempt_commands() -> tuple[tuple[str, ...], ...]:
+    from .plugins.channel_meta import get_builtin_channel_exempt_commands
+
+    return get_builtin_channel_exempt_commands()
+
+
 def register_runtime_providers() -> None:
     """Idempotently register Layer 2 runtime providers into Layer 1 `core.extensions`."""
     register_extension_activator(_lazy_activate_extension_capability)
@@ -65,6 +72,7 @@ def register_runtime_providers() -> None:
     register_health_evaluator(_lazy_evaluate_instance_health)
     register_recent_summaries_reader(_lazy_read_recent_summaries)
     register_home_non_instance_provider(_lazy_builtin_channel_inbound_dirs)
+    register_gate_exempt_commands_provider(_lazy_builtin_channel_exempt_commands)
 
 
 register_runtime_providers()

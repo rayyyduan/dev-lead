@@ -5,7 +5,6 @@ Zero external dependencies — Python 3.12 standard library only.
 
 from __future__ import annotations
 
-import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -16,6 +15,7 @@ from .errors import ERROR_INVALID_ARGS, ERROR_INVALID_STATE_TRANSITION, ERROR_ST
 from .schema import bump_rev, schedule_projection, tx
 from .store_comms import append_event as _append_event_raw
 from .store_runs import append_outbox_event, check_remaining_teardown_leases, get_lease, release_lease, verify_lease
+from .task_dedup import RECENT_TITLE_DEDUP_WINDOW_MS, claim_planned_shell, find_duplicate_or_claimable_task
 from .task_state import TERMINAL_TASK_STATES, derive_legacy_mirrors, normalize_state_note, normalize_task_state, resolve_row_state, validate_task_transition
 from .task_titles import normalize_short_title
 from .utils import TASK_TYPES, jdumps, jloads, normalize_ext_ref, now_ms
@@ -25,8 +25,6 @@ __all__ = [
     "RECENT_TITLE_DEDUP_WINDOW_MS", "apply_evidence_to_task", "archive_done_tasks",
     "archive_task", "complete_task", "create_task", "row_to_task", "update_task",
 ]
-
-RECENT_TITLE_DEDUP_WINDOW_MS = 10 * 60 * 1000
 
 _UPDATABLE_COLS: dict[str, str] = {
     "code": "code", "title": "title", "short_title": "short_title", "agent_id": "agent_id",
@@ -86,43 +84,6 @@ def _emit_task_mutation(
     )
     if bump: bump_rev(conn, home)
     if project: schedule_projection(conn, home, lead_name)
-
-
-def _normalize_dedup_title(title: str) -> str:
-    return re.sub(r"\s+", " ", str(title or "").strip()).lower()
-
-
-def _find_duplicate_active_task(
-    conn: sqlite3.Connection, lead: str, clean_code: str, clean_title: str, norm_ref: str | None, ts: int,
-) -> tuple[sqlite3.Row, str] | None:
-    if norm_ref:
-        ext_owner = conn.execute(
-            "SELECT id, lead_name FROM tasks WHERE ext_ref = ? AND status = 'active' LIMIT 1", (norm_ref,),
-        ).fetchone()
-        if ext_owner is not None and str(ext_owner["lead_name"] or "") != lead:
-            return None
-    if clean_code:
-        row = conn.execute(
-            "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') "
-            "AND LOWER(TRIM(code)) = LOWER(?) ORDER BY updated_at_ms DESC, created_at_ms DESC LIMIT 1",
-            (lead, clean_code),
-        ).fetchone()
-        if row is not None and not (norm_ref and (row["ext_ref"] or "") != norm_ref):
-            return row, "active_code"
-    norm_title = _normalize_dedup_title(clean_title)
-    if norm_title:
-        rows = conn.execute(
-            "SELECT * FROM tasks WHERE lead_name = ? AND state NOT IN ('done', 'canceled') "
-            "AND created_at_ms >= ? AND created_at_ms <= ? ORDER BY created_at_ms DESC, id DESC",
-            (lead, ts - RECENT_TITLE_DEDUP_WINDOW_MS, ts),
-        ).fetchall()
-        for row in rows:
-            if _normalize_dedup_title(str(row["title"] or "")) != norm_title:
-                continue
-            if norm_ref and (row["ext_ref"] or "") != norm_ref:
-                continue
-            return row, "recent_title"
-    return None
 
 
 def apply_evidence_to_task(
@@ -209,10 +170,26 @@ def create_task(
 
     with tx(conn):
         if not allow_duplicate and eff_state not in TERMINAL_TASK_STATES:
-            dup = _find_duplicate_active_task(conn, lead, clean_code, clean_title, norm_ref, ts)
+            dup = find_duplicate_or_claimable_task(
+                conn, lead, clean_code, clean_title, norm_ref, (task_id or "").strip(), eff_state, ts,
+            )
             if dup is not None:
-                dup_row, dup_reason = dup
-                existing = row_to_task(dup_row)
+                dup_row, dup_reason, should_claim = dup
+                if should_claim:
+                    existing, was_claimed = claim_planned_shell(
+                        conn, home, dup_row,
+                        clean_code=clean_code, clean_short_title=clean_short_title, clean_type=clean_type,
+                        eff_state=eff_state, eff_note=eff_note, norm_ref=norm_ref,
+                        agent_id=agent_id, model_tier=model_tier, summary_path=summary_path,
+                        clean_deps=clean_deps, sublines=list(sublines or []), clean_rev=clean_rev,
+                        current_run_id=current_run_id, started_at_ms=started_at_ms, eff_source=eff_source,
+                        allow_system_transition=allow_system_transition, ts=ts, bump=bump, project=project,
+                        row_to_task_fn=row_to_task, emit_fn=_emit_task_mutation,
+                    )
+                    if was_claimed:
+                        existing["claimed"] = True
+                else:
+                    existing = row_to_task(dup_row)
                 existing["deduped"] = True
                 existing["dedupReason"] = dup_reason
                 return existing
