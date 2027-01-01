@@ -1,10 +1,9 @@
-"""Single authoritative 5-state Watchdog reconciliation engine.
+"""Pure read-only Watchdog observation engine for active tasks and disk summaries.
 
-Evaluates active DB tasks against disk `reports/<code|id>.summary.md`, DAG dependencies,
-and elapsed runtime in strict precedence:
-  `ready_to_collect > blocked > next_ready > stalled > active`
-
-Pure read — never mutates DB or disk.
+Reads ONLY structured SQLite columns (`state`, `state_note`, `started_at_ms`, `summary_path`,
+`agent_id`, `depends_on`, `task_runs`) plus disk `reports/*.summary.md` to emit pure
+observation signals (`hasFreshSummary`, `blockingDeps`, `isStalled`, `runHealth`).
+Never scrapes `raw_text` with regexes and never overrides authoritative 6-state `tasks.state`.
 """
 
 from __future__ import annotations
@@ -17,28 +16,16 @@ from pathlib import Path
 from typing import Any
 
 from core.store import append_event, list_decisions, list_tasks
+from core.task_state import normalize_task_state
 from core.task_titles import normalize_short_title
-from core.utils import is_valid_instance_name, jloads, now_ms, parse_timestamp_ms, resolve_home
+from core.utils import is_valid_instance_name, jloads, now_ms, resolve_home
 
 DEFAULT_STALL_MINUTES = 25
 DEFAULT_STALL_THRESHOLD_MS = DEFAULT_STALL_MINUTES * 60 * 1000
 DEFAULT_ORPHAN_WINDOW_MS = 24 * 60 * 60 * 1000
 
-_STARTED_TOKEN_RE = re.compile(
-    r"`?\bstarted\s*[:：]\s*(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}-\d{2}\s+\d{2}:\d{2})`?",
-    re.IGNORECASE,
-)
-_SUMMARY_PATH_RE = re.compile(r"(?:^|[\s(`\"'[：:/])(reports/[^\s)`\"'<>|，。；;\\]+?\.summary\.md)")
-_AGENT_TOKEN_RE = re.compile(r"\bagent=([A-Za-z0-9._/-]+)", re.IGNORECASE)
-_QUEUED_MARKER_RE = re.compile(r"(?:排期中|待启动|\bqueued\b)", re.IGNORECASE)
 _EXEC_PARENT_RE = re.compile(r"^((?:T|P|D)\d+)-\d+$", re.IGNORECASE)
-_EXEC_ID_RE = re.compile(r"\b((?:T|P|D)\d+-\d+)\b", re.IGNORECASE)
-_TASK_ID_RE = re.compile(r"\b((?:T|P|D)\d+(?:-\d+)?)\b", re.IGNORECASE)
-_DEP_ID_LIST = r"(?:(?:T|P|D)\d+(?:-\d+)?|D-[0-9a-f]{6})\b(?:(?:\s*[,，、;；]\s*|\s+)(?:(?:T|P|D)\d+(?:-\d+)?|D-[0-9a-f]{6})\b)*"
-_DEP_TAG_RE = re.compile(
-    rf"`\s*\b(?:after|blocked[_-]?by)\s*[:：]\s*({_DEP_ID_LIST})\s*`|\b(?:after|blocked[_-]?by)\s*[:：]\s*({_DEP_ID_LIST})",
-    re.IGNORECASE,
-)
+_DECISION_DEP_RE = re.compile(r"^d-[0-9a-f]{6}$", re.IGNORECASE)
 
 
 def resolve_stall_threshold_ms(override_ms: int | float | None = None) -> int:
@@ -53,24 +40,6 @@ def resolve_stall_threshold_ms(override_ms: int | float | None = None) -> int:
         except ValueError:
             pass
     return DEFAULT_STALL_THRESHOLD_MS
-
-
-def extract_depends_on(raw_text: str) -> list[str]:
-    if not raw_text:
-        return []
-    deps: list[str] = []
-    seen: set[str] = set()
-    for match in _DEP_TAG_RE.finditer(raw_text):
-        raw_list = match.group(1) or match.group(2) or ""
-        for tok in re.split(r"[\s,，、;；]+", raw_list):
-            cleaned = tok.strip()
-            if not cleaned:
-                continue
-            norm = f"D-{cleaned[2:].lower()}" if re.match(r"^d-[0-9a-f]{6}$", cleaned, re.I) else cleaned.upper()
-            if norm.lower() not in seen:
-                seen.add(norm.lower())
-                deps.append(norm)
-    return deps
 
 
 def _normalize_summary_entry(raw_file: str, mtime_ms: int | None = None) -> dict[str, Any] | None:
@@ -110,7 +79,7 @@ def scan_summary_files(home: str | Path, lead_name: str) -> list[dict[str, Any]]
 
 
 def read_recent_summaries(home: str | Path, lead_name: str, limit: int = 4) -> list[dict[str, Any]]:
-    """Return recent `reports/*.summary.md` previews compatible with v0.4.0 `/api/overview`."""
+    """Return recent `reports/*.summary.md` previews compatible with `/api/overview`."""
     if not is_valid_instance_name(lead_name):
         return []
     reports_dir = resolve_home(home) / lead_name / "reports"
@@ -158,51 +127,36 @@ def _add_id_and_parent(target: set[str], raw_id: str | None) -> None:
 
 def _match_summary(
     task: dict[str, Any],
-    raw_text: str,
     explicit_path: str | None,
     by_exact: dict[str, dict[str, Any]],
     by_lower: dict[str, dict[str, Any]],
     by_base: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
+    """Match a summary strictly by explicit `summary_path` or exact `code`/`id`."""
     if explicit_path:
         parsed = _normalize_summary_entry(explicit_path)
         if not parsed:
             return None
         return by_exact.get(parsed["file"]) or by_lower.get(parsed["file"].lower())
-
     code = str(task.get("code") or "").strip()
     tid = str(task.get("id") or "").strip()
     for cand in (code, tid):
         if cand and cand.lower() in by_base:
             return by_base[cand.lower()]
-    if code and "-" not in code:
-        prefix = f"{code.lower()}-"
-        for exec_id in _EXEC_ID_RE.findall(raw_text):
-            if exec_id.lower().startswith(prefix) and exec_id.lower() in by_base:
-                return by_base[exec_id.lower()]
-    if code:
-        return None
-    for exec_id in _EXEC_ID_RE.findall(raw_text):
-        if exec_id.lower() in by_base:
-            return by_base[exec_id.lower()]
-    for cand_id in _TASK_ID_RE.findall(raw_text):
-        if cand_id.lower() in by_base:
-            return by_base[cand_id.lower()]
     return None
 
 
-def _normalize_dep_list(task: dict[str, Any], raw_text: str) -> list[str]:
+def _normalize_dep_list(task: dict[str, Any]) -> list[str]:
     explicit = task.get("depends_on")
-    raw_deps = list(explicit) if isinstance(explicit, list) else []
-    if not raw_deps:
-        return extract_depends_on(raw_text)
+    if not isinstance(explicit, list):
+        return []
     out: list[str] = []
     seen: set[str] = set()
-    for dep in raw_deps:
+    for dep in explicit:
         cleaned = str(dep or "").strip()
         if not cleaned:
             continue
-        norm = f"D-{cleaned[2:].lower()}" if re.match(r"^d-[0-9a-f]{6}$", cleaned, re.I) else cleaned.upper()
+        norm = f"D-{cleaned[2:].lower()}" if _DECISION_DEP_RE.match(cleaned) else cleaned.upper()
         if norm.lower() not in seen:
             seen.add(norm.lower())
             out.append(norm)
@@ -218,7 +172,7 @@ def emit_stalled_task_events(
     cooldown_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """Persist deduplicated `task_stalled` events for stalled tasks discovered by Watchdog."""
-    stalled_tasks = [t for t in (health.get("tasks") or []) if t.get("healthStatus") == "stalled"]
+    stalled_tasks = [t for t in (health.get("tasks") or []) if t.get("isStalled") or t.get("healthStatus") == "stalled"]
     if not stalled_tasks:
         return []
 
@@ -296,16 +250,15 @@ def _load_latest_runs_by_task(conn: sqlite3.Connection, lead_name: str) -> dict[
     return by_task
 
 
-def _compute_health_observation(
+def _compute_run_health(
     *,
-    task: dict[str, Any],
+    task_state: str,
     latest_run: dict[str, Any] | None,
-    is_waiting: bool,
     elapsed_ms: int | None,
     threshold: int,
     resolved_now: int,
 ) -> tuple[str, int | None]:
-    """Derive honest 5-state `health_observation` (`observed_running`/`idle`/`unreachable`/`unknown`/`overdue`)."""
+    """Derive honest `runHealth` (`observed_running`/`idle`/`unreachable`/`unknown`/`overdue`)."""
     if latest_run is not None:
         last_seen_ms = int(latest_run["last_seen_ms"])
         run_status = str(latest_run.get("status") or "")
@@ -323,13 +276,22 @@ def _compute_health_observation(
             return ("unreachable" if consec_err >= 3 else "idle"), last_seen_ms
         return "idle", last_seen_ms
 
-    lifecycle = str(task.get("lifecycle_state") or "")
-    if is_waiting or lifecycle in ("captured", "queued", "waiting_decision", "waiting_external"):
+    if task_state in ("planned", "waiting", "needs_you"):
         return "idle", None
     if elapsed_ms is not None and elapsed_ms >= threshold:
         return "overdue", None
-    # Cannot verify live subagent status without a run heartbeat -> honestly report `unknown`.
     return "unknown", None
+
+
+def _resolve_task_state_safe(task: dict[str, Any]) -> str:
+    raw_state = str(task.get("state") or "").strip()
+    if raw_state:
+        return normalize_task_state(raw_state)
+    return normalize_task_state(
+        lifecycle_state=str(task.get("lifecycle_state") or "").strip() or None,
+        status=str(task.get("status") or "active").strip() or "active",
+        queued=bool(task.get("queued")),
+    )
 
 
 def evaluate_instance_health(
@@ -343,7 +305,7 @@ def evaluate_instance_health(
     summary_files: list[dict[str, Any]] | None = None,
     emit_stalled_events: bool = False,
 ) -> dict[str, Any]:
-    """Reconcile active DB tasks against disk `reports/*.summary.md`, DAG deps, runs, and elapsed time."""
+    """Observe active DB tasks against disk summaries, structured DAG deps, runs, and elapsed time."""
     resolved_now = now_ms() if now_ms_val is None else int(now_ms_val)
     threshold = resolve_stall_threshold_ms(stall_threshold_ms)
     active_tasks = list_tasks(conn, lead_name, status="active")
@@ -374,28 +336,18 @@ def evaluate_instance_health(
 
     prepared: list[dict[str, Any]] = []
     for task in active_tasks:
-        raw_text = str(task.get("raw_text") or "").strip() or "\n".join(
-            [str(task.get("title") or "").strip(), *(str(s).strip() for s in (task.get("sublines") or []))]
-        ).strip()
         exp_sum = str(task.get("summary_path") or "").strip() or None
         if exp_sum and ".." in exp_sum:
             exp_sum = None
-        if not exp_sum:
-            sm = _SUMMARY_PATH_RE.search(raw_text)
-            if sm and ".." not in sm.group(1):
-                exp_sum = sm.group(1)
         agent_id = str(task.get("agent_id") or "").strip() or None
-        if not agent_id:
-            am = _AGENT_TOKEN_RE.search(raw_text)
-            agent_id = am.group(1) if am else None
         task_id = str(task.get("code") or "").strip() or str(task.get("id") or "")
         prepared.append({
             "task": task,
-            "raw_text": raw_text,
+            "state": _resolve_task_state_safe(task),
             "explicit_summary": exp_sum,
             "task_id": task_id,
             "agent_id": agent_id,
-            "depends_on": _normalize_dep_list(task, raw_text),
+            "depends_on": _normalize_dep_list(task),
         })
 
     tasks_out: list[dict[str, Any]] = []
@@ -404,10 +356,10 @@ def evaluate_instance_health(
     counts = {"ready_to_collect": 0, "blocked": 0, "next_ready": 0, "stalled": 0, "active": 0}
 
     for idx, item in enumerate(prepared):
-        task, raw_text, exp_sum = item["task"], item["raw_text"], item["explicit_summary"]
+        task, task_state, exp_sum = item["task"], item["state"], item["explicit_summary"]
         task_id, agent_id, depends_on = item["task_id"], item["agent_id"], item["depends_on"]
         title = str(task.get("title") or "").strip() or task_id
-        matched = _match_summary(task, raw_text, exp_sum, by_exact, by_lower, by_base)
+        matched = _match_summary(task, exp_sum, by_exact, by_lower, by_base)
         if matched:
             matched_files_lower.add(matched["file"].lower())
         elif exp_sum:
@@ -427,8 +379,6 @@ def evaluate_instance_health(
                     _add_id_and_parent(active_ids, ps["baseId"])
 
         blocking_deps = [d for d in depends_on if d.lower() in active_ids]
-        is_waiting = bool(task.get("queued")) or bool(_QUEUED_MARKER_RE.search(raw_text)) or bool(_QUEUED_MARKER_RE.search(title)) or not agent_id
-
         latest_run = latest_runs.get(task["id"])
         eff_start: int | None = None
         start_src = "unknown"
@@ -441,14 +391,8 @@ def evaluate_instance_health(
             eff_start = int(task["started_at_ms"])
             start_src = str(task.get("started_source") or "explicit")
             summary_anchor_ms = eff_start
-        else:
-            sm = _STARTED_TOKEN_RE.search(raw_text)
-            parsed_start = parse_timestamp_ms(sm.group(1), resolved_now) if sm else None
-            if parsed_start is not None:
-                eff_start, start_src = parsed_start, "explicit"
-                summary_anchor_ms = parsed_start
-            elif isinstance(task.get("created_at_ms"), int):
-                eff_start, start_src = int(task["created_at_ms"]), "created"
+        elif isinstance(task.get("created_at_ms"), int):
+            eff_start, start_src = int(task["created_at_ms"]), "created"
 
         stale_summary_ignored: str | None = None
         if (
@@ -457,43 +401,65 @@ def evaluate_instance_health(
             and isinstance(matched.get("mtimeMs"), int)
             and matched["mtimeMs"] < summary_anchor_ms
         ):
-            # Reject leftover same-name summary from an earlier run before this task/run started.
             stale_summary_ignored = matched["relPath"]
             matched = None
 
         elapsed_ms = max(0, resolved_now - eff_start) if eff_start is not None else None
-        health_obs, last_seen_ms = _compute_health_observation(
-            task=task,
+        run_health, last_seen_ms = _compute_run_health(
+            task_state=task_state,
             latest_run=latest_run,
-            is_waiting=is_waiting,
             elapsed_ms=elapsed_ms,
             threshold=threshold,
             resolved_now=resolved_now,
         )
-        ready_file: str | None = None
-        ready_mtime: int | None = None
+        has_fresh_summary = matched is not None
+        ready_file = matched["relPath"] if matched else None
+        ready_mtime = matched["mtimeMs"] if matched else None
+        is_next_ready = bool(depends_on and not blocking_deps and task_state == "planned")
+        is_stalled = bool(
+            task_state == "working"
+            and not has_fresh_summary
+            and not blocking_deps
+            and elapsed_ms is not None
+            and elapsed_ms >= threshold
+        )
 
-        if matched:
-            status = "ready_to_collect"
-            ready_file, ready_mtime = matched["relPath"], matched["mtimeMs"]
+        # Compatibility observation label only — NEVER overrides authoritative `tasks.state`.
+        if has_fresh_summary:
+            obs_status = "ready_to_collect"
         elif depends_on and blocking_deps:
-            status = "blocked"
-        elif depends_on and not blocking_deps and is_waiting:
-            status = "next_ready"
-        elif elapsed_ms is not None and elapsed_ms >= threshold:
-            status = "stalled"
+            obs_status = "blocked"
+        elif is_next_ready:
+            obs_status = "next_ready"
+        elif is_stalled:
+            obs_status = "stalled"
         else:
-            status = "active"
-        counts[status] += 1
+            obs_status = "active"
+        counts[obs_status] += 1
 
         consec_err = int((latest_run or {}).get("consecutive_errors") or 0)
         last_err = str((latest_run or {}).get("last_error") or "")
+        latest_run_status = str((latest_run or {}).get("status") or "")
+        signals = {
+            "hasFreshSummary": has_fresh_summary,
+            "blockingDeps": blocking_deps,
+            "isStalled": is_stalled,
+            "runHealth": run_health,
+            "latestRunStatus": latest_run_status,
+            "consecutiveErrors": consec_err,
+            "isNextReady": is_next_ready,
+            "readySummaryFile": ready_file,
+            "readySummaryMtimeMs": ready_mtime,
+        }
         enriched = {
             "id": task["id"],
             "taskId": task_id,
             "code": str(task.get("code") or ""),
             "title": title,
             "shortTitle": normalize_short_title(task.get("short_title")),
+            "state": task_state,
+            "stateNote": str(task.get("state_note") or ""),
+            "version": int(task.get("version") or 1),
             "extRef": task.get("ext_ref") or None,
             "agentId": agent_id,
             "modelTier": task.get("model_tier") or None,
@@ -504,8 +470,12 @@ def evaluate_instance_health(
             "startedMs": eff_start,
             "startedSource": start_src,
             "elapsedMs": elapsed_ms,
-            "healthStatus": status,
-            "healthObservation": health_obs,
+            "hasFreshSummary": has_fresh_summary,
+            "isStalled": is_stalled,
+            "runHealth": run_health,
+            "signals": signals,
+            "healthStatus": obs_status,
+            "healthObservation": run_health,
             "lastSeenMs": last_seen_ms,
             "currentRunId": str((latest_run or {}).get("run_id") or task.get("current_run_id") or "") or None,
             "lastError": last_err,
@@ -527,7 +497,8 @@ def evaluate_instance_health(
             enriched["pivotHint"] = pivot_hint
         tasks_out.append(enriched)
 
-        if status == "ready_to_collect":
+        if has_fresh_summary:
+            state_desc = "仍在「进行中」" if task_state == "working" else f"当前状态为「{task_state}」"
             alerts.append({
                 "kind": "ready_to_collect",
                 "severity": "warn",
@@ -537,9 +508,9 @@ def evaluate_instance_health(
                 "agentId": agent_id,
                 "summaryFile": ready_file,
                 "elapsedMs": elapsed_ms,
-                "message": f"任务 {task_id or title} 的简报 {ready_file} 已落盘但仍在「进行中」，请及时核收",
+                "message": f"任务 {task_id or title} 的简报 {ready_file} 已落盘但{state_desc}，请及时核收",
             })
-        elif status == "stalled":
+        elif is_stalled:
             elapsed_min = round((elapsed_ms or 0) / 60_000)
             alerts.append({
                 "kind": "stalled",

@@ -249,11 +249,12 @@ export function createApiHandlers({
       typeof body.undoWindowMs === 'number' && Number.isFinite(body.undoWindowMs) && body.undoWindowMs >= 0
         ? Math.round(body.undoWindowMs)
         : null;
+    const resolve = body.resolve !== false;
 
     try {
       const dispatched = await dispatchDecision({
         devLeadHome, leadName, conversationId, harness, message: finalMessage, decisionId, title,
-        selectedOption, note, requestId, expectedVersion, undoWindowMs, asUser, model,
+        selectedOption, note, requestId, expectedVersion, undoWindowMs, resolve, asUser, model,
         projectId: typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : '',
         cwd: ownerCwd, kernelClient,
       });
@@ -262,7 +263,7 @@ export function createApiHandlers({
         kernelMeta = await kernelClient.submitDecision({
           lead: leadName, decisionId, title, option: selectedOption, note, message: finalMessage,
           delivery: dispatched.delivery, owner: conversationId, harness: dispatched.harness,
-          requestId, expectedVersion, undoWindowMs, enqueueInbox: false,
+          requestId, expectedVersion, undoWindowMs, enqueueInbox: false, resolve,
         });
       }
       if (leadName) broadcastStateChanged('decide');
@@ -275,8 +276,10 @@ export function createApiHandlers({
         deliveryId: kernelMeta?.deliveryId || null,
         requestId: kernelMeta?.requestId || requestId || null,
         version: kernelMeta?.version ?? null,
+        status: kernelMeta?.status || (resolve ? 'resolved' : 'pending'),
         deliveryState: kernelMeta?.deliveryState || (dispatched.delivery === 'inbox_queued' ? 'queued' : 'applied'),
         undoUntilMs: kernelMeta?.undoUntilMs ?? null,
+        task: kernelMeta?.task || null,
         message: finalMessage,
         asUser,
         harness: dispatched.harness,
@@ -317,6 +320,7 @@ export function createApiHandlers({
         alreadyUndone: Boolean(result.alreadyUndone),
         delivery: result.delivery || null,
         decision: result.decision || null,
+        task: result.task || null,
       });
     } catch (err) {
       const status = err.statusCode && Number.isInteger(err.statusCode) ? err.statusCode : 500;

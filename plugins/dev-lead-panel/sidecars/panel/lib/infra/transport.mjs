@@ -206,7 +206,7 @@ async function enqueueIntoSqliteInbox(ctx, { harness, projectId = null, fallback
   const {
     devLeadHome = '', leadName = '', conversationId = '', message = '', decisionId = '',
     title = '', selectedOption = '', note = '', requestId = '', expectedVersion = null,
-    undoWindowMs = null, kernelClient = null, env = process.env,
+    undoWindowMs = null, resolve = true, kernelClient = null, env = process.env,
   } = ctx;
 
   if (!devLeadHome || !isValidInstanceName(leadName)) {
@@ -217,7 +217,7 @@ async function enqueueIntoSqliteInbox(ctx, { harness, projectId = null, fallback
   const kernelRes = await client.enqueueInbox({
     lead: leadName, decisionId, title, option: selectedOption, note, message,
     owner: conversationId, harness, delivery: 'inbox_queued',
-    requestId, expectedVersion, undoWindowMs,
+    requestId, expectedVersion, undoWindowMs, resolve,
   });
 
   const result = {
@@ -227,7 +227,10 @@ async function enqueueIntoSqliteInbox(ctx, { harness, projectId = null, fallback
     deliveryId: kernelRes?.deliveryId || null,
     requestId: kernelRes?.requestId || requestId || null,
     version: kernelRes?.version ?? null,
+    status: kernelRes?.status || null,
+    deliveryState: kernelRes?.deliveryState || 'queued',
     undoUntilMs: kernelRes?.undoUntilMs ?? null,
+    task: kernelRes?.task || null,
     idempotent: Boolean(kernelRes?.idempotent),
   };
   if (fallback) {
@@ -391,6 +394,7 @@ export async function dispatchDecision({
   requestId = '',
   expectedVersion = null,
   undoWindowMs = null,
+  resolve = true,
   asUser = true,
   model = '',
   projectId = '',
@@ -410,7 +414,7 @@ export async function dispatchDecision({
   const transport = resolveTransport(harness, { harnessSpecs, devLeadHome, env, transportSpec });
   return transport.dispatch({
     devLeadHome, leadName, conversationId, harness: transport.harness, message: finalMessage,
-    decisionId, title, selectedOption, note, requestId, expectedVersion, undoWindowMs,
+    decisionId, title, selectedOption, note, requestId, expectedVersion, undoWindowMs, resolve,
     asUser, model, projectId, cwd, env, kernelClient,
     execAgentApiFn, resolveProjectIdFn, spawnWakeupFn,
   });

@@ -117,6 +117,7 @@ def _format_decision_item(
     inst: dict[str, Any],
     ref_ms: int,
     harness_specs: dict[str, dict[str, Any]] | None = None,
+    tasks_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     snooze_until = dec.get("snoozed_until_ms")
     is_snoozed = isinstance(snooze_until, int) and snooze_until > ref_ms
@@ -124,6 +125,10 @@ def _format_decision_item(
     is_in_flight = isinstance(raw_ack, dict) and isinstance(raw_ack.get("expiresAtMs"), (int, float)) and raw_ack["expiresAtMs"] > ref_ms
     issue = {"id": dec["issue_id"], "url": dec["issue_url"] or None} if dec.get("issue_id") else None
     harness = inst["owner_harness"] or DEFAULT_HARNESS
+    btid = str(dec.get("task_id") or "").strip()
+    bound_task = (tasks_by_id or {}).get(btid) if btid else None
+    task_code = str(bound_task.get("code") or "").strip() if bound_task else ""
+    task_title = str(bound_task.get("title") or "").strip() if bound_task else ""
     return {
         "id": dec["id"],
         "key": dec["key"],
@@ -132,6 +137,9 @@ def _format_decision_item(
         "harness": harness,
         "harnessBadge": _badge_for_harness(harness, harness_specs or {}),
         "decisionId": dec["decision_id"],
+        "taskId": btid,
+        "taskCode": task_code,
+        "taskTitle": task_title,
         "title": dec["title"],
         "body": dec["body"],
         "bodyLines": dec["body_lines"],
@@ -164,12 +172,13 @@ def _count_buckets(
     decisions: list[dict[str, Any]],
     ref_ms: int,
     harness_specs: dict[str, dict[str, Any]] | None = None,
+    tasks_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     pending_count = snoozed_count = in_flight_count = 0
     oldest_since: int | None = None
     enriched: list[dict[str, Any]] = []
     for dec in decisions:
-        item = _format_decision_item(dec, inst, ref_ms, harness_specs)
+        item = _format_decision_item(dec, inst, ref_ms, harness_specs, tasks_by_id)
         enriched.append(item)
         if item["pendingAck"]:
             in_flight_count += 1
@@ -220,8 +229,10 @@ def build_decisions_snapshot(
             name = inst["name"]
             harness = inst["owner_harness"] or DEFAULT_HARNESS
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
-            active_tasks = list_tasks(conn, name, status="active") if conn is not None else []
-            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs)
+            all_tasks = list_tasks(conn, name) if conn is not None else []
+            active_tasks = [t for t in all_tasks if t.get("status") == "active"]
+            tasks_by_id = {str(t["id"]): t for t in all_tasks}
+            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id)
             all_decisions.extend(counts["enriched"])
 
             health = evaluate_instance_health(conn, home_path, name, now_ms_val=ref_ms) if (conn is not None and active_tasks) else None
@@ -378,10 +389,20 @@ def build_overview_snapshot(
             tot_al += al_count
 
             pending_rows = list_decisions(conn, name, status="pending") if conn is not None else []
-            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs)
             all_tasks = list_tasks(conn, name) if conn is not None else []
+            tasks_by_id = {str(t["id"]): t for t in all_tasks}
+            counts = _count_buckets(inst, pending_rows, ref_ms, harness_specs, tasks_by_id)
+            pending_dec_by_task = {
+                str(d["task_id"]): str(d["decision_id"])
+                for d in pending_rows
+                if str(d.get("task_id") or "").strip()
+            }
+            for h_task in health["tasks"]:
+                h_task["pendingDecisionId"] = pending_dec_by_task.get(str(h_task.get("id") or "")) or None
             scanned_summaries = read_recent_summaries(home_path, name, limit=30)
-            unified = build_unified_instance_tasks(all_tasks, health["tasks"], scanned_summaries)
+            unified = build_unified_instance_tasks(
+                all_tasks, health["tasks"], scanned_summaries, pending_dec_by_task=pending_dec_by_task,
+            )
             scoped_instances.append({
                 "name": name,
                 "owner": inst["owner_session"],

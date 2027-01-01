@@ -74,6 +74,25 @@
   flex-shrink: 0;
 }
 
+.meta-task-slot {
+  display: inline-flex;
+  align-items: center;
+  max-width: min(260px, 48vw);
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg-body);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .meta-sep {
   color: var(--fg-muted);
 }

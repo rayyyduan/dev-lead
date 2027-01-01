@@ -17,6 +17,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from core.task_state import normalize_task_state
 from core.utils import jdumps, jloads, now_ms
 
 NOTIFICATION_EVENT_TYPES: tuple[str, ...] = (
@@ -292,12 +293,52 @@ def process_hub_event_for_notifications(
         return {"action": "ignored"}
 
     if etype == "task":
+        raw_state = str(payload.get("state") or "").strip().lower()
         life = str(payload.get("lifecycleState") or payload.get("lifecycle_state") or "").strip().lower()
-        health_obs = str(payload.get("healthObservation") or payload.get("health_observation") or "").strip().lower()
+        if raw_state:
+            try:
+                task_state = normalize_task_state(raw_state)
+            except Exception:
+                task_state = ""
+        elif life:
+            try:
+                task_state = normalize_task_state(lifecycle_state=life)
+            except Exception:
+                task_state = ""
+        else:
+            task_state = ""
+        health_obs = str(payload.get("runHealth") or payload.get("healthObservation") or payload.get("health_observation") or "").strip().lower()
+        is_stalled = bool(payload.get("isStalled") or payload.get("is_stalled"))
+        has_fresh_summary = bool(payload.get("hasFreshSummary") or payload.get("has_fresh_summary"))
+        consec_err = int(payload.get("consecutiveErrors") or payload.get("consecutive_errors") or 0)
         title = str(payload.get("title") or payload.get("code") or eid).strip()
-        ver = payload.get("stateVersion") or payload.get("revision") or payload.get("updatedAtMs") or 1
-        if life == "failed" or health_obs in ("overdue", "unreachable"):
-            reason = str(payload.get("lastError") or payload.get("error") or f"任务异常（{life or health_obs}）").strip()
+        ver = payload.get("version") or payload.get("stateVersion") or payload.get("revision") or payload.get("updatedAtMs") or 1
+        if task_state in ("done", "canceled") or life in ("delivered", "archived", "cancelled") or op_low in ("delivered", "archived", "cancelled", "done", "canceled"):
+            reason_tag = f"task_{task_state or life or op_low}"
+            total = (
+                withdraw_notifications(conn, task_id=eid, event_type="decision_waiting", reason=reason_tag, now_ms_val=ts)
+                + withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason=reason_tag, now_ms_val=ts)
+                + withdraw_notifications(conn, task_id=eid, event_type="ready_for_review", reason=reason_tag, now_ms_val=ts)
+            )
+            return {"action": "withdrawn", "count": total} if total > 0 else {"action": "ignored"}
+        if task_state == "needs_you" or life == "waiting_decision":
+            withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason="task_needs_you", now_ms_val=ts)
+            rec = record_notification(
+                conn,
+                event_type="decision_waiting",
+                task_id=eid,
+                lead_name=lead,
+                title=title,
+                summary=f"待拍板：{title}",
+                state_version=f"needs_you:{ver}",
+                severity="warn",
+                meta={"state": "needs_you", "lifecycleState": life},
+                now_ms_val=ts,
+            )
+            return {"action": "upserted", "notification": rec}
+        if life == "failed" or health_obs in ("overdue", "unreachable") or is_stalled or consec_err >= 2:
+            err_kind = life if life == "failed" else (health_obs if health_obs in ("overdue", "unreachable") else ("stalled" if is_stalled else f"errors_{consec_err}"))
+            reason = str(payload.get("lastError") or payload.get("error") or f"任务异常（{err_kind}）").strip()
             rec = record_notification(
                 conn,
                 event_type="run_exception",
@@ -305,13 +346,13 @@ def process_hub_event_for_notifications(
                 lead_name=lead,
                 title=title,
                 summary=reason,
-                state_version=f"{life or health_obs}:{ver}",
+                state_version=f"{err_kind}:{ver}",
                 severity="error",
-                meta={"lifecycleState": life, "healthObservation": health_obs},
+                meta={"state": task_state, "lifecycleState": life, "healthObservation": health_obs},
                 now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
-        if life == "awaiting_review":
+        if life == "awaiting_review" or (task_state == "working" and has_fresh_summary):
             withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason="entered_review", now_ms_val=ts)
             vlevel = str(payload.get("verificationLevel") or payload.get("verification_level") or "UNVERIFIED").strip()
             rec = record_notification(
@@ -320,19 +361,19 @@ def process_hub_event_for_notifications(
                 task_id=eid,
                 lead_name=lead,
                 title=title,
-                summary=f"待验收（{vlevel}）：{title}",
+                summary=f"待核收（{vlevel}）：{title}",
                 state_version=f"review:{ver}",
                 severity="info",
-                meta={"verificationLevel": vlevel},
+                meta={"state": task_state, "verificationLevel": vlevel},
                 now_ms_val=ts,
             )
             return {"action": "upserted", "notification": rec}
-        if life in ("running", "queued", "delivered", "archived", "cancelled") or op_low in ("delivered", "archived", "cancelled"):
-            c1 = withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason=f"task_{life or op_low}", now_ms_val=ts)
-            c2 = 0
-            if life in ("delivered", "archived", "cancelled") or op_low in ("delivered", "archived", "cancelled"):
-                c2 = withdraw_notifications(conn, task_id=eid, event_type="ready_for_review", reason=f"task_{life or op_low}", now_ms_val=ts)
-            total = c1 + c2
+        if task_state in ("working", "planned", "waiting") or life in ("running", "queued"):
+            reason_tag = f"task_{task_state or life}"
+            total = (
+                withdraw_notifications(conn, task_id=eid, event_type="decision_waiting", reason=reason_tag, now_ms_val=ts)
+                + withdraw_notifications(conn, task_id=eid, event_type="run_exception", reason=reason_tag, now_ms_val=ts)
+            )
             return {"action": "withdrawn", "count": total} if total > 0 else {"action": "ignored"}
         return {"action": "ignored"}
 

@@ -15,8 +15,8 @@ from .envelope import (
     SyncIntegrityError, SyncVersionError, as_int, build_envelope,
     canonical_json_bytes, compute_payload_sha256, compute_text_sha256,
     portable_decision_view, portable_inbox_view, portable_instance_view,
-    portable_task_view, sanitize_inbox_meta, sanitize_summary_path,
-    validate_envelope,
+    portable_task_view, pick_merged_task_winner, sanitize_inbox_meta,
+    sanitize_summary_path, validate_envelope,
 )
 from core.utils import DEFAULT_HARNESS, is_valid_instance_name, normalize_ext_ref, now_ms
 
@@ -126,7 +126,7 @@ def _resolve_active_ext_ref_conflicts(
         group.sort(key=lambda t: (-int(t["updated_at_ms"]), int(t["created_at_ms"]), str(t["id"])))
         winner = group[0]
         for loser in group[1:]:
-            loser["status"] = "cancelled"
+            loser["status"], loser["state"] = "cancelled", "canceled"
             loser["completed_at_ms"] = now_ms_val
             loser["updated_at_ms"] = max(int(loser["updated_at_ms"]), now_ms_val)
             note = f"[云同步去重] 活跃 ext_ref ({ext_ref}) 与任务 {winner['id']}（{winner['lead_name']}）冲突，已自动取消"
@@ -200,12 +200,7 @@ def _merge_tasks(
             continue
 
         assert loc is not None and rem is not None and loc_raw is not None
-        if rem["updated_at_ms"] != loc["updated_at_ms"]:
-            winner = rem if rem["updated_at_ms"] > loc["updated_at_ms"] else loc
-        elif _TASK_STATUS_RANK[rem["status"]] != _TASK_STATUS_RANK[loc["status"]]:
-            winner = rem if _TASK_STATUS_RANK[rem["status"]] > _TASK_STATUS_RANK[loc["status"]] else loc
-        else:
-            winner = rem if canonical_json_bytes(rem) > canonical_json_bytes(loc) else loc
+        winner = pick_merged_task_winner(loc, rem)
 
         created_ms = _min_pos(loc["created_at_ms"], rem["created_at_ms"], winner["created_at_ms"])
         merged[tid] = {

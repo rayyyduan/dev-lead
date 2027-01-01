@@ -128,10 +128,8 @@ export function createMobileController({
         error: '',
       });
       getRenderer().renderAll();
-      setTimeout(() => {
-        fetchDecisions({ silent: true });
-        fetchOverview({ silent: true });
-      }, 900);
+      fetchDecisions({ silent: true });
+      fetchOverview({ silent: true });
     } catch (err) {
       store.upsertMobileReceipt(item.key, {
         deliveryState: 'failed',

@@ -22,7 +22,6 @@ const WIDE_MQ = window.matchMedia('(min-width: 900px)');
 
 const localStorageRef = (() => { try { return window.localStorage; } catch { return null; } })();
 const sessionStorageRef = (() => { try { return window.sessionStorage; } catch { return null; } })();
-
 const themeSync = createThemeSyncController({ isInHost, localStorageRef });
 const popovers = createPopoverController({ $ });
 const api = createPanelApi({ isInHost });
@@ -279,13 +278,19 @@ function submitDecisionPayload(item, { selectedOption, note }) {
   if (!queued) return;
 
   const { entry, nextActiveKey } = queued;
-  entry.timerId = setTimeout(() => commitDecision(entry), UNDO_WINDOW_MS);
+  entry.timerId = setTimeout(() => {
+    const idx = state.pendingUndos.indexOf(entry);
+    if (idx !== -1) state.pendingUndos.splice(idx, 1);
+    renderer.renderUndoBar();
+    refreshActiveViews();
+  }, UNDO_WINDOW_MS);
 
   animateQueueStep(() => {
     state.activeKey = nextActiveKey;
     if (hadWidePreview) quickLook.syncPreviewForDecision(store.getActiveDecision().item);
     renderer.renderAll();
   });
+  entry.commitPromise = commitDecision(entry);
 }
 
 function submitCurrentDecision() {
@@ -295,40 +300,43 @@ function submitCurrentDecision() {
   const draft = store.getDraft(item.key);
   submitDecisionPayload(item, { selectedOption: draft.selectedOption, note: draft.note });
 }
+const quickSendOption = (item, optionLabel) => { if (!state.isTransitioning && item && optionLabel) submitDecisionPayload(item, { selectedOption: optionLabel, note: store.getDraft(item.key).note }); };
 
-function quickSendOption(item, optionLabel) {
-  if (state.isTransitioning || !item || !optionLabel) return;
-  submitDecisionPayload(item, { selectedOption: optionLabel, note: store.getDraft(item.key).note });
-}
-
-function undoLatestDecision() {
+async function undoLatestDecision() {
   const entry = store.popLatestPendingUndo();
   if (!entry) return;
   clearTimeout(entry.timerId);
+  entry.undoneRequested = true;
   if (state.viewMode === 'overview') {
     quickLook.closePreview({ rerender: false });
     store.setViewMode('triage');
   }
-  renderer.renderAll();
+  try {
+    if (entry.commitPromise) await entry.commitPromise;
+    if (entry.deliveryId || entry.committed) {
+      await api.undoDecision({ deliveryId: entry.deliveryId || '', leadName: entry.item?.leadName || '', decisionId: entry.item?.decisionId || '', key: entry.key || '', reason: 'panel_user_undo' });
+    }
+    state.localInFlight.delete(entry.key);
+    await refreshActiveViews();
+    state.activeKey = entry.key;
+    renderer.renderAll();
+  } catch (err) {
+    bootRecovery.handleActionError('撤销失败', err);
+    await refreshActiveViews();
+  }
 }
 
 async function commitDecision(entry) {
-  store.beginCommitUndo(entry);
-  renderer.renderTopbar();
-  renderer.renderUndoBar();
-  if (state.viewMode === 'triage' && !store.getActiveDecision().item) renderer.renderEmptyState();
-
   try {
     const res = await api.submitDecision(entry);
-    if (res && typeof res.delivery === 'string' && res.delivery) {
-      store.setLocalInFlightDelivery(entry.key, res.delivery);
-      if (!$('inflight-popover').classList.contains('hidden')) renderer.renderInflightPopover();
-    }
-    setTimeout(() => {
-      fetchDecisions({ silent: true });
-      if (state.viewMode === 'overview') fetchOverview({ silent: true });
-    }, 1200);
+    entry.committed = true;
+    entry.deliveryId = res?.deliveryId || '';
+    if (typeof res?.undoUntilMs === 'number' && res.undoUntilMs > Date.now()) entry.expiresAt = res.undoUntilMs;
+    if (!entry.undoneRequested) await refreshActiveViews();
   } catch (err) {
+    const idx = state.pendingUndos.indexOf(entry);
+    if (idx !== -1) state.pendingUndos.splice(idx, 1);
+    clearTimeout(entry.timerId);
     store.rollbackCommitFailure(entry, `发送失败（${entry.item.title}）：${err.message || err}`);
     renderer.renderAll();
     if (bootRecovery.isUnauthorizedError(err)) bootRecovery.showReloadRequired();
@@ -336,13 +344,7 @@ async function commitDecision(entry) {
   }
 }
 
-window.addEventListener('pagehide', () => {
-  if (state.pendingUndos.length === 0) return;
-  for (const entry of state.pendingUndos.splice(0, state.pendingUndos.length)) {
-    clearTimeout(entry.timerId);
-    try { api.submitDecision(entry, { keepalive: true }).catch(() => {}); } catch { /* best-effort */ }
-  }
-});
+window.addEventListener('pagehide', () => { for (const e of state.pendingUndos.splice(0, state.pendingUndos.length)) clearTimeout(e.timerId); });
 
 async function snoozeCurrent(duration) {
   if (state.isTransitioning) return;
@@ -385,9 +387,7 @@ async function unsnoozeOne(key) {
     state.activeKey = key;
     if (state.viewMode === 'overview') store.setViewMode('triage');
     await refreshActiveViews();
-  } catch (err) {
-    bootRecovery.handleActionError('恢复失败', err);
-  }
+  } catch (err) { bootRecovery.handleActionError('恢复失败', err); }
 }
 
 async function releaseInFlight(key) {
@@ -396,9 +396,7 @@ async function releaseInFlight(key) {
     state.localInFlight.delete(key);
     state.activeKey = key;
     await refreshActiveViews();
-  } catch (err) {
-    bootRecovery.handleActionError('放回失败', err);
-  }
+  } catch (err) { bootRecovery.handleActionError('放回失败', err); }
 }
 
 function jumpToDecision(key) {

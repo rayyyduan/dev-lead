@@ -4,7 +4,7 @@
  */
 
 import {
-  escHtml, formatAuditEvent, formatHarnessBadge, formatHealthBadge, formatRelativeTime, stripMarkdownInline,
+  escHtml, formatAuditEvent, formatHarnessBadge, formatRelativeTime, stripMarkdownInline,
 } from './format.js';
 import { bindPluginSlotInteractions, renderOverviewPluginCardsHtml } from './render-plugin-slots.js';
 
@@ -17,49 +17,38 @@ const cleanPlainSummary = (preview) =>
 const stripSummaryExt = (name) =>
   String(name || '').endsWith('.summary.md') ? name.slice(0, -'.summary.md'.length) : String(name || '');
 
-function normalizeLegacyTasks(inst) {
-  if (Array.isArray(inst?.tasks)) return inst.tasks;
-  return (Array.isArray(inst?.inProgress) ? inst.inProgress : []).map((t, idx) => {
-    const badge = formatHealthBadge(t);
-    const shortTitle = String(t.shortTitle || '').trim();
-    const rawTitle = String(t.title || '').trim() || String(t.taskId || t.code || t.id || '');
-    const life = String(t.lifecycleState || 'running').trim().toLowerCase();
-    let [st, lbl, tone, det] = ['in_progress', '处理中', 'active', ''];
-    if (life === 'failed') [st, lbl, tone, det] = ['failed', '失败', 'danger', ''];
-    else if (life === 'cancelled') [st, lbl, tone, det] = ['cancelled', '已取消', 'muted', ''];
-    else if (badge.status === 'ready_to_collect' || life === 'awaiting_review') [st, lbl, tone, det] = ['needs_attention', '待确认', 'ready', '待验收'];
-    else if (badge.status === 'blocked') [st, lbl, tone, det] = ['needs_attention', '待确认', 'amber', badge.label || '等待前置'];
-    else if (life === 'waiting_decision') [st, lbl, tone, det] = ['needs_attention', '待确认', 'amber', '待拍板'];
-    else if (life === 'waiting_external') [st, lbl, tone, det] = ['needs_attention', '待确认', 'amber', '等外部回复'];
-    else if (life === 'captured' || life === 'queued') [st, lbl, tone, det] = ['todo', '未处理', 'muted', badge.status === 'next_ready' ? '可启动' : ''];
-    else if (badge.status === 'stalled') [st, lbl, tone, det] = ['needs_attention', '待确认', 'amber', badge.label || '疑似停滞'];
-    return {
-      id: t.id || t.taskId || `legacy-${idx}`, taskId: t.taskId || t.code || t.id || '',
-      title: shortTitle || rawTitle, fullTitle: shortTitle && rawTitle !== shortTitle ? rawTitle : null,
-      displayStatus: st, displayStatusLabel: lbl, displayStatusTone: tone, displayStatusDetail: det,
-      status: 'active', lifecycleState: life, updatedAtMs: typeof t.startedMs === 'number' ? t.startedMs : 0,
-      completedAtMs: null, modelTier: t.modelTier || null, sublines: Array.isArray(t.sublines) ? t.sublines : [],
-      summaryFile: badge.summaryFile || t.summaryPath || null, latestSummary: null, reports: [],
-    };
-  });
+const STATE_LABELS = Object.freeze({ needs_you: '待拍板', working: '进行中', waiting: '等待中', planned: '待办', done: '已完成', canceled: '已取消' });
+const STATE_TONES = Object.freeze({ needs_you: 'amber', working: 'active', waiting: 'amber', planned: 'muted', done: 'done', canceled: 'muted' });
+
+function resolveTaskState(task) {
+  const raw = String(task?.state || task?.displayStatus || 'working').trim().toLowerCase();
+  if (raw === 'cancelled') return 'canceled';
+  return Object.prototype.hasOwnProperty.call(STATE_LABELS, raw) ? raw : 'working';
+}
+
+function getTaskBadges(task) {
+  if (Array.isArray(task?.badges) && task.badges.length > 0) return task.badges;
+  const det = String(task?.displayStatusDetail || '').trim();
+  return det ? [{ kind: 'detail', label: det, tone: String(task?.displayStatusTone || 'muted') }] : [];
 }
 
 function getTaskPrimaryReportAction(task) {
   const latest = task?.latestSummary || null;
-  if (task?.displayStatusDetail === '待验收' && task?.summaryFile) return { path: task.summaryFile, label: '看简报', isReady: true };
+  const hasFresh = Boolean(task?.signals?.hasFreshSummary || task?.displayStatusDetail === '待核收' || task?.displayStatusDetail === '待验收');
+  if (hasFresh && task?.summaryFile) return { path: task.summaryFile, label: '看简报', isReady: true };
   if (latest?.reportFile) return { path: latest.reportFile, label: '看详报', isReady: false };
   if (latest?.file) return { path: `reports/${latest.file}`, label: '看简报', isReady: false };
-  return task?.summaryFile ? { path: task.summaryFile, label: '看简报', isReady: task?.displayStatusTone === 'ready' } : null;
+  return task?.summaryFile ? { path: task.summaryFile, label: '看简报', isReady: hasFresh } : null;
 }
 
 function formatTaskHeaderCounts(tasks, completedTaskCount) {
-  const c = { needs_attention: 0, in_progress: 0, todo: 0, failed: 0, done: 0, cancelled: 0 };
-  for (const t of tasks) if (Object.prototype.hasOwnProperty.call(c, t.displayStatus)) c[t.displayStatus] += 1;
+  const c = { needs_you: 0, working: 0, waiting: 0, planned: 0, done: 0, canceled: 0 };
+  for (const t of tasks) c[resolveTaskState(t)] += 1;
   const doneTotal = typeof completedTaskCount === 'number' && completedTaskCount >= 0 ? completedTaskCount : c.done;
   return [
-    c.needs_attention > 0 && `${c.needs_attention} 待确认`, c.in_progress > 0 && `${c.in_progress} 处理中`,
-    c.todo > 0 && `${c.todo} 未处理`, c.failed > 0 && `${c.failed} 失败`,
-    doneTotal > 0 && `${doneTotal} 已完成`, c.cancelled > 0 && `${c.cancelled} 已取消`,
+    c.needs_you > 0 && `${c.needs_you} 待拍板`, c.working > 0 && `${c.working} 进行中`,
+    c.waiting > 0 && `${c.waiting} 等待中`, c.planned > 0 && `${c.planned} 待办`,
+    doneTotal > 0 && `${doneTotal} 已完成`, c.canceled > 0 && `${c.canceled} 已取消`,
   ].filter(Boolean).join(' · ');
 }
 
@@ -169,7 +158,7 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
   }
 
   function renderTasksSection(inst, nowMs) {
-    const tasks = normalizeLegacyTasks(inst);
+    const tasks = Array.isArray(inst?.tasks) ? inst.tasks : [];
     if (tasks.length === 0) return null;
 
     const taskSec = mkEl('div', 'ov-section');
@@ -184,7 +173,8 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
     let dividerInserted = false;
 
     for (const task of tasks) {
-      const isDoneGroup = task.displayStatus === 'done' || task.displayStatus === 'cancelled';
+      const taskState = resolveTaskState(task);
+      const isDoneGroup = taskState === 'done' || taskState === 'canceled';
       if (!isDoneGroup) seenActive = true;
       else if (seenActive && !dividerInserted) {
         const divLi = mkEl('li', 'ov-task-divider');
@@ -200,17 +190,17 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       const title = String(task.title || '').trim() || String(task.taskId || '');
       const hasDetails = Boolean((fullTitle && fullTitle !== title) || sublines.length > 0 || task.latestSummary || reports.length > 1);
       const isExpanded = hasDetails && state.expandedTasks.has(taskKey);
-      const tone = String(task.displayStatusTone || 'muted');
-      const statusDetail = String(task.displayStatusDetail || '').trim();
-
-      const rowCls = [
-        'ov-task-row', `is-tone-${tone}`,
-        task.displayStatus === 'needs_attention' ? `is-attention-${tone === 'ready' ? 'ready' : 'amber'}` : '',
-        task.displayStatus === 'failed' ? 'is-attention-danger' : '',
-        isDoneGroup ? 'is-done' : '', isExpanded ? 'is-expanded' : '',
-      ].filter(Boolean).join(' ');
+      const stateLabel = String(task.stateLabel || task.displayStatusLabel || STATE_LABELS[taskState] || '进行中');
+      const tone = String(task.stateTone || task.displayStatusTone || STATE_TONES[taskState] || 'muted');
+      const badges = getTaskBadges(task);
+      const attentionCls = taskState === 'needs_you' ? 'is-attention-amber'
+        : badges.some((b) => b.tone === 'danger') ? 'is-attention-danger'
+          : badges.some((b) => b.tone === 'ready') ? 'is-attention-ready'
+            : badges.some((b) => b.tone === 'amber') ? 'is-attention-amber' : '';
+      const rowCls = ['ov-task-row', `is-tone-${tone}`, attentionCls, isDoneGroup ? 'is-done' : '', isExpanded ? 'is-expanded' : ''].filter(Boolean).join(' ');
       const li = mkEl('li', rowCls);
-      li.dataset.displayStatus = String(task.displayStatus || '');
+      li.dataset.state = taskState;
+      li.dataset.displayStatus = String(task.displayStatus || taskState);
 
       const line = mkEl('div', 'ov-task-line');
       const toggleEl = hasDetails ? mkEl('button', 'ov-task-toggle') : mkEl('div', 'ov-task-toggle is-static');
@@ -222,11 +212,13 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       if (fullTitle) toggleEl.title = fullTitle;
 
       const chevHtml = hasDetails ? CHEV_SVG : '<span class="ov-task-chev-spacer" aria-hidden="true"></span>';
-      const detailHtml = statusDetail ? `<span class="ov-status-detail is-${escHtml(tone)}">${escHtml(statusDetail)}</span>` : '';
+      const badgesHtml = badges
+        .map((b) => `<span class="ov-status-detail is-${escHtml(b.tone || 'muted')}">${escHtml(b.label)}</span>`)
+        .join('');
       const flashHtml = task.modelTier === 'flash' ? '<span class="ov-tag-flash">flash</span>' : '';
       toggleEl.innerHTML =
-        `${chevHtml}<span class="ov-status-pill is-${escHtml(tone)}">${escHtml(String(task.displayStatusLabel || '处理中'))}</span>` +
-        `<span class="ov-task-title">${escHtml(title)}</span>${detailHtml}${flashHtml}`;
+        `${chevHtml}<span class="ov-status-pill is-${escHtml(tone)}">${escHtml(stateLabel)}</span>` +
+        `<span class="ov-task-title">${escHtml(title)}</span>${badgesHtml}${flashHtml}`;
       line.appendChild(toggleEl);
 
       const right = mkEl('div', 'ov-task-right');
@@ -386,7 +378,7 @@ export function createOverviewRenderer({ $, store, isInHost = false, callbacks }
       }
       healthSummaryEl.textContent = '';
       const pills = [
-        ready > 0 && { cls: 'is-ready', text: `${ready} 待验收` },
+        ready > 0 && { cls: 'is-ready', text: `${ready} 待核收` },
         stalled > 0 && { cls: 'is-amber', text: `${stalled} 疑似停滞` },
         nextReady > 0 && { cls: 'is-accent', text: `${nextReady} 可启动` },
       ].filter(Boolean);

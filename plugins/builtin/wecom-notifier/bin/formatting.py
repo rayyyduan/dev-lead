@@ -213,12 +213,15 @@ def format_single_event(ev: dict[str, Any]) -> list[str]:
     p = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
     title = strip_katex(str(p.get("title") or p.get("message") or p.get("summary") or ev_type).strip())
 
-    if ev_type == "decision_created":
+    if ev_type in ("decision_created", "decision_superseded"):
         dec_id = strip_katex(str(p.get("decisionId") or p.get("decision_id") or "").strip())
         issue_id = strip_katex(str(p.get("issueId") or "").strip())
+        ver = _safe_version(p.get("version"), default=1)
         id_part = f" {dec_id}" if dec_id else ""
+        ver_part = f" (v{ver})" if ver > 1 else ""
         issue_part = f"（#{issue_id}）" if issue_id else ""
-        lines = [f"- **[{lead}]{id_part}** {title}{issue_part}"]
+        prefix_tag = "更新" if ev_type == "decision_superseded" else ""
+        lines = [f"- **[{lead}]{prefix_tag}{id_part}{ver_part}** {title}{issue_part}"]
         summary = strip_katex(str(p.get("summary") or p.get("body") or "").strip())
         if summary and summary != title:
             first_line = summary.splitlines()[0].strip()[:140]
@@ -255,7 +258,7 @@ def format_events_markdown(
             max_bytes=max_bytes,
         )
 
-    has_decision = any(str(e.get("eventType") or "") == "decision_created" for e in events)
+    has_decision = any(str(e.get("eventType") or "") in ("decision_created", "decision_superseded") for e in events)
     if len(events) == 1 and has_decision:
         lead = strip_katex(str(events[0].get("leadName") or "_global").strip()) or "_global"
         lines = [f"### dev-lead 待拍板提醒（{lead}）"]
@@ -271,7 +274,7 @@ def format_events_markdown(
             (
                 str((e.get("payload") or {}).get("decisionId") or "").strip()
                 for e in events
-                if e.get("eventType") == "decision_created"
+                if e.get("eventType") in ("decision_created", "decision_superseded")
             ),
             "",
         )
@@ -279,3 +282,108 @@ def format_events_markdown(
         lines.append(f"> 提示：可在决策面板拍板，或在企微直接回复「拍板 {hint_id} A」。")
 
     return truncate_utf8("\n".join(lines), max_bytes=max_bytes)
+
+
+_CARD_EVENT_KEY_RE = re.compile(r"^(?:dec|decision):[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:v\d+:(.+)$", re.IGNORECASE)
+_VER_STR_RE = re.compile(r"^v?(\d+)$", re.IGNORECASE)
+
+
+def _safe_version(raw: Any, default: int = 1) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    if isinstance(raw, int):
+        return raw if raw >= 1 else default
+    if isinstance(raw, str):
+        m = _VER_STR_RE.match(raw.strip())
+        if m:
+            val = int(m.group(1))
+            return val if val >= 1 else default
+    return default
+
+
+def _unwrap_card_option_key(raw: str) -> str:
+    opt = str(raw or "").strip()
+    while (m := _CARD_EVENT_KEY_RE.match(opt)):
+        opt = m.group(1).strip()
+    return opt
+
+
+def encode_decision_card_event_key(lead_name: str, decision_id: str, option_key: str, *, version: Any = 1) -> str:
+    """Encode `(lead_name, decision_id, version, option_key)` into a versioned WeCom card `event_key`."""
+    lead = str(lead_name or "").strip()
+    dec_id = str(decision_id or "").strip()
+    opt = _unwrap_card_option_key(option_key)
+    ver = _safe_version(version, default=1)
+    return f"dec:{lead}:{dec_id}:v{ver}:{opt}"
+
+
+def build_decision_card_payload(ev: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a versioned WeCom interactive decision card payload embedding `v<n>` in `event_key` and `task_id`."""
+    p = ev.get("payload") if isinstance(ev.get("payload"), dict) else ev
+    lead = str(ev.get("leadName") or p.get("leadName") or p.get("lead_name") or "").strip()
+    dec_id = str(p.get("decisionId") or p.get("decision_id") or "").strip()
+    if not dec_id:
+        return None
+    ver = _safe_version(p.get("version"), default=1)
+    title = strip_katex(str(p.get("title") or dec_id).strip())
+    body = strip_katex(str(p.get("body") or p.get("summary") or "").strip())
+    raw_opts = p.get("options") if isinstance(p.get("options"), list) else []
+    buttons: list[dict[str, Any]] = []
+    for idx, opt in enumerate(raw_opts[:4]):
+        if isinstance(opt, dict):
+            key = str(opt.get("key") or opt.get("id") or chr(65 + idx)).strip()
+            label = strip_katex(str(opt.get("label") or opt.get("title") or key).strip())
+            rec = bool(opt.get("recommended"))
+        else:
+            key = chr(65 + idx)
+            label = strip_katex(str(opt or "").strip())
+            rec = False
+        if not label:
+            continue
+        buttons.append({
+            "key": key,
+            "text": f"{label}（推荐）" if rec else label,
+            "label": label,
+            "recommended": rec,
+            "version": ver,
+            "event_key": encode_decision_card_event_key(lead, dec_id, key, version=ver),
+        })
+    return {
+        "card_type": "button_interaction",
+        "task_id": f"dec:{lead}:{dec_id}:v{ver}",
+        "decision_id": dec_id,
+        "lead_name": lead,
+        "decision_version": ver,
+        "title": title,
+        "body": body,
+        "buttons": buttons,
+    }
+
+
+def stamp_card_decision_version(card: dict[str, Any]) -> dict[str, Any]:
+    """Ensure any outbound decision card stamps `v<n>` onto `task_id` and each button `event_key`."""
+    out = dict(card)
+    lead = str(out.get("lead_name") or out.get("leadName") or "").strip()
+    dec_id = str(out.get("decision_id") or out.get("decisionId") or "").strip()
+    raw_ver = out.get("decision_version") if "decision_version" in out else out.get("version")
+    if not dec_id or raw_ver is None:
+        return out
+    ver = _safe_version(raw_ver, default=1)
+    out["decision_version"] = ver
+    cur_tid = str(out.get("task_id") or "").strip()
+    if lead and (not cur_tid or re.match(r"^(?:dec|decision):[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:v\d+$", cur_tid, re.IGNORECASE)):
+        out["task_id"] = f"dec:{lead}:{dec_id}:v{ver}"
+    if isinstance(out.get("buttons"), list):
+        stamped: list[dict[str, Any]] = []
+        for idx, btn in enumerate(out["buttons"]):
+            if not isinstance(btn, dict):
+                continue
+            item = dict(btn)
+            ek = str(item.get("event_key") or "").strip()
+            if lead and (not ek or f":v{ver}:" not in ek):
+                opt_key = _unwrap_card_option_key(str(item.get("key") or ek or chr(65 + idx))) or chr(65 + idx)
+                item["event_key"] = encode_decision_card_event_key(lead, dec_id, opt_key, version=ver)
+            item["version"] = ver
+            stamped.append(item)
+        out["buttons"] = stamped
+    return out

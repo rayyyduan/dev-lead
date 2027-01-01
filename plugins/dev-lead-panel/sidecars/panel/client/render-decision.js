@@ -295,6 +295,24 @@ export function createDecisionRenderer({ $, store, api, isInHost, callbacks }) {
       harnessSlot.classList.toggle('hidden', !hHtml);
     }
 
+    const taskSlot = $('meta-task-slot');
+    if (taskSlot) {
+      const boundTaskId = String(item.taskId || '').trim();
+      const boundTaskCode = String(item.taskCode || '').trim();
+      const boundTaskTitle = String(item.taskTitle || '').trim();
+      if (boundTaskId) {
+        const codePart = boundTaskCode || boundTaskId;
+        const label = boundTaskTitle && boundTaskTitle !== codePart ? `${codePart} · ${boundTaskTitle}` : codePart;
+        taskSlot.textContent = label;
+        taskSlot.title = `关联任务：${label}`;
+        taskSlot.classList.remove('hidden');
+      } else {
+        taskSlot.textContent = '';
+        taskSlot.title = '';
+        taskSlot.classList.add('hidden');
+      }
+    }
+
     const issueSlot = $('meta-issue-slot');
     issueSlot.textContent = '';
     if (item.issue && item.issue.id) {

@@ -19,6 +19,8 @@ from .schema import (
     ms_to_local_minute,
     resolve_home,
 )
+from .task_state import normalize_task_state, resolve_row_state
+from .task_titles import TASK_STATE_META
 
 
 def _loads_list(raw: str | None) -> list[Any]:
@@ -44,8 +46,10 @@ def _format_decision_lines(dec: dict[str, Any]) -> list[str]:
         issue_tag = f" [{issue_id}]({issue_url})"
     elif issue_id:
         issue_tag = f" `{issue_id}`"
+    btid = str(dec.get("task_id") or "").strip()
+    task_tag = f" `task:{btid}`" if btid else ""
 
-    head = f"- **{dec_id} · {title}**{issue_tag}{since_tag}" if dec_id else f"- **{title}**{issue_tag}{since_tag}"
+    head = f"- **{dec_id} · {title}**{task_tag}{issue_tag}{since_tag}" if dec_id else f"- **{title}**{task_tag}{issue_tag}{since_tag}"
     lines = [head]
 
     body_lines = dec.get("body_lines") or []
@@ -93,7 +97,19 @@ def _format_task_lines(task: dict[str, Any]) -> list[str]:
     else:
         parts.append(title or str(task.get("id") or "未命名任务"))
 
-    meta: list[str] = []
+    state = normalize_task_state(
+        task.get("state"),
+        lifecycle_state=task.get("lifecycle_state"),
+        status=task.get("status"),
+        queued=task.get("queued"),
+    )
+    state_label = TASK_STATE_META.get(state, (state, "", 9))[0]
+    ver = int(task.get("version") or 1)
+    state_note = str(task.get("state_note") or "").strip()
+
+    meta: list[str] = [f"`{state}`({state_label}·v{ver})"]
+    if state_note:
+        meta.append(state_note)
     if task.get("ext_ref"):
         meta.append(f"`{task['ext_ref']}`")
     if task.get("agent_id"):
@@ -102,8 +118,6 @@ def _format_task_lines(task: dict[str, Any]) -> list[str]:
     deps = task.get("depends_on") or []
     if deps:
         meta.append(f"`after:{', '.join(str(d) for d in deps)}`")
-    if task.get("queued"):
-        meta.append("排期中")
     started_at_ms = task.get("started_at_ms")
     if isinstance(started_at_ms, int) and started_at_ms > 0:
         meta.append(f"`started:{ms_to_local_minute(started_at_ms)}`")
@@ -223,6 +237,9 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
             "id": r["id"],
             "code": r["code"],
             "title": r["title"],
+            "state": resolve_row_state(r),
+            "state_note": str(r["state_note"] or "") if "state_note" in r.keys() else "",
+            "version": int(r["version"] or 1) if "version" in r.keys() else 1,
             "ext_ref": r["ext_ref"],
             "agent_id": r["agent_id"],
             "model_tier": r["model_tier"],
@@ -243,6 +260,7 @@ def render_state_md(conn: sqlite3.Connection, home: str | Path, instance_name: s
         {
             "id": r["id"],
             "decision_id": r["decision_id"],
+            "task_id": str(r["task_id"] or "") if "task_id" in r.keys() else "",
             "title": r["title"],
             "body": r["body"],
             "body_lines": _loads_list(r["body_lines_json"]),

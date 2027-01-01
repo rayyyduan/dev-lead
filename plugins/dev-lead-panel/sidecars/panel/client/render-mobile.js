@@ -24,6 +24,15 @@ export {
   submitWithIdempotentRetry,
 } from './mobile-model.js';
 
+const MOBILE_STATE_LABELS = Object.freeze({
+  needs_you: '待拍板',
+  working: '进行中',
+  waiting: '等待中',
+  planned: '待办',
+  done: '已完成',
+  canceled: '已取消',
+});
+
 export function createMobileRenderer({ $, store, callbacks }) {
   const { state } = store;
 
@@ -101,6 +110,11 @@ export function createMobileRenderer({ $, store, callbacks }) {
         ? item.options
         : [{ key: 'A', label: '同意按默认方案继续', detail: '', recommended: true }];
 
+      const codePart = String(item.taskCode || item.taskId || '').trim();
+      const titlePart = String(item.taskTitle || '').trim();
+      const boundTaskLabel = item.taskId
+        ? (titlePart && titlePart !== codePart ? `${codePart} · ${titlePart}` : codePart)
+        : '';
       const card = document.createElement('article');
       card.className = 'mobile-card';
       card.dataset.decisionKey = item.key;
@@ -109,6 +123,7 @@ export function createMobileRenderer({ $, store, callbacks }) {
           <span class="mobile-card-meta-left">
             <span class="mobile-lead-pill">${escHtml(item.leadName)}</span>
             <span class="mobile-code-mono">${escHtml(item.decisionId)}</span>
+            ${boundTaskLabel ? `<span class="mobile-code-mono">${escHtml(boundTaskLabel)}</span>` : ''}
           </span>
           <span class="num">${escHtml(wait.label)}</span>
         </div>
@@ -267,9 +282,11 @@ export function createMobileRenderer({ $, store, callbacks }) {
           const row = document.createElement('div');
           row.className = 'mobile-mini-task-row';
           const label = String(t.shortTitle || '').trim() || String(t.title || '').trim();
+          const stKey = String(t.state || '').toLowerCase();
+          const stText = t.stateLabel || MOBILE_STATE_LABELS[stKey] || t.displayStatusLabel || t.lifecycleState || t.healthStatus || '进行中';
           row.innerHTML = `
             <span class="mobile-mini-task-title" title="${escHtml(t.title || label)}">${escHtml(t.code ? `${t.code} · ${label}` : label)}</span>
-            <span class="mobile-status-pill is-muted">${escHtml(t.lifecycleState || t.healthStatus || 'active')}</span>
+            <span class="mobile-status-pill is-muted">${escHtml(stText)}</span>
           `;
           gEl.appendChild(row);
         }

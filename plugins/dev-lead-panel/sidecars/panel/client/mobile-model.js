@@ -146,15 +146,21 @@ export function collectMobileFourZones({
 
     for (const task of tasks) {
       const life = String(task.lifecycleState || '').toLowerCase();
-      const obs = String(task.healthObservation || '').toLowerCase();
+      const sig = task.signals && typeof task.signals === 'object' ? task.signals : {};
+      const obs = String(sig.runHealth || task.runHealth || task.healthObservation || '').toLowerCase();
       const healthSt = String(task.healthStatus || '').toLowerCase();
+      const latestRunSt = String(sig.latestRunStatus || '').toLowerCase();
+      const consecErr = Number(sig.consecutiveErrors ?? task.consecutiveErrors ?? 0);
+      const isStalled = Boolean(sig.isStalled || task.isStalled || healthSt === 'stalled');
+      const hasFreshSummary = Boolean(sig.hasFreshSummary || task.hasFreshSummary || healthSt === 'ready_to_collect');
       const enriched = { ...task, leadName: inst.name };
 
-      if (life === 'failed' || obs === 'overdue' || obs === 'unreachable' || healthSt === 'stalled') {
+      if (life === 'failed' || latestRunSt === 'failed' || consecErr >= 2 || obs === 'overdue' || obs === 'unreachable' || isStalled) {
         let reason = String(task.lastError || '').trim();
         if (!reason) {
-          if (life === 'failed') reason = '任务执行失败，需排查日志';
+          if (life === 'failed' || latestRunSt === 'failed') reason = '任务执行失败，需排查日志';
           else if (obs === 'unreachable') reason = '连续出错且无法触达子代理';
+          else if (consecErr >= 2) reason = `已连续失败 ${consecErr} 次，建议换思路排查`;
           else {
             const elapsed = formatElapsedCompact(task.elapsedMs);
             reason = elapsed ? `已运行 ${elapsed} 无进展，疑似停滞` : '超过预期检查点仍无进展';
@@ -162,17 +168,18 @@ export function collectMobileFourZones({
         }
         exceptions.push({
           ...enriched,
-          exceptionKind: life === 'failed' ? 'failed' : (obs === 'unreachable' ? 'unreachable' : 'overdue'),
+          exceptionKind: (life === 'failed' || latestRunSt === 'failed' || consecErr >= 2) ? 'failed' : (obs === 'unreachable' ? 'unreachable' : 'overdue'),
           exceptionReason: reason,
         });
-      } else if (life === 'awaiting_review' || healthSt === 'ready_to_collect') {
-        const reportFile = task.readySummaryFile
-          ? task.readySummaryFile.replace(/\.summary\.md$/i, '.md')
+      } else if (life === 'awaiting_review' || hasFreshSummary || (latestRunSt === 'succeeded' && String(task.verificationLevel || '').toUpperCase() !== 'ACCEPTED')) {
+        const readyFile = sig.readySummaryFile || task.readySummaryFile || '';
+        const reportFile = readyFile
+          ? readyFile.replace(/\.summary\.md$/i, '.md')
           : (task.summaryPath || '');
         awaitingReview.push({
           ...enriched,
           verificationBadge: formatVerificationBadge(task.verificationLevel),
-          previewSummaryFile: task.readySummaryFile || task.summaryPath || '',
+          previewSummaryFile: readyFile || task.summaryPath || '',
           previewReportFile: reportFile,
         });
       }

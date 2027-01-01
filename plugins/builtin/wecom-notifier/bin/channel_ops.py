@@ -11,7 +11,7 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
-from formatting import DEFAULT_MAX_BYTES, HARD_MAX_BYTES, format_channel_message
+from formatting import DEFAULT_MAX_BYTES, HARD_MAX_BYTES, format_channel_message, stamp_card_decision_version
 from ipc import (
     DEFAULT_TIMEOUT_SEC, IpcError, get_ipc_json, is_wecom_disabled_by_env, load_wecom_config,
     post_ipc_json, post_wecom_report, probe_wecom_ipc_config, redact_secret, resolve_config_path, resolve_ipc_url,
@@ -127,10 +127,12 @@ def _extract_sender_id(req: dict[str, Any], payload: dict[str, Any]) -> str:
     return ""
 
 
-def _extract_content(raw_content: Any, *, max_bytes: int) -> tuple[str, list[dict[str, Any]]]:
+def _extract_content(raw_content: Any, *, max_bytes: int) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None]:
     markdown = format_channel_message(raw_content, max_bytes=max_bytes)
     attachments = [i for i in raw_content["attachments"] if isinstance(i, dict)] if isinstance(raw_content, dict) and isinstance(raw_content.get("attachments"), list) else []
-    return markdown, attachments
+    raw_card = raw_content.get("card") if isinstance(raw_content, dict) and isinstance(raw_content.get("card"), dict) else None
+    card = stamp_card_decision_version(raw_card) if raw_card is not None else None
+    return markdown, attachments, card
 
 
 def _is_legacy_route_missing(exc: IpcError, *, has_text: bool) -> bool:
@@ -236,10 +238,10 @@ def handle_channel_send(req: dict[str, Any], config: dict[str, Any], payload: di
         chat_id = _extract_chat_id(req, payload)
         if not chat_id:
             return _fail_response("INVALID_DESTINATION", "channel.send 必须提供非空 chat_id。", secret=ipc_token)
-        markdown, attachments = _extract_content(raw_content, max_bytes=max_bytes)
-        if not markdown and not attachments:
+        markdown, attachments, card = _extract_content(raw_content, max_bytes=max_bytes)
+        if not markdown and not attachments and card is None:
             return _fail_response("EMPTY_CONTENT", "channel.send 缺少可投递的消息正文。", secret=ipc_token)
-        ipc_body = {"chat_id": chat_id, "content": {"text": markdown, "attachments": attachments}}
+        ipc_body = {"chat_id": chat_id, "content": {"text": markdown, "attachments": attachments, **({"card": card} if card is not None else {})}}
         fallback, dedupe_key = "", ""
         try:
             http_status, ipc_resp = post_ipc_json(ipc_url, "/v1/channels/send", ipc_token, ipc_body, timeout_sec=timeout_sec)
@@ -282,10 +284,10 @@ def handle_channel_reply(req: dict[str, Any], config: dict[str, Any], payload: d
             if done:
                 return handle_channel_send(req, config, payload)
             return _fail_response("INVALID_MESSAGE_ID", "channel.reply(done=false) 缺少有效的 inbound_message_id。", secret=ipc_token)
-        markdown, attachments = _extract_content(raw_content, max_bytes=max_bytes)
-        if not markdown and not attachments:
+        markdown, attachments, card = _extract_content(raw_content, max_bytes=max_bytes)
+        if not markdown and not attachments and card is None:
             return _fail_response("EMPTY_CONTENT", "channel.reply 缺少可投递的消息正文。", secret=ipc_token)
-        ipc_body = {"chat_id": chat_id, "inbound_message_id": inbound_id, "content": {"text": markdown, "attachments": attachments}, "done": done}
+        ipc_body = {"chat_id": chat_id, "inbound_message_id": inbound_id, "content": {"text": markdown, "attachments": attachments, **({"card": card} if card is not None else {})}, "done": done}
         fallback, dedupe_key = "", ""
         try:
             http_status, ipc_resp = post_ipc_json(ipc_url, "/v1/channels/reply", ipc_token, ipc_body, timeout_sec=timeout_sec)
@@ -326,7 +328,7 @@ def handle_channel_update(req: dict[str, Any], config: dict[str, Any], payload: 
         outbound_id = _extract_outbound_message_id(req, payload)
         if not outbound_id:
             return _fail_response("INVALID_MESSAGE_ID", "channel.update 缺少有效的 outbound_message_id。", secret=ipc_token)
-        markdown, attachments = _extract_content(raw_content, max_bytes=max_bytes)
+        markdown, attachments, _ = _extract_content(raw_content, max_bytes=max_bytes)
         if not markdown and not attachments:
             return _fail_response("EMPTY_CONTENT", "channel.update 缺少可投递的消息正文。", secret=ipc_token)
         ipc_body = {"chat_id": chat_id, "outbound_message_id": outbound_id, "content": {"text": markdown, "attachments": attachments}, "done": done}

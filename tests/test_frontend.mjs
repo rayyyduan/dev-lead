@@ -1861,7 +1861,11 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
     const openedReports = [];
     const prevDoc = globalThis.document;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
     globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
     try {
       const store = createPanelStore({ isInHost: false });
       store.setViewMode('overview');
@@ -1881,10 +1885,18 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 taskId: 'T17',
                 title: '侧栏面板白屏修复',
                 fullTitle: '排查并修复 Dev Lead 侧栏面板主体白屏问题',
-                displayStatus: 'needs_attention',
-                displayStatusLabel: '待确认',
-                displayStatusTone: 'ready',
-                displayStatusDetail: '待验收',
+                state: 'working',
+                stateLabel: '进行中',
+                stateTone: 'active',
+                stateNote: '',
+                version: 2,
+                pendingDecisionId: null,
+                signals: { hasFreshSummary: true, blockingDeps: [], isStalled: false, runHealth: 'observed_running', readySummaryFile: 'reports/T17-review.summary.md' },
+                badges: [{ kind: 'ready_to_collect', label: '待核收', tone: 'ready' }],
+                displayStatus: 'working',
+                displayStatusLabel: '进行中',
+                displayStatusTone: 'active',
+                displayStatusDetail: '待核收',
                 status: 'active',
                 lifecycleState: 'running',
                 updatedAtMs: now - 60_000,
@@ -1921,12 +1933,20 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 taskId: 'T21',
                 title: '总览重构为任务状态清单',
                 fullTitle: null,
-                displayStatus: 'in_progress',
-                displayStatusLabel: '处理中',
-                displayStatusTone: 'active',
-                displayStatusDetail: '',
+                state: 'needs_you',
+                stateLabel: '待拍板',
+                stateTone: 'amber',
+                stateNote: '',
+                version: 3,
+                pendingDecisionId: 'P1',
+                signals: { hasFreshSummary: false, blockingDeps: [], isStalled: false, runHealth: 'idle' },
+                badges: [{ kind: 'pending_decision', label: '拍板 P1', tone: 'amber' }],
+                displayStatus: 'needs_you',
+                displayStatusLabel: '待拍板',
+                displayStatusTone: 'amber',
+                displayStatusDetail: '拍板 P1',
                 status: 'active',
-                lifecycleState: 'running',
+                lifecycleState: 'waiting_decision',
                 updatedAtMs: now - 120_000,
                 completedAtMs: null,
                 modelTier: 'flash',
@@ -1940,8 +1960,16 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 taskId: 'T22',
                 title: '清理旧版配置迁移',
                 fullTitle: null,
-                displayStatus: 'todo',
-                displayStatusLabel: '未处理',
+                state: 'planned',
+                stateLabel: '待办',
+                stateTone: 'muted',
+                stateNote: '',
+                version: 1,
+                pendingDecisionId: null,
+                signals: { hasFreshSummary: false, blockingDeps: [], isStalled: false, runHealth: 'idle' },
+                badges: [],
+                displayStatus: 'planned',
+                displayStatusLabel: '待办',
                 displayStatusTone: 'muted',
                 displayStatusDetail: '',
                 status: 'active',
@@ -1959,6 +1987,14 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
                 taskId: 'T18',
                 title: '企微群聊自动回传原群',
                 fullTitle: null,
+                state: 'done',
+                stateLabel: '已完成',
+                stateTone: 'done',
+                stateNote: '',
+                version: 2,
+                pendingDecisionId: null,
+                signals: {},
+                badges: [],
                 displayStatus: 'done',
                 displayStatusLabel: '已完成',
                 displayStatusTone: 'done',
@@ -2028,10 +2064,10 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       // P2-1: Topbar overview-meta uses 在途 (not 处理中) so total active count never conflicts with 6-state 处理中
       assert.equal(domMap.get('overview-meta').textContent, '3 在途 · 12 已完成');
 
-      // Section header shows unified 任务 + concise non-zero counts (no 0 counts, no standalone 最新简报)
+      // Section header shows unified 任务 + authoritative 6-state non-zero counts
       const secCounts = walkElements(scrollEl, (el) => el.classList.contains('ov-section-counts'));
       assert.equal(secCounts.length, 1);
-      assert.equal(secCounts[0].textContent, '1 待确认 · 1 处理中 · 1 未处理 · 12 已完成');
+      assert.equal(secCounts[0].textContent, '1 待拍板 · 1 进行中 · 1 待办 · 12 已完成');
 
       // Active vs done divider rendered between active tasks and completed tasks
       const dividers = walkElements(scrollEl, (el) => el.classList.contains('ov-task-divider'));
@@ -2039,20 +2075,21 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
 
       const taskRows = walkElements(scrollEl, (el) => el.classList.contains('ov-task-row'));
       assert.equal(taskRows.length, 4);
-      assert.equal(taskRows[0].dataset.displayStatus, 'needs_attention');
-      assert.equal(taskRows[1].dataset.displayStatus, 'in_progress');
-      assert.equal(taskRows[2].dataset.displayStatus, 'todo');
-      assert.equal(taskRows[3].dataset.displayStatus, 'done');
+      assert.equal(taskRows[0].dataset.state, 'working');
+      assert.equal(taskRows[1].dataset.state, 'needs_you');
+      assert.equal(taskRows[2].dataset.state, 'planned');
+      assert.equal(taskRows[3].dataset.state, 'done');
       assert.equal(taskRows[3].classList.contains('is-done'), true);
 
-      // Verify status pills & titles rendered cleanly
+      // Verify 6-state pills, light badges & titles rendered cleanly
       const t17Toggle = walkElements(taskRows[0], (el) => el.classList.contains('ov-task-toggle'))[0];
-      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-pill is-ready">待确认</span>'));
+      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-pill is-active">进行中</span>'));
       assert.ok(t17Toggle.innerHTML.includes('class="ov-task-title">侧栏面板白屏修复</span>'));
-      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-detail is-ready">待验收</span>'));
+      assert.ok(t17Toggle.innerHTML.includes('class="ov-status-detail is-ready">待核收</span>'));
 
       const t21Toggle = walkElements(taskRows[1], (el) => el.classList.contains('ov-task-toggle'))[0];
-      assert.ok(t21Toggle.innerHTML.includes('class="ov-status-pill is-active">处理中</span>'));
+      assert.ok(t21Toggle.innerHTML.includes('class="ov-status-pill is-amber">待拍板</span>'));
+      assert.ok(t21Toggle.innerHTML.includes('class="ov-status-detail is-amber">拍板 P1</span>'));
       assert.ok(t21Toggle.innerHTML.includes('ov-tag-flash'));
 
       // Primary report button opens summary for ready_to_collect and full report for done task
@@ -2093,10 +2130,12 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       assert.ok(expandedOrphans[0].innerHTML.includes('class="ov-summary-teaser">独立报告：code_block 详情</span>'));
     } finally {
       globalThis.document = prevDoc;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
     }
   });
 
-  test('renderOverview falls back cleanly for legacy snapshots without inst.tasks', () => {
+  test('renderOverview consumes server 6-state directly (no legacy normalizeLegacyTasks) and renderDecisionLetter shows bound task tag', () => {
     const domIds = [
       'app', 'boot-state', 'scope-label', 'scope-update-dot', 'scope-btn', 'tab-triage', 'tab-overview',
       'triage-tab-badge', 'overview-tab-badge', 'overview-alert-dot', 'topbar-plugin-badges',
@@ -2105,10 +2144,17 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       'queue-strip', 'queue-pos', 'queue-progress-fill', 'btn-prev', 'btn-next', 'workspace',
       'triage-view', 'overview-view', 'overview-meta', 'overview-health-summary', 'overview-scroll',
       'empty-state', 'empty-title', 'empty-sub', 'empty-actions', 'mobile-view', 'wide-quicklook',
+      'meta-lead', 'meta-harness-slot', 'meta-task-slot', 'meta-sep', 'meta-issue-slot', 'meta-wait',
+      'decision-plugin-meta', 'decision-title', 'decision-body-wrap', 'decision-body', 'btn-expand',
+      'evidence-row', 'option-row', 'composer-input', 'btn-send',
     ];
     const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
     const prevDoc = globalThis.document;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
     globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
     try {
       const store = createPanelStore({ isInHost: false });
       store.setViewMode('overview');
@@ -2118,38 +2164,21 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
         totalMonitors: 0,
         instances: [
           {
-            name: 'legacy-lead',
-            inProgress: [
-              { taskId: 'T1', title: '旧快照运行中任务', healthStatus: 'active' },
-              { taskId: 'T2', title: '旧快照待验收任务', lifecycleState: 'awaiting_review', healthStatus: 'stalled' },
-              { taskId: 'T3', title: '旧快照待拍板任务', lifecycleState: 'waiting_decision', healthStatus: 'next_ready' },
-              { taskId: 'T4', title: '旧快照排队任务', lifecycleState: 'queued', healthStatus: 'stalled' },
-            ],
-            recentSummaries: [],
-            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
-          },
-          {
-            name: 'empty-detail-guard',
+            name: 'six-state-lead',
             tasks: [
+              { id: 't1', taskId: 'T1', title: '待拍板任务', state: 'needs_you', stateLabel: '待拍板', stateTone: 'amber', badges: [{ kind: 'pending_decision', label: '拍板 P3', tone: 'amber' }], updatedAtMs: Date.now(), reports: [] },
+              { id: 't2', taskId: 'T2', title: '连败进行中任务', state: 'working', stateLabel: '进行中', stateTone: 'active', badges: [{ kind: 'consecutive_errors', label: '连败 3 次', tone: 'danger' }, { kind: 'ready_to_collect', label: '待核收', tone: 'ready' }], updatedAtMs: Date.now(), reports: [] },
+              { id: 't3', taskId: 'T3', title: '等待外部回复', state: 'waiting', stateLabel: '等待中', stateTone: 'amber', stateNote: '等企微审批', badges: [{ kind: 'state_note', label: '等企微审批', tone: 'amber' }], updatedAtMs: Date.now(), reports: [] },
+              { id: 't4', taskId: 'T4', title: '排期任务', state: 'planned', stateLabel: '待办', stateTone: 'muted', badges: [{ kind: 'next_ready', label: '可启动', tone: 'accent' }], updatedAtMs: Date.now(), reports: [] },
+              { id: 't5', taskId: 'T5', title: '已取消任务', state: 'canceled', stateLabel: '已取消', stateTone: 'muted', updatedAtMs: Date.now(), reports: [] },
               {
-                id: 't-one-rep',
-                taskId: 'T50',
-                title: '仅 1 份报告无摘要不渲染空展开盒',
-                fullTitle: null,
-                displayStatus: 'done',
-                displayStatusLabel: '已完成',
-                displayStatusTone: 'done',
-                displayStatusDetail: '',
-                status: 'done',
-                lifecycleState: 'delivered',
-                updatedAtMs: Date.now(),
-                sublines: [],
-                latestSummary: null,
-                reports: [{ file: 'T50.summary.md', reportFile: 'reports/T50.md' }],
+                id: 't-one-rep', taskId: 'T50', title: '仅 1 份报告无摘要不渲染空展开盒', fullTitle: null,
+                state: 'done', stateLabel: '已完成', stateTone: 'done', updatedAtMs: Date.now(),
+                sublines: [], latestSummary: null, reports: [{ file: 'T50.summary.md', reportFile: 'reports/T50.md' }],
               },
             ],
             orphanSummaries: [],
-            health: { readyToCollectCount: 0, stalledCount: 0, nextReadyCount: 0, needsAttention: false },
+            health: { readyToCollectCount: 1, stalledCount: 0, nextReadyCount: 1, needsAttention: true },
           },
         ],
       });
@@ -2162,28 +2191,54 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       });
       renderer.renderOverview();
       const rows = walkElements(domMap.get('overview-scroll'), (el) => el.classList.contains('ov-task-row'));
-      assert.equal(rows.length, 5);
-      // T1: active -> 处理中
-      assert.ok(rows[0].children[0].children[0].innerHTML.includes('处理中'));
-      // T2 (P1-2): awaiting_review even when stalled -> 待确认 · 待验收 (ready)
-      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-ready">待确认</span>'));
-      assert.ok(rows[1].children[0].children[0].innerHTML.includes('待验收'));
-      // T3 (P3-1): waiting_decision + next_ready -> 待拍板 (NOT 可启动)
-      assert.ok(rows[2].children[0].children[0].innerHTML.includes('待拍板'));
-      assert.ok(!rows[2].children[0].children[0].innerHTML.includes('可启动'));
-      // T4 (P3-1): queued + stalled -> 未处理 (aligned with backend)
-      assert.ok(rows[3].children[0].children[0].innerHTML.includes('未处理'));
-      // T50 (P3-1): single report + no latestSummary/fullTitle/sublines -> static non-expandable row
-      assert.equal(rows[4].children[0].children[0].classList.contains('is-static'), true);
+      assert.equal(rows.length, 6);
+      assert.ok(rows[0].children[0].children[0].innerHTML.includes('is-amber">待拍板</span>'));
+      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-active">进行中</span>'));
+      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-danger">连败 3 次</span>'));
+      assert.ok(rows[1].children[0].children[0].innerHTML.includes('is-ready">待核收</span>'));
+      assert.ok(rows[2].children[0].children[0].innerHTML.includes('is-amber">等待中</span>'));
+      assert.ok(rows[2].children[0].children[0].innerHTML.includes('等企微审批'));
+      assert.ok(rows[3].children[0].children[0].innerHTML.includes('is-muted">待办</span>'));
+      assert.ok(rows[3].children[0].children[0].innerHTML.includes('可启动'));
+      assert.ok(rows[4].children[0].children[0].innerHTML.includes('is-muted">已取消</span>'));
+      assert.equal(rows[5].children[0].children[0].classList.contains('is-static'), true);
+
+      // Decision card shows bound task tag when taskId is non-empty, hides when standalone
+      renderer.renderDecisionLetter({
+        key: 'six-state-lead::P3', leadName: 'six-state-lead', decisionId: 'P3',
+        taskId: 't1', taskCode: 'T1', taskTitle: '待拍板任务',
+        title: '是否上线新状态机？', body: '已过全量回归测试，确认发布窗口',
+        sinceMs: Date.now() - 60_000, options: [{ key: 'A', label: '立即发布', recommended: true }, { key: 'B', label: '暂缓' }],
+        evidences: [],
+      });
+      const taskSlot = domMap.get('meta-task-slot');
+      assert.equal(taskSlot.classList.contains('hidden'), false);
+      assert.equal(taskSlot.textContent, 'T1 · 待拍板任务');
+
+      renderer.renderDecisionLetter({
+        key: 'six-state-lead::P4', leadName: 'six-state-lead', decisionId: 'P4',
+        taskId: '', taskCode: '', taskTitle: '',
+        title: '全局架构方向确认', body: '不绑具体任务的独立全局拍板',
+        sinceMs: Date.now() - 60_000, options: [{ key: 'A', label: '方案 A', recommended: true }, { key: 'B', label: '方案 B' }],
+        evidences: [],
+      });
+      assert.equal(taskSlot.classList.contains('hidden'), true);
+      assert.equal(taskSlot.textContent, '');
     } finally {
       globalThis.document = prevDoc;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
     }
   });
 
   test('renderMobileView prioritizes shortTitle in exception, review, and Zone-4 task rows', () => {
     const mobileRoot = createRichElement('div');
     const prevDoc = globalThis.document;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
     globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
     try {
       const store = createPanelStore({ isInHost: false });
       store.applyServerOverview({
@@ -2245,6 +2300,8 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       assert.ok(miniRows[0].innerHTML.includes('T17 · 侧栏面板白屏'));
     } finally {
       globalThis.document = prevDoc;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
     }
   });
 
@@ -2272,7 +2329,11 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
     ];
     const domMap = new Map(domIds.map((id) => [id, createRichElement('div')]));
     const prevDoc = globalThis.document;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
     globalThis.document = { title: '', createElement: (tag) => createRichElement(tag) };
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
     try {
       const store = createPanelStore({ isInHost: false });
       store.setViewMode('overview');
@@ -2335,6 +2396,8 @@ describe('T20 overview & mobile shortTitle + cleanPreview rendering', () => {
       assert.ok(toggles[0].innerHTML.includes('&lt;script&gt;alert(2)&lt;/script&gt;'));
     } finally {
       globalThis.document = prevDoc;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
     }
   });
 });

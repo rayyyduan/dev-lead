@@ -27,7 +27,8 @@ from core.store_comms import (
 from .envelope import (
     ENVELOPE_VERSION, MIN_READER_ENVELOPE_VERSION, SyncEnvelopeError, SyncIntegrityError,
     SyncVersionError, build_envelope, compute_text_sha256, portable_decision_view,
-    portable_inbox_view, portable_instance_view, portable_task_view, validate_envelope,
+    portable_inbox_view, portable_instance_view, portable_task_view,
+    prepare_decisions_for_write, task_upsert_params, validate_envelope,
 )
 from .merge import merge_snapshots
 from core.utils import (
@@ -137,33 +138,25 @@ def backup_db_pre_sync(conn: sqlite3.Connection, home: str | Path) -> Path:
 
 
 def _write_task_row(conn: sqlite3.Connection, task: dict[str, Any]) -> None:
-    ext_ref = normalize_ext_ref(str(task.get("ext_ref") or "")) or None
     conn.execute(
         """
         INSERT INTO tasks (
-            id, lead_name, code, title, status, ext_ref, agent_id, model_tier,
-            summary_path, depends_on_json, sublines_json, raw_text, queued,
+            id, lead_name, code, title, status, state, state_note, version, archived_at_ms, lifecycle_state,
+            ext_ref, agent_id, model_tier, summary_path, depends_on_json, sublines_json, raw_text, queued,
             started_at_ms, started_source, created_at_ms, updated_at_ms, completed_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            lead_name=excluded.lead_name, code=excluded.code, title=excluded.title,
-            status=excluded.status, ext_ref=excluded.ext_ref, agent_id=excluded.agent_id,
-            model_tier=excluded.model_tier, summary_path=excluded.summary_path,
-            depends_on_json=excluded.depends_on_json, sublines_json=excluded.sublines_json,
-            raw_text=excluded.raw_text, queued=excluded.queued,
+            lead_name=excluded.lead_name, code=excluded.code, title=excluded.title, status=excluded.status,
+            state=excluded.state, state_note=excluded.state_note, version=excluded.version,
+            archived_at_ms=excluded.archived_at_ms, lifecycle_state=excluded.lifecycle_state,
+            ext_ref=excluded.ext_ref, agent_id=excluded.agent_id, model_tier=excluded.model_tier,
+            summary_path=excluded.summary_path, depends_on_json=excluded.depends_on_json,
+            sublines_json=excluded.sublines_json, raw_text=excluded.raw_text, queued=excluded.queued,
             started_at_ms=excluded.started_at_ms, started_source=excluded.started_source,
             created_at_ms=excluded.created_at_ms, updated_at_ms=excluded.updated_at_ms,
             completed_at_ms=excluded.completed_at_ms
         """,
-        (
-            task["id"], task["lead_name"], task.get("code", ""), task["title"], task["status"],
-            ext_ref, str(task.get("agent_id") or ""), str(task.get("model_tier") or ""),
-            str(task.get("summary_path") or ""), jdumps(task.get("depends_on") or []),
-            jdumps(task.get("sublines") or []), str(task.get("raw_text") or ""),
-            1 if task.get("queued") else 0, task.get("started_at_ms"),
-            str(task.get("started_source") or "unknown"), int(task["created_at_ms"]),
-            int(task["updated_at_ms"]), task.get("completed_at_ms"),
-        ),
+        task_upsert_params(task),
     )
 
 
@@ -220,29 +213,24 @@ def _apply_plan_in_tx(
     # Temporarily re-key local decisions whose `(lead_name, decision_id)` changes so renumbering/swapping
     # never trips `UNIQUE(lead_name, decision_id)` before all merged rows are written.
     if plan["decisions"]:
-        existing_pairs = {
-            str(r["id"]): (str(r["lead_name"]), str(r["decision_id"]))
-            for r in conn.execute("SELECT id, lead_name, decision_id FROM decisions").fetchall()
-        }
+        existing_pairs = {str(r["id"]): (str(r["lead_name"]), str(r["decision_id"])) for r in conn.execute("SELECT id, lead_name, decision_id FROM decisions").fetchall()}
         for dec in plan["decisions"].values():
             cur_pair = existing_pairs.get(str(dec["id"]))
             if cur_pair is not None and cur_pair != (str(dec["lead_name"]), str(dec["decision_id"])):
-                conn.execute(
-                    "UPDATE decisions SET decision_id = ? WHERE id = ?",
-                    (f"__sync_tmp_{dec['id']}", dec["id"]),
-                )
-    for dec in plan["decisions"].values():
+                conn.execute("UPDATE decisions SET decision_id = ? WHERE id = ?", (f"__sync_tmp_{dec['id']}", dec["id"]))
+        conn.execute("UPDATE decisions SET task_id = '' WHERE status = 'pending'")
+    for dec in prepare_decisions_for_write(list(plan["decisions"].values())):
         pending_ack_json = jdumps(dec["pending_ack"]) if (dec["status"] == "pending" and isinstance(dec.get("pending_ack"), dict)) else None
         conn.execute(
             """
             INSERT INTO decisions (
-                id, lead_name, decision_id, title, body, body_lines_json, issue_id, issue_url,
+                id, lead_name, decision_id, task_id, title, body, body_lines_json, issue_id, issue_url,
                 options_json, evidences_json, raw_markdown, status, since_ms, since_source,
                 snoozed_until_ms, snooze_duration, pending_ack_json, resolved_option,
                 resolved_note, created_at_ms, updated_at_ms, resolved_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-                lead_name=excluded.lead_name, decision_id=excluded.decision_id,
+                lead_name=excluded.lead_name, decision_id=excluded.decision_id, task_id=excluded.task_id,
                 title=excluded.title, body=excluded.body, body_lines_json=excluded.body_lines_json,
                 issue_id=excluded.issue_id, issue_url=excluded.issue_url,
                 options_json=excluded.options_json, evidences_json=excluded.evidences_json,
@@ -255,7 +243,7 @@ def _apply_plan_in_tx(
                 resolved_at_ms=excluded.resolved_at_ms
             """,
             (
-                dec["id"], dec["lead_name"], dec["decision_id"], dec["title"], dec["body"],
+                dec["id"], dec["lead_name"], dec["decision_id"], str(dec.get("task_id") or ""), dec["title"], dec["body"],
                 jdumps(dec.get("body_lines") or []), dec.get("issue_id", ""), dec.get("issue_url", ""),
                 jdumps(dec.get("options") or []), jdumps(dec.get("evidences") or []),
                 dec.get("raw_markdown", ""), dec["status"], int(dec["since_ms"]),

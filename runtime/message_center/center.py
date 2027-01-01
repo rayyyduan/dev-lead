@@ -22,6 +22,7 @@ from core.store_comms import append_event, get_session_binding
 from core.utils import DEFAULT_HARNESS, normalize_harness, now_ms, resolve_home
 
 from .channel_port import enrich_reply_outbound_route
+from .decision_cards import handle_inbound_decision_card
 from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDeliverer
 from .inbound_context import build_inbound_envelope_docs, is_passive_inbound, prepare_inbound_event
 from .inbound_v1 import CHANNEL_PORT_V1_SCHEMA
@@ -144,7 +145,6 @@ class MessageCenter:
         return lead_name
 
     # --- Channel & Binding Administration ---
-
     def register_channel(
         self, actor: ActorContext, *, channel_id: str, plugin_id: str, account_ref: str,
         config: dict[str, Any] | None = None, enabled: bool = True, conn: sqlite3.Connection | None = None,
@@ -182,7 +182,6 @@ class MessageCenter:
             return store_list_bindings(db, channel_id=channel_id, lead_name=lead_name, enabled_only=enabled_only)
 
     # --- Core Operations ---
-
     def ingest(
         self, actor: ActorContext, event: InboundEvent, *, conn: sqlite3.Connection | None = None, now_ms_val: int | None = None,
     ) -> IngestReceipt:
@@ -204,6 +203,9 @@ class MessageCenter:
                 db, self.home, channel, sender_id,
                 deliverer=self.channel_deliverer, now_ms_val=ts,
             )
+            norm_event, card_receipt = handle_inbound_decision_card(db, self.home, channel=channel, event=norm_event, is_owner=is_owner, deliverer=self.channel_deliverer, now_ms_val=ts)
+            if card_receipt is not None:
+                return card_receipt
             with tx(db):
                 channel = get_channel(db, norm_event.channel_id)
                 if channel is None or not channel.enabled:

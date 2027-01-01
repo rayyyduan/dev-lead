@@ -688,7 +688,7 @@ process.exit(1);
     assert.equal(unsn.status, 200);
     assert.equal(unsn.json.restoredCount, 1);
 
-    // 2. POST /api/decision alias + requestId idempotency + A->B change (never swallowed by 5s Map!) + server undo
+    // 2. POST /api/decision defaults to resolve=true (atomic resolve + 5s server undo) + requestId idempotency
     const dec1 = await reqJson(baseUrl, '/api/decision', {
       method: 'POST',
       headers: auth,
@@ -702,6 +702,7 @@ process.exit(1);
     assert.equal(dec1.json.message, '[拍板 P1 · 数据库连接池上限调整？] 调大到 50；补充：先压测验证');
     assert.ok(dec1.json.deliveryId);
     assert.equal(dec1.json.version, 2);
+    assert.equal(dec1.json.status, 'resolved');
     assert.equal(existsSync(join(devLeadHome, '.pending-ack.json')), false, 'Must persist in SQLite, not .pending-ack.json');
 
     // Same requestId retry is idempotent (HTTP 200, idempotent=true)
@@ -716,21 +717,8 @@ process.exit(1);
     assert.equal(idemp.json.idempotent, true);
     assert.equal(idemp.json.deliveryId, dec1.json.deliveryId);
 
-    // Different requestId changing A -> B within 5s succeeds (NEVER swallowed by 409!)
-    const changed = await reqJson(baseUrl, '/api/decide', {
-      method: 'POST',
-      headers: auth,
-      body: {
-        leadName: 'backend', decisionId: 'P1', selectedOption: '维持现状',
-        requestId: 'req-backend-p1-b', expectedVersion: dec1.json.version,
-      },
-    });
-    assert.equal(changed.status, 200);
-    assert.equal(changed.json.idempotent, false);
-    assert.equal(changed.json.version, 3);
-
-    // Stale expectedVersion returns HTTP 409 DECISION_CONFLICT
-    const stale = await reqJson(baseUrl, '/api/decide', {
+    // Submitting a different requestId on already-resolved P1 returns HTTP 409 DECISION_CONFLICT
+    const staleResolved = await reqJson(baseUrl, '/api/decide', {
       method: 'POST',
       headers: auth,
       body: {
@@ -738,37 +726,39 @@ process.exit(1);
         requestId: 'req-backend-p1-stale', expectedVersion: 1,
       },
     });
-    assert.equal(stale.status, 409);
-    assert.equal(stale.json.errorCode, 'DECISION_CONFLICT');
+    assert.equal(staleResolved.status, 409);
+    assert.equal(staleResolved.json.errorCode, 'DECISION_CONFLICT');
 
     // Server-side 5s undo window via POST /api/decisions/undo rolls back to pending cleanly
     const undone = await reqJson(baseUrl, '/api/decisions/undo', {
       method: 'POST',
       headers: auth,
-      body: { deliveryId: changed.json.deliveryId, reason: 'panel_undo_test' },
+      body: { deliveryId: dec1.json.deliveryId, reason: 'panel_undo_test' },
     });
     assert.equal(undone.status, 200);
     assert.equal(undone.json.ok, true);
     assert.equal(undone.json.delivery.state, 'undone');
     assert.equal(undone.json.decision.status, 'pending');
 
-    // Re-submit backend::P1 so downstream inFlight & resolve assertions remain covered
+    // After undo, re-submitting with new option & current version succeeds atomically
     const reSub = await reqJson(baseUrl, '/api/decision', {
       method: 'POST',
       headers: auth,
       body: {
         leadName: 'backend', decisionId: 'P1', title: '数据库连接池上限调整？',
-        selectedOption: '调大到 50', note: '先压测验证', requestId: 'req-backend-p1-final',
+        selectedOption: '维持现状', note: '先压测验证', requestId: 'req-backend-p1-final',
+        expectedVersion: undone.json.decision.version,
       },
     });
     assert.equal(reSub.status, 200);
+    assert.equal(reSub.json.status, 'resolved');
 
-    // Failure with DEV_LEAD_INBOX_FALLBACK=0 returns 502 and allows clean retry
+    // Failure with DEV_LEAD_INBOX_FALLBACK=0 returns 502 and allows clean retry (test explicit resolve:false for pending-ack/clear)
     writeFileSync(mockFailFlagFile, '1');
     const failed = await reqJson(baseUrl, '/api/decide', {
       method: 'POST',
       headers: auth,
-      body: { leadName: 'frontend', decisionId: 'P2', title: '是否升级图标库版本？', selectedOption: '升级' },
+      body: { leadName: 'frontend', decisionId: 'P2', title: '是否升级图标库版本？', selectedOption: '升级', resolve: false },
     });
     assert.equal(failed.status, 502);
     rmSync(mockFailFlagFile, { force: true });
@@ -776,15 +766,16 @@ process.exit(1);
     const retried = await reqJson(baseUrl, '/api/decide', {
       method: 'POST',
       headers: auth,
-      body: { leadName: 'frontend', decisionId: 'P2', title: '是否升级图标库版本？', selectedOption: '升级' },
+      body: { leadName: 'frontend', decisionId: 'P2', title: '是否升级图标库版本？', selectedOption: '升级', resolve: false },
     });
     assert.equal(retried.status, 200);
     assert.equal(retried.json.projectId, 'proj-frontend-111');
+    assert.equal(retried.json.status, 'pending');
 
-    // 3. Pending-ack persisted in SQLite & releasable via /api/pending-ack/clear
+    // 3. Pending-ack persisted in SQLite (when resolve=false) & releasable via /api/pending-ack/clear
     const inFlightSnap = await reqJson(baseUrl, '/api/decisions?scope=all', { headers: auth });
     assert.ok(inFlightSnap.json.inFlightItems.some((d) => d.key === 'frontend::P2'));
-    assert.ok(inFlightSnap.json.inFlightItems.some((d) => d.key === 'backend::P1'));
+    assert.ok(!inFlightSnap.json.decisions.some((d) => d.key === 'backend::P1'), 'atomically resolved P1 disappears from pending list');
 
     const cleared = await reqJson(baseUrl, '/api/pending-ack/clear', {
       method: 'POST',
@@ -798,8 +789,10 @@ process.exit(1);
     assert.ok(afterClear.json.decisions.some((d) => d.key === 'frontend::P2'));
     assert.ok(!afterClear.json.inFlightItems.some((d) => d.key === 'frontend::P2'));
 
-    // 4. Resolving via core/cli.py removes item cleanly from inFlight & updates overview recentEvents
-    runKernelCli(devLeadHome, ['decision', 'resolve', '--lead=backend', '--decision-id=P1', '--option=调大到 50']);
+    // 4. Resolving via core/cli.py on already-resolved backend::P1 is idempotent (no error)
+    const idempResolve = runKernelCli(devLeadHome, ['decision', 'resolve', '--lead=backend', '--decision-id=P1', '--option=维持现状']);
+    assert.equal(idempResolve.ok, true);
+    assert.equal(idempResolve.alreadyResolved, true);
     const afterResolve = await reqJson(baseUrl, '/api/decisions?scope=all', { headers: auth });
     assert.ok(!afterResolve.json.inFlightItems.some((d) => d.key === 'backend::P1'));
 
@@ -1330,14 +1323,35 @@ finally:
       const jsRes = await fetch(`${base}/client/render-mobile.js`);
       assert.equal(jsRes.status, 200);
 
-      // Submit decision with idempotent requestId -> verify deliveryState + 5s undo -> undo -> re-select
+      // Submit decision with idempotent requestId -> verify default atomic resolve + task pushback + 5s undo dual rollback
+      const boundTask = JSON.parse(runCli([
+        'task', 'create', '--lead', 'mobile-demo', '--code', 'T88', '--title', '移动端原子结单联调',
+      ])).task;
+      runCli([
+        'decision', 'create', '--lead', 'mobile-demo', '--decision-id', 'P2', '--task-id', boundTask.id,
+        '--title', '是否切换移动端原子结单？', '--body', '点击拍板瞬间结单并推回任务至进行中，保留 5 秒撤回窗口',
+        '--opt', 'A*: 立即切换', '--opt', 'B: 保持现状',
+      ]);
+
+      const decSnapBefore = await (await fetch(`${base}/api/decisions?scope=all`, { headers: { 'X-Sidecar-Token': 'pwa-tok-123' } })).json();
+      const p2Item = decSnapBefore.decisions.find((d) => d.decisionId === 'P2');
+      assert.ok(p2Item);
+      assert.equal(p2Item.taskId, boundTask.id);
+      assert.equal(p2Item.taskCode, 'T88');
+      assert.equal(p2Item.taskTitle, '移动端原子结单联调');
+
+      const ovBefore = await (await fetch(`${base}/api/overview?scope=all`, { headers: { 'X-Sidecar-Token': 'pwa-tok-123' } })).json();
+      const t88Before = ovBefore.instances[0].tasks.find((t) => t.id === boundTask.id);
+      assert.equal(t88Before.state, 'needs_you');
+      assert.equal(t88Before.pendingDecisionId, 'P2');
+
       const subRes = await fetch(`${base}/api/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'pwa-tok-123' },
         body: JSON.stringify({
           leadName: 'mobile-demo',
-          decisionId: 'P1',
-          selectedOption: '立即启用',
+          decisionId: 'P2',
+          selectedOption: '立即切换',
           requestId: 'req-pwa-e2e-1',
           expectedVersion: 1,
           undoWindowMs: 5000,
@@ -1346,6 +1360,8 @@ finally:
       assert.equal(subRes.status, 200);
       const subJson = await subRes.json();
       assert.equal(subJson.ok, true);
+      assert.equal(subJson.status, 'resolved');
+      assert.equal(subJson.task?.state, 'working');
       assert.equal(subJson.deliveryState, 'queued');
       assert.ok(subJson.deliveryId);
       assert.ok(subJson.undoUntilMs > Date.now());
@@ -1360,6 +1376,7 @@ finally:
       assert.equal(undoJson.ok, true);
       assert.equal(undoJson.delivery.state, 'undone');
       assert.equal(undoJson.decision.status, 'pending');
+      assert.equal(undoJson.task?.state, 'needs_you');
     } finally {
       srv?.shutdown();
       rmSync(tmp, { recursive: true, force: true });

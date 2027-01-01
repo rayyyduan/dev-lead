@@ -25,6 +25,7 @@ from .layers import collect_rule_layers
 from .memory import DEFAULT_MEMORY_TOKEN_BUDGET, search_memories
 from .store import get_instance, list_decisions, list_tasks
 from .store_runs import list_leases
+from .task_state import normalize_task_state
 from .utils import is_valid_instance_name, now_ms, resolve_home
 from .verification import list_evidences
 
@@ -253,12 +254,18 @@ def _build_active_task_items(tasks: list[dict[str, Any]], health_by_id: dict[str
     for t in tasks:
         tid = t["code"] or t["id"]
         h = health_by_id.get(t["id"]) or {}
-        life = t.get("lifecycle_state") or t.get("status") or "running"
+        st = normalize_task_state(t.get("state"), lifecycle_state=t.get("lifecycle_state"), status=t.get("status"), queued=t.get("queued"))
+        ver_num = int(t.get("version") or 1)
+        note = str(t.get("state_note") or "").strip()
         ver = t.get("verification_level") or "UNVERIFIED"
-        h_status = h.get("healthStatus") or ""
-        parts = [f"`{tid}` {t['title'][:90]}", f"态={life}", f"验={ver}"]
-        if h_status and h_status != "active":
-            parts.append(f"监控={h_status}")
+        parts = [f"`{tid}` {t['title'][:90]}", f"态={st}(v{ver_num})", f"验={ver}"]
+        if note:
+            parts.append(f"注={note[:60]}")
+        sig = h.get("signals") if isinstance(h.get("signals"), dict) else {}
+        if sig.get("hasFreshSummary") or h.get("healthStatus") == "ready_to_collect":
+            parts.append("待核收")
+        elif sig.get("isStalled") or h.get("healthStatus") == "stalled":
+            parts.append("疑似停滞")
         if h.get("pivotRecommended"):
             parts.append(f"建议换思路(连败{h.get('consecutiveErrors', 2)}次)")
         if t.get("agent_id"):
@@ -284,12 +291,16 @@ def _build_decision_blocker_items(
         ]
         opt_str = f" | 选项: {', '.join(opts)}" if opts else ""
         dstate = f" | 投递={d['delivery_state']}" if d.get("delivery_state") else ""
-        items.append(f"- [待拍板 {d['decision_id']}] {d['title'][:90]}{opt_str}{dstate}")
+        tref = f" | task={d['task_id']}" if d.get("task_id") else ""
+        items.append(f"- [待拍板 {d['decision_id']}] {d['title'][:90]}{tref}{opt_str}{dstate}")
     for t in health.get("tasks") or []:
+        sig = t.get("signals") if isinstance(t.get("signals"), dict) else {}
         hst = t.get("healthStatus")
-        if hst in ("ready_to_collect", "stalled", "blocked"):
-            extra = t.get("readySummaryFile") or (", ".join(t.get("blockedBy") or [])) or f"{round((t.get('elapsedMs') or 0) / 60000)}m"
-            items.append(f"- [阻塞/{hst}] `{t['taskId']}` {t['title'][:70]} ({extra})")
+        if sig.get("hasFreshSummary") or sig.get("isStalled") or sig.get("blockingDeps") or hst in ("ready_to_collect", "stalled", "blocked"):
+            kind = "ready_to_collect" if sig.get("hasFreshSummary") else ("stalled" if sig.get("isStalled") else ("blocked" if sig.get("blockingDeps") else hst))
+            deps = sig.get("blockingDeps") or t.get("blockingDeps") or t.get("blockedBy") or []
+            extra = t.get("readySummaryFile") or (", ".join(deps)) or f"{round((t.get('elapsedMs') or 0) / 60000)}m"
+            items.append(f"- [阻塞/{kind}] `{t['taskId']}` {t['title'][:70]} ({extra})")
     return items
 
 

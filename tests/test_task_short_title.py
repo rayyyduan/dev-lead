@@ -498,68 +498,67 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
         for included in ("T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "D3", "D4", "D5", "D6"):
             self.assertIn(included, by_code)
 
-        # Verify all 6 displayStatus mappings, tones, and details
+        # Verify all 6 authoritative states (`needs_you`/`working`/`waiting`/`planned`/`done`/`canceled`) & light badges
         self.assertEqual(
-            (by_code["T1"]["displayStatus"], by_code["T1"]["displayStatusLabel"], by_code["T1"]["displayStatusTone"]),
-            ("todo", "未处理", "muted"),
+            (by_code["T1"]["state"], by_code["T1"]["displayStatus"], by_code["T1"]["displayStatusLabel"], by_code["T1"]["displayStatusTone"]),
+            ("planned", "planned", "待办", "muted"),
         )
         self.assertEqual(
-            (by_code["T2"]["displayStatus"], by_code["T2"]["displayStatusLabel"], by_code["T2"]["displayStatusTone"]),
-            ("todo", "未处理", "muted"),
+            (by_code["T2"]["state"], by_code["T2"]["displayStatus"], by_code["T2"]["displayStatusLabel"], by_code["T2"]["displayStatusTone"]),
+            ("planned", "planned", "待办", "muted"),
         )
         self.assertEqual(
-            (by_code["T3"]["displayStatus"], by_code["T3"]["displayStatusLabel"], by_code["T3"]["displayStatusTone"]),
-            ("in_progress", "处理中", "active"),
+            (by_code["T3"]["state"], by_code["T3"]["displayStatus"], by_code["T3"]["displayStatusLabel"], by_code["T3"]["displayStatusTone"]),
+            ("working", "working", "进行中", "active"),
         )
         self.assertEqual(by_code["T3"]["title"], "总览任务状态清单")
         self.assertEqual(by_code["T3"]["fullTitle"], "实现总览任务状态清单")
         self.assertEqual(by_code["T3"]["modelTier"], "flash")
         self.assertEqual(by_code["T3"]["sublines"], ["正在改 render-overview.js"])
-        # Schema v11 M1: removed legacy `awaiting_review` normalizes to `working` (mirror `running`),
-        # so >25m without summary reports stalled until M3 converges display layer.
+        # M3: task stays in authoritative `working` state; >25m without summary adds light badge `疑似停滞`
         self.assertEqual(
-            (by_code["T4"]["displayStatus"], by_code["T4"]["displayStatusLabel"], by_code["T4"]["displayStatusTone"], by_code["T4"]["displayStatusDetail"]),
-            ("needs_attention", "待确认", "amber", "疑似停滞"),
+            (by_code["T4"]["state"], by_code["T4"]["displayStatusLabel"], by_code["T4"]["displayStatusTone"], by_code["T4"]["displayStatusDetail"]),
+            ("working", "进行中", "active", "疑似停滞"),
         )
         self.assertIsNone(by_code["T4"]["fullTitle"])
 
         self.assertEqual(
-            (by_code["T5"]["displayStatus"], by_code["T5"]["displayStatusLabel"], by_code["T5"]["displayStatusTone"], by_code["T5"]["displayStatusDetail"]),
-            ("needs_attention", "待确认", "ready", "待验收"),
+            (by_code["T5"]["state"], by_code["T5"]["displayStatusLabel"], by_code["T5"]["displayStatusTone"], by_code["T5"]["displayStatusDetail"]),
+            ("working", "进行中", "active", "待核收"),
         )
         self.assertEqual(
-            (by_code["T6"]["displayStatus"], by_code["T6"]["displayStatusLabel"], by_code["T6"]["displayStatusTone"], by_code["T6"]["displayStatusDetail"]),
-            ("needs_attention", "待确认", "amber", "待拍板"),
+            (by_code["T6"]["state"], by_code["T6"]["displayStatusLabel"], by_code["T6"]["displayStatusTone"]),
+            ("needs_you", "待拍板", "amber"),
         )
         self.assertEqual(
-            (by_code["T7"]["displayStatus"], by_code["T7"]["displayStatusTone"], by_code["T7"]["displayStatusDetail"]),
-            ("needs_attention", "amber", "等外部回复"),
+            (by_code["T7"]["state"], by_code["T7"]["displayStatusLabel"], by_code["T7"]["displayStatusTone"]),
+            ("waiting", "等待中", "amber"),
         )
         self.assertEqual(
-            (by_code["T8"]["displayStatus"], by_code["T8"]["displayStatusTone"], by_code["T8"]["displayStatusDetail"]),
-            ("needs_attention", "amber", "疑似停滞"),
+            (by_code["T8"]["state"], by_code["T8"]["displayStatusLabel"], by_code["T8"]["displayStatusDetail"]),
+            ("working", "进行中", "疑似停滞"),
         )
         self.assertEqual(
-            (by_code["T9"]["displayStatus"], by_code["T9"]["displayStatusTone"], by_code["T9"]["displayStatusDetail"]),
-            ("needs_attention", "amber", "等 T3"),
+            (by_code["T9"]["state"], by_code["T9"]["displayStatusLabel"], by_code["T9"]["displayStatusDetail"]),
+            ("planned", "待办", "等 T3"),
         )
-        # Schema v11 M1: removed legacy `failed` normalizes to `working` (active, never evicted by 5-item terminal cap).
+        # Schema v11: removed legacy `failed` normalizes to `working` (active, never evicted by 5-item terminal cap).
         self.assertEqual(
-            (by_code["T10"]["displayStatus"], by_code["T10"]["displayStatusLabel"], by_code["T10"]["displayStatusTone"]),
-            ("in_progress", "处理中", "active"),
+            (by_code["T10"]["state"], by_code["T10"]["displayStatusLabel"], by_code["T10"]["displayStatusTone"]),
+            ("working", "进行中", "active"),
         )
         self.assertEqual(
-            (by_code["D6"]["displayStatus"], by_code["D6"]["displayStatusLabel"], by_code["D6"]["displayStatusTone"]),
+            (by_code["D6"]["state"], by_code["D6"]["displayStatusLabel"], by_code["D6"]["displayStatusTone"]),
             ("done", "已完成", "done"),
         )
         self.assertEqual(
-            (by_code["T11"]["displayStatus"], by_code["T11"]["displayStatusLabel"], by_code["T11"]["displayStatusTone"]),
-            ("cancelled", "已取消", "muted"),
+            (by_code["T11"]["state"], by_code["T11"]["displayStatusLabel"], by_code["T11"]["displayStatusTone"]),
+            ("canceled", "已取消", "muted"),
         )
 
-        # Sorting group order: needs_attention -> in_progress -> todo -> failed -> done -> cancelled
-        order_rank = {"needs_attention": 0, "in_progress": 1, "todo": 2, "failed": 3, "done": 4, "cancelled": 5}
-        ranks = [order_rank[t["displayStatus"]] for t in tasks]
+        # Sorting group order: needs_you -> working -> waiting -> planned -> done -> canceled
+        order_rank = {"needs_you": 0, "working": 1, "waiting": 2, "planned": 3, "done": 4, "canceled": 5}
+        ranks = [order_rank[t["state"]] for t in tasks]
         self.assertEqual(ranks, sorted(ranks))
 
         # Report mounting on T5 (2 reports sorted mtimeMs DESC) & D6 (1 report)
@@ -589,7 +588,8 @@ class TestSchemaV8AndShortTitle(unittest.TestCase):
             [],
         )
         self.assertEqual(len(missing_status_view["tasks"]), 1)
-        self.assertEqual(missing_status_view["tasks"][0]["displayStatus"], "in_progress")
+        self.assertEqual(missing_status_view["tasks"][0]["state"], "working")
+        self.assertEqual(missing_status_view["tasks"][0]["displayStatus"], "working")
 
 
 if __name__ == "__main__":

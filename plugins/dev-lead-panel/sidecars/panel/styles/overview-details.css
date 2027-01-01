@@ -19,6 +19,8 @@
 .ov-status-detail.is-ready { color: var(--ready); }
 .ov-status-detail.is-amber { color: var(--amber); }
 .ov-status-detail.is-muted { color: var(--fg-secondary); }
+.ov-status-detail.is-danger { color: var(--danger); }
+.ov-status-detail.is-accent { color: var(--accent); }
 
 .ov-task-report-btn {
   display: inline-flex; align-items: center; min-height: 26px; padding: 0 8px;
