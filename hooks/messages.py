@@ -45,7 +45,7 @@ COMM_PROTOCOL_RULES: tuple[str, ...] = (
     '仅带 "owner":true 为老板；有 reply_token 时用 comm reply 回复，无则默认静默。',
     'comm reply --message-id <message_id> --reply-token <reply_token> "正文"',
     'comm history --chat-id <chat_id>',
-    'comm send --chat-id <chat_id> "正文"  （内部传 --lead <lead>）',
+    'comm send --chat-id <chat_id> "正文"  （内部管家改用 --lead <lead> 替代 --chat-id）',
 )
 
 _STYLE_LINE_RE = re.compile(
