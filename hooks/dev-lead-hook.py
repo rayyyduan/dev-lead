@@ -281,9 +281,7 @@ def _sanitize_injected_context(text: str) -> str:
 
 
 def _is_message_center_injected(text: str) -> bool:
-    if not text:
-        return False
-    return ("[from=" in text and "requestId:" in text) or ("Message Center 通信" in text)
+    return _hm().is_message_center_injected(text)
 
 
 def _run_pre_turn_recall_and_guards(

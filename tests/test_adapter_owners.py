@@ -263,7 +263,7 @@ class TestAdapterOwners(unittest.TestCase):
         assert env1 is not None
         self.assertIs(env1.origin["isOwner"], True)
         self.assertIs(env1.content["metadata"]["is_owner"], True)
-        self.assertIn("is_owner=true", drv.submitted[-1].prompt)
+        self.assertIs(json.loads(drv.submitted[-1].prompt.splitlines()[-1])["owner"], True)
 
         rows = list_owners(self.conn, "ch-a")
         self.assertEqual(len(rows), 1)
@@ -578,7 +578,7 @@ class TestAdapterOwners(unittest.TestCase):
                 env_ok = get_message(self.conn, ing_ok.message_id)
                 assert env_ok is not None
                 self.assertIs(env_ok.origin["isOwner"], True)
-                self.assertIn("is_owner=true", drv.submitted[-1].prompt)
+                self.assertIs(json.loads(drv.submitted[-1].prompt.splitlines()[-1])["owner"], True)
 
                 ing_no = center.ingest(
                     gw,

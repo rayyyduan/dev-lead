@@ -40,36 +40,42 @@ _PASSIVE_IMMEDIATE_REASONS: tuple[str, ...] = (
 
 
 def _fallback_format_prompt(envelope: Any, *, reply_token: str = "") -> str:
+    import json
     content = envelope.content if isinstance(envelope.content, dict) else {}
     text = str(content.get("text") or "").strip()
     sender = str(getattr(envelope, "sender_endpoint", "") or "unknown")
     corr_id = str(getattr(envelope, "correlation_id", "") or getattr(envelope, "message_id", ""))
-    lines = []
-    if text:
-        lines.append(text)
-    lines.append(f"[from={sender} requestId: {corr_id}]")
+    lead_name = sender.removeprefix("lead:") if sender.startswith("lead:") else sender
+    footer: dict[str, Any] = {"lead": lead_name, "message_id": corr_id}
     if getattr(envelope, "reply_policy", "") == "reply_expected" and reply_token:
-        lines.append(f"replyToken: {reply_token}")
-    return "\n\n".join(lines) if len(lines) > 1 and text else "\n".join(lines)
+        footer["reply_token"] = reply_token
+    footer_line = json.dumps(footer, ensure_ascii=False, separators=(",", ":"))
+    return f"{text}\n\n{footer_line}" if text else footer_line
 
 
 def _render_envelope_prompt(
     conn: sqlite3.Connection,
+    home: Path,
     envelope: Any,
     *,
     reply_token: str = "",
+    now_ms_val: int | None = None,
 ) -> str:
     try:
+        from runtime.message_center.directory_store import resolve_prompt_directory_context
         from runtime.message_center.prompt_format import format_agent_prompt
         from runtime.message_center.store import get_channel
 
         origin = envelope.origin if isinstance(envelope.origin, dict) else {}
         ch_id = str(origin.get("channelId") or "").strip()
         ch = get_channel(conn, ch_id) if ch_id else None
+        dir_ctx = resolve_prompt_directory_context(conn, home, ch, envelope, now_ms_val=now_ms_val)
         return format_agent_prompt(
             envelope,
             reply_token=reply_token,
+            channel=ch,
             channel_config=ch.config if ch is not None else None,
+            **dir_ctx,
         )
     except Exception:
         return _fallback_format_prompt(envelope, reply_token=reply_token)
@@ -121,6 +127,7 @@ def drain_pending_mc_deliveries(
         return []
     target_ep = f"lead:{clean_lead}"
 
+    from runtime.message_center.inbound_context import is_passive_inbound
     from runtime.message_center.models import NON_WAKE_KINDS, generate_reply_token
     from runtime.message_center.store import expire_overdue_deliveries, get_message
 
@@ -172,9 +179,10 @@ def drain_pending_mc_deliveries(
                 continue
 
             expects_reply = env.reply_policy == "reply_expected"
+            needs_reply_token = expects_reply and (not is_passive_inbound(env))
             final_del_state = "accepted" if expects_reply else "completed"
             final_inv_state = "running" if expects_reply else "completed"
-            reply_token_plain, reply_token_hash = generate_reply_token() if expects_reply else ("", "")
+            reply_token_plain, reply_token_hash = generate_reply_token() if needs_reply_token else ("", "")
 
             cur = conn.execute(
                 "UPDATE mc_deliveries "
@@ -245,7 +253,7 @@ def drain_pending_mc_deliveries(
 
     results: list[dict[str, Any]] = []
     for item, env in claimed_pairs:
-        item["prompt"] = _render_envelope_prompt(conn, env, reply_token=item["replyToken"])
+        item["prompt"] = _render_envelope_prompt(conn, home, env, reply_token=item["replyToken"], now_ms_val=ts)
         results.append(item)
     return results
 

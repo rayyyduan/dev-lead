@@ -95,6 +95,7 @@ def _row_to_invocation(r: sqlite3.Row) -> Invocation:
         heartbeat_at_ms=int(r["heartbeat_at_ms"]) if r["heartbeat_at_ms"] is not None else None,
         finished_at_ms=int(r["finished_at_ms"]) if r["finished_at_ms"] is not None else None,
         reply_token_hash=str(r["reply_token_hash"] or "") if "reply_token_hash" in r.keys() else "",
+        token_fail_count=int(r["token_fail_count"] or 0) if "token_fail_count" in r.keys() else 0,
     )
 
 
@@ -780,6 +781,5 @@ __all__ = [
     "get_thread", "grant_worker_session", "has_provider_message_id", "insert_message_idempotent",
     "list_bindings", "list_channels", "list_deliveries", "list_invocations", "list_messages",
     "list_runtime_records", "mark_runtime_state", "revoke_worker_session", "transition_delivery",
-    "update_invocation_state", "update_thread_session", "upsert_binding", "upsert_channel",
-    "upsert_runtime_record",
+    "update_invocation_state", "update_thread_session", "upsert_binding", "upsert_channel", "upsert_runtime_record",
 ]

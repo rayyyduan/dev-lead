@@ -453,10 +453,16 @@ def resolve_prompt_directory_context(
     conn: sqlite3.Connection, home: Path, channel: Channel | None, envelope: Envelope,
     *, deliverer: Any = None, ttl_ms: int = DEFAULT_DIRECTORY_TTL_MS, now_ms_val: int | None = None,
 ) -> dict[str, str]:
-    """Fail-Open enrichment of chat name, user nickname, and monotonic short IDs for external inbound prompts."""
-    if channel is None:
-        return {}
+    """Fail-Open enrichment of chat name, user nickname, and monotonic short IDs for external & internal prompts."""
     ts = now_ms() if now_ms_val is None else int(now_ms_val)
+    out: dict[str, str] = {}
+    if channel is None:
+        try:
+            if _s(envelope.correlation_id):
+                out["req_short_id"] = allocate_short_id(conn, "req", "", envelope.correlation_id, now_ms_val=ts)
+        except Exception:
+            pass
+        return out
     origin = envelope.origin if isinstance(envelope.origin, dict) else {}
     reply_route = envelope.reply_route if isinstance(envelope.reply_route, dict) else {}
     meta = (envelope.content or {}).get("metadata") if isinstance(envelope.content, dict) else {}

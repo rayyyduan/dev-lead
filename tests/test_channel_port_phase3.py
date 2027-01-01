@@ -63,7 +63,7 @@ from runtime.message_center.inbound_v1 import (
     parse_v1_inbound_payload,
 )
 from runtime.message_center.models import Channel, Delivery
-from runtime.message_center.prompt_format import PASSIVE_WATCH_PROMPT_HINT
+from runtime.message_center.prompt_format import format_agent_prompt
 from runtime.message_center.store import get_channel, get_delivery, get_message, list_invocations
 
 ADMIN = ActorContext(actor_type="admin", authenticated=True)
@@ -297,11 +297,14 @@ class TestChannelPortPhase3(unittest.TestCase):
         # Strictly zero write/placeholder calls
         write_ops = [op for op, _ in port_calls if op not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
         self.assertEqual(write_ops, [])
-        self.assertIn(PASSIVE_WATCH_PROMPT_HINT, drv.submitted[0].prompt)
-        self.assertIn("trigger=passive_watch is_mention=false", drv.submitted[0].prompt)
-        self.assertIn("is_owner=false (非owner)", drv.submitted[0].prompt)
-        self.assertIn("研发群", drv.submitted[0].prompt)
-        self.assertIn("同事甲", drv.submitted[0].prompt)
+        pw_footer = json.loads(drv.submitted[0].prompt.splitlines()[-1])
+        self.assertEqual(pw_footer["channel"], "wecom")
+        self.assertEqual(pw_footer["chat_id"], "group_1")
+        self.assertEqual(pw_footer["chat_name"], "研发群")
+        self.assertEqual(pw_footer["user_name"], "同事甲")
+        self.assertIs(pw_footer["mention"], False)
+        self.assertNotIn("owner", pw_footer)
+        self.assertNotIn("reply_token", pw_footer)
 
         # Idle reconcile silently completes passive watch with zero outbound messages
         rec = center.reconcile_stale(conn=self.conn, now_ms_val=t0 + 60_000)
@@ -341,7 +344,9 @@ class TestChannelPortPhase3(unittest.TestCase):
         self.assertIs(env_a.origin["isOwner"], True)
         self.assertIs(env_a.content["metadata"]["is_owner"], True)
         self.assertEqual(env_a.origin["schemaVersion"], CHANNEL_PORT_V1_SCHEMA)
-        self.assertIn("from=channel:ch-a/owner:u_boss is_owner=true", drv.submitted[-1].prompt)
+        footer_a = json.loads(drv.submitted[-1].prompt.splitlines()[-1])
+        self.assertEqual(footer_a["channel"], "ch-a")
+        self.assertIs(footer_a["owner"], True)
 
         # 2b. Same sender u_boss on ch-b (v1, even with spoofed is_owner=True!) -> Fail-Closed is_owner=False
         ev_b = parse_v1_inbound_payload(
@@ -358,7 +363,9 @@ class TestChannelPortPhase3(unittest.TestCase):
         assert env_b is not None
         self.assertIs(env_b.origin["isOwner"], False)
         self.assertIs(env_b.content["metadata"]["is_owner"], False)
-        self.assertIn("from=channel:ch-b/group-member:u_boss is_owner=false (非owner)", drv.submitted[-1].prompt)
+        footer_b = json.loads(drv.submitted[-1].prompt.splitlines()[-1])
+        self.assertEqual(footer_b["channel"], "ch-b")
+        self.assertNotIn("owner", footer_b)
 
         # 2c. Direct InboundEvent with is_owner=True on ch-b (no mc_owners rows) -> STRICT Fail-Closed False (no legacy fallback!)
         direct_b = InboundEvent(
@@ -565,7 +572,7 @@ class TestChannelPortPhase3(unittest.TestCase):
             self.assertEqual(env_card.content["cardAction"]["selected_items"], ["prod-cn", "prod-sg"])
             self.assertIn("[卡片交互]", drv.submitted[-1].prompt)
             self.assertIn("event_key=approve_deploy", drv.submitted[-1].prompt)
-            self.assertIn("is_owner=true", drv.submitted[-1].prompt)
+            self.assertIs(json.loads(drv.submitted[-1].prompt.splitlines()[-1])["owner"], True)
             # Card action MUST NOT emit streaming placeholder frame!
             card_write_ops = [op for op, _ in outbound_calls[outbound_before_card:] if op not in ("channel.get_chat", "channel.get_user", "channel.list_owners")]
             self.assertEqual(card_write_ops, [])

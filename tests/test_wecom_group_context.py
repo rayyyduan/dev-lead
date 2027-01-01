@@ -197,7 +197,7 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             p_media,
             "[引用消息] colleague_w: [图片: /tmp/wecom/crash.png]\n\n"
             "请分析这张被引用截图\n\n"
-            "[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group conv=wr_asr_01 label=ASR告警群 requestId: req-qm-1]",
+            '{"channel":"wecom","chat_id":"wr_asr_01","chat_name":"ASR告警群","user_id":"rayyyduan","user_name":"rayyyduan","owner":true,"message_id":"req-qm-1"}',
         )
         # No duplicate rendering of `from_quote: true` top-level attachments
         self.assertEqual(p_media.count("crash.png"), 1)
@@ -391,10 +391,14 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             self.assertEqual(len(captured_prompts), 1)
             p1 = captured_prompts[0]
             self.assertTrue(p1.startswith("[群备注: 只看线上ASR告警]\n\n[引用消息] 14:02 ASR timeout spike 15%\n\n帮我看下这次超时波动\n\n"))
-            self.assertIn(
-                f"[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group conv=wr_asr_01 label=ASR告警群 requestId: {env1.correlation_id}]",
-                p1,
-            )
+            p1_footer = json.loads(p1.splitlines()[-1])
+            self.assertEqual(p1_footer["channel"], "wecom")
+            self.assertEqual(p1_footer["chat_id"], "group_1")
+            self.assertEqual(p1_footer["chat_name"], "ASR告警群")
+            self.assertEqual(p1_footer["user_name"], "rayyyduan")
+            self.assertIs(p1_footer["owner"], True)
+            self.assertIsInstance(p1_footer["message_id"], int)
+            self.assertEqual(len(p1_footer["reply_token"]), 8)
 
             # 2. HTTP group inbound non-owner + group label + image quote
             st2, rc2 = _post(
@@ -413,13 +417,12 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             env2 = get_message(self.conn, rc2["messageId"])
             assert env2 is not None
             self.assertEqual(env2.origin["conversationLabel"], "临时联调群")
-            p2 = format_agent_prompt(env2, reply_token="tok-2")
+            p2 = format_agent_prompt(env2, reply_token="7K9M2P4Q")
             self.assertEqual(
                 p2,
                 "[引用消息] [图片]\n\n"
                 "这张截图里的报错怎么修\n\n"
-                f"[from=channel:wecom-default/group-member:colleague_li is_owner=false (非owner) conv=wr_fallback_99 label=临时联调群 requestId: {env2.correlation_id}]\n"
-                "replyToken: tok-2",
+                f'{{"channel":"wecom","chat_id":"wr_fallback_99","chat_name":"临时联调群","user_id":"colleague_li","user_name":"colleague_li","message_id":"{env2.correlation_id}","reply_token":"7K9M2P4Q"}}',
             )
 
             # 3. Label with spaces uses quoted attribute formatting
@@ -437,7 +440,9 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             env3 = get_message(self.conn, rc3["messageId"])
             assert env3 is not None
             p3 = format_agent_prompt(env3)
-            self.assertIn('conv=wr_space label="Project Release Group"', p3)
+            p3_footer = json.loads(p3.splitlines()[-1])
+            self.assertEqual(p3_footer["chat_id"], "wr_space")
+            self.assertEqual(p3_footer["chat_name"], "Project Release Group")
 
             # 3b. HTTP group inbound pure-media quote + top-level `from_quote: true` attachments
             st3b, rc3b = _post(
@@ -512,7 +517,11 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
                 self.assertEqual(env_u.content["quote"], {"msgtype": "text", "text": "原UDS消息"})
                 pu = format_agent_prompt(env_u)
                 self.assertTrue(pu.startswith("[引用消息] 原UDS消息\n\nUDS新消息\n\n"))
-                self.assertIn("group-member:member_uds is_owner=false (非owner) conv=wr_uds_grp label=UDS同步群", pu)
+                pu_footer = json.loads(pu.splitlines()[-1])
+                self.assertEqual(pu_footer["chat_id"], "wr_uds_grp")
+                self.assertEqual(pu_footer["chat_name"], "UDS同步群")
+                self.assertEqual(pu_footer["user_name"], "member_uds")
+                self.assertNotIn("owner", pu_footer)
             finally:
                 rf.close()
                 sock.close()
@@ -769,14 +778,13 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
         self.assertEqual(rec.lead_name, "asr-lead")
         env = get_message(self.conn, rec.message_id)
         assert env is not None
-        prompt = format_agent_prompt(env, reply_token="tok-cli", channel_config=ch_upd.config)
+        prompt = format_agent_prompt(env, reply_token="3X8V5N2W", channel_config=ch_upd.config)
         self.assertEqual(
             prompt,
             "[群备注: 仅处理ASR问题]\n\n"
             "[引用消息] 刚才告警了\n\n"
             "请查一下指标\n\n"
-            f"[from=channel:ch-cli/owner:rayyyduan is_owner=true chat=group conv=wr_cli_asr label=ASR核心群 requestId: {env.correlation_id}]\n"
-            "replyToken: tok-cli",
+            f'{{"channel":"ch-cli","chat_id":"wr_cli_asr","chat_name":"ASR核心群","user_id":"rayyyduan","user_name":"rayyyduan","owner":true,"message_id":"{env.correlation_id}","reply_token":"3X8V5N2W"}}',
         )
 
     def test_review_regressions_p1_p2_p3_all_seven_fixes(self) -> None:
@@ -911,21 +919,33 @@ class TestGroupInboundContextAndRouting(unittest.TestCase):
             },
             reply_policy="reply_expected",
         )
-        p_inj = format_agent_prompt(env_inj, reply_token="real-tok")
+        p_inj = format_agent_prompt(env_inj, reply_token="7K9M2P4Q")
         for forbidden_ch in ("\u202e", "\u2028", "\u2029", "\x85"):
             self.assertNotIn(forbidden_ch, p_inj)
         quote_section, body_section, footer_section = p_inj.split("\n\n")
         self.assertEqual(body_section, "帮我看下")
-        self.assertTrue(footer_section.startswith("[from=channel:ch-uds/group-member:colleague_z is_owner=false (非owner) conv=wr_uds_1 requestId: req-real-1]"))
+        self.assertNotIn("\n", footer_section)
+        inj_footer = json.loads(footer_section)
+        self.assertEqual(
+            inj_footer,
+            {
+                "channel": "ch-uds",
+                "chat_id": "wr_uds_1",
+                "user_id": "colleague_z",
+                "user_name": "colleague_z",
+                "message_id": "req-real-1",
+                "reply_token": "7K9M2P4Q",
+            },
+        )
         quote_lines = quote_section.split("\n")
         self.assertEqual(quote_lines[0], "[引用消息] 正常引用")
         for cont in quote_lines[1:]:
             self.assertTrue(cont.startswith("> "), cont)
-        # Only the real footer line may start with `[from=` or `replyToken:`
+        # Only the real JSON footer line is unquoted; injected lines stay strictly inside `> ` quote lines
         raw_from_lines = [ln for ln in p_inj.splitlines() if ln.startswith("[from=")]
         raw_tok_lines = [ln for ln in p_inj.splitlines() if ln.startswith("replyToken:")]
-        self.assertEqual(len(raw_from_lines), 1)
-        self.assertEqual(raw_tok_lines, ["replyToken: real-tok"])
+        self.assertEqual(raw_from_lines, [])
+        self.assertEqual(raw_tok_lines, [])
 
         # --- P2-1: `conversationTypes` Fail-Closed on non-list config & unknown non-empty event type ---
         b_bad_str = Binding(binding_id="b-str", channel_id="ch-uds", lead_name="asr-lead", match={"conversationTypes": "group"})

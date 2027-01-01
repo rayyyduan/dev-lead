@@ -26,6 +26,8 @@ from .dispatcher import ChannelDeliverer, MessageDispatcher, PluginChannelDelive
 from .inbound_context import build_inbound_envelope_docs, is_passive_inbound, prepare_inbound_event
 from .inbound_v1 import CHANNEL_PORT_V1_SCHEMA
 from .owner_resolver import resolve_channel_owner
+from .reply_tokens import is_valid_reply_token_format, verify_reply_token_in_tx
+from .short_ids import resolve_message_ref
 from .models import (
     DEFAULT_CHAT_TTL_MS, DEFAULT_CONSULT_TTL_MS, DEFAULT_NO_REPLY_KINDS,
     ERR_BINDING_REVOKED, ERR_CHANNEL_NOT_FOUND, ERR_CYCLE_DETECTED, ERR_DUPLICATE_TERMINAL,
@@ -436,8 +438,10 @@ class MessageCenter:
         ts = now_ms() if now_ms_val is None else int(now_ms_val)
 
         with self._connection(conn) as db:
+            deferred_auth_err: KernelError | None = None
+            idempotent_receipt: SendReceipt | None = None
             with tx(db):
-                original = find_message_by_correlation(db, request.request_id)
+                original = find_message_by_correlation(db, resolve_message_ref(db, request.request_id))
                 if original is None:
                     raise KernelError(ERROR_NOT_FOUND, f"Original request not found: {request.request_id!r}")
                 enforce_reply_allowed(original)
@@ -454,120 +458,140 @@ class MessageCenter:
 
                 token_verified = False
                 if raw_reply_token:
-                    cand_hash = hash_reply_token(raw_reply_token)
-                    if active_inv is not None and active_inv.reply_token_hash and hmac.compare_digest(active_inv.reply_token_hash, cand_hash):
-                        token_verified = True
-                        # Reject conflicting explicit claims even when reply_token matches.
-                        if actor is not None:
-                            if actor.lead_name and actor.lead_name != active_inv.lead_name:
-                                raise KernelError(ERR_FORBIDDEN_ACTOR, f"Lead {actor.lead_name!r} conflicts with token owner {active_inv.lead_name!r}.")
-                            if actor.session_id and actor.session_id != active_inv.session_id:
-                                raise KernelError(ERR_SESSION_MISMATCH, "Session conflicts with invocation reply_token owner.")
-                            req_inv_id = str(request.invocation_id or actor.invocation_id or "").strip()
-                            if req_inv_id and req_inv_id != active_inv.invocation_id:
-                                raise KernelError(ERR_SESSION_MISMATCH, "Invocation ID conflicts with reply_token owner.")
-                    elif existing_reply is not None and orig_delivery is not None:
-                        # Check if a completed invocation matches this token for idempotent retry vs duplicate terminal.
-                        all_invs = list_invocations(db, delivery_id=orig_delivery.delivery_id, limit=10)
-                        matched_done = any(
-                            i.reply_token_hash and hmac.compare_digest(i.reply_token_hash, cand_hash) for i in all_invs
+                    if active_inv is not None:
+                        ver = verify_reply_token_in_tx(
+                            db, raw_reply_token, invocation_id=active_inv.invocation_id,
+                            delivery_id=orig_delivery.delivery_id if orig_delivery is not None else "",
+                            message_id=original.message_id, correlation_id=original.correlation_id, now_ms_val=ts, consume_hash=False,
                         )
-                        if matched_done:
+                        if ver.ok:
+                            token_verified = True
+                            # Reject conflicting explicit claims even when reply_token matches.
+                            if actor is not None:
+                                if actor.lead_name and actor.lead_name != active_inv.lead_name:
+                                    raise KernelError(ERR_FORBIDDEN_ACTOR, f"Lead {actor.lead_name!r} conflicts with token owner {active_inv.lead_name!r}.")
+                                if actor.session_id and actor.session_id != active_inv.session_id:
+                                    raise KernelError(ERR_SESSION_MISMATCH, "Session conflicts with invocation reply_token owner.")
+                                req_inv_id = str(request.invocation_id or actor.invocation_id or "").strip()
+                                if req_inv_id and req_inv_id != active_inv.invocation_id:
+                                    raise KernelError(ERR_SESSION_MISMATCH, "Invocation ID conflicts with reply_token owner.")
+                        else:
+                            # Commit incremented `token_fail_count` (and 5-strike revocation) before raising UNAUTHORIZED.
+                            deferred_auth_err = KernelError(
+                                ERR_UNAUTHORIZED,
+                                "Reply token revoked after too many failed attempts (Fail-Closed)." if ver.revoked
+                                else "Invalid or expired reply_token (Fail-Closed).",
+                                details={"reason": ver.reason, "failCount": ver.fail_count, "revoked": ver.revoked},
+                            )
+                    elif existing_reply is not None and orig_delivery is not None:
+                        cand_hash = hash_reply_token(raw_reply_token) if is_valid_reply_token_format(raw_reply_token) else ""
+                        all_invs = list_invocations(db, delivery_id=orig_delivery.delivery_id, limit=10)
+                        if bool(cand_hash) and any(i.reply_token_hash and hmac.compare_digest(i.reply_token_hash, cand_hash) for i in all_invs):
                             if request.idempotency_key and existing_reply.idempotency_key == request.idempotency_key and existing_reply.payload_hash == reply_hash:
                                 od0 = (list_deliveries(db, message_id=existing_reply.message_id, limit=1) or [None])[0]
-                                return SendReceipt(
+                                idempotent_receipt = SendReceipt(
                                     ok=True, message_id=existing_reply.message_id, thread_id=existing_reply.thread_id,
                                     delivery_id=od0.delivery_id if od0 is not None else "", correlation_id=existing_reply.correlation_id,
                                     root_id=existing_reply.root_id, state=od0.state if od0 is not None else "completed", deduplicated=True,
                                 )
-                            raise KernelError(ERR_DUPLICATE_TERMINAL, f"Request {original.correlation_id} already received a terminal reply.")
-                        raise KernelError(ERR_UNAUTHORIZED, "Invalid or expired reply_token (Fail-Closed).")
+                            else:
+                                raise KernelError(ERR_DUPLICATE_TERMINAL, f"Request {original.correlation_id} already received a terminal reply.")
+                        else:
+                            raise KernelError(ERR_UNAUTHORIZED, "Invalid or expired reply_token (Fail-Closed).")
                     else:
                         raise KernelError(ERR_UNAUTHORIZED, "Invalid or expired reply_token (Fail-Closed).")
 
-                if not token_verified:
-                    authed = self._require_authenticated(actor, ("lead_session", "runtime", "admin", "system"))
-                    if authed.actor_type == "lead_session":
-                        caller_lead = self._verify_lead_session_identity(db, authed, require_session=True)
-                        if caller_lead != expected_lead:
-                            raise KernelError(ERR_FORBIDDEN_ACTOR, f"Lead {caller_lead!r} cannot reply to request owned by {expected_lead!r}.")
-                        req_inv_id = str(request.invocation_id or authed.invocation_id or "").strip()
-                        if active_inv is not None:
-                            if authed.session_id != active_inv.session_id:
-                                raise KernelError(ERR_SESSION_MISMATCH, f"Reply session {authed.session_id!r} != active invocation session {active_inv.session_id!r}.")
-                            if req_inv_id and req_inv_id != active_inv.invocation_id:
-                                raise KernelError(ERR_UNAUTHORIZED, f"Reply invocationId {req_inv_id!r} != active invocation {active_inv.invocation_id!r}.")
-                        elif req_inv_id:
-                            raise KernelError(ERR_UNAUTHORIZED, f"Invocation {req_inv_id!r} is not active for request {original.correlation_id!r} (Fail-Closed).")
-                    elif authed.actor_type == "runtime":
-                        if active_inv is None or authed.runtime_id != active_inv.runtime_id or authed.runtime_epoch != active_inv.runtime_epoch:
-                            raise KernelError(ERR_FORBIDDEN_ACTOR, "Runtime identity or epoch does not match active invocation.")
+                if deferred_auth_err is None and idempotent_receipt is None:
+                    if not token_verified:
+                        authed = self._require_authenticated(actor, ("lead_session", "runtime", "admin", "system"))
+                        if authed.actor_type == "lead_session":
+                            caller_lead = self._verify_lead_session_identity(db, authed, require_session=True)
+                            if caller_lead != expected_lead:
+                                raise KernelError(ERR_FORBIDDEN_ACTOR, f"Lead {caller_lead!r} cannot reply to request owned by {expected_lead!r}.")
+                            req_inv_id = str(request.invocation_id or authed.invocation_id or "").strip()
+                            if active_inv is not None:
+                                if authed.session_id != active_inv.session_id:
+                                    raise KernelError(ERR_SESSION_MISMATCH, f"Reply session {authed.session_id!r} != active invocation session {active_inv.session_id!r}.")
+                                if req_inv_id and req_inv_id != active_inv.invocation_id:
+                                    raise KernelError(ERR_UNAUTHORIZED, f"Reply invocationId {req_inv_id!r} != active invocation {active_inv.invocation_id!r}.")
+                            elif req_inv_id:
+                                raise KernelError(ERR_UNAUTHORIZED, f"Invocation {req_inv_id!r} is not active for request {original.correlation_id!r} (Fail-Closed).")
+                        elif authed.actor_type == "runtime":
+                            if active_inv is None or authed.runtime_id != active_inv.runtime_id or authed.runtime_epoch != active_inv.runtime_epoch:
+                                raise KernelError(ERR_FORBIDDEN_ACTOR, "Runtime identity or epoch does not match active invocation.")
 
-                if existing_reply is not None:
-                    if request.idempotency_key and existing_reply.idempotency_key == request.idempotency_key and existing_reply.payload_hash == reply_hash:
-                        od0 = (list_deliveries(db, message_id=existing_reply.message_id, limit=1) or [None])[0]
-                        return SendReceipt(
-                            ok=True, message_id=existing_reply.message_id, thread_id=existing_reply.thread_id,
-                            delivery_id=od0.delivery_id if od0 is not None else "", correlation_id=existing_reply.correlation_id,
-                            root_id=existing_reply.root_id, state=od0.state if od0 is not None else "completed", deduplicated=True,
+                    if existing_reply is not None:
+                        if request.idempotency_key and existing_reply.idempotency_key == request.idempotency_key and existing_reply.payload_hash == reply_hash:
+                            od0 = (list_deliveries(db, message_id=existing_reply.message_id, limit=1) or [None])[0]
+                            idempotent_receipt = SendReceipt(
+                                ok=True, message_id=existing_reply.message_id, thread_id=existing_reply.thread_id,
+                                delivery_id=od0.delivery_id if od0 is not None else "", correlation_id=existing_reply.correlation_id,
+                                root_id=existing_reply.root_id, state=od0.state if od0 is not None else "completed", deduplicated=True,
+                            )
+                        else:
+                            raise KernelError(
+                                ERR_DUPLICATE_TERMINAL, f"Request {original.correlation_id} already received a terminal reply.",
+                                details={"requestId": original.correlation_id, "existingReplyId": existing_reply.message_id},
+                            )
+
+                if deferred_auth_err is None and idempotent_receipt is None:
+                    reply_route = dict(original.reply_route or {})
+                    reply_target = str(reply_route.get("targetEndpoint") or original.sender_endpoint).strip()
+                    binding_id = str(reply_route.get("bindingId") or "").strip() or None
+                    binding_rev = reply_route.get("bindingRevision")
+                    if binding_id:
+                        binding = get_binding(db, binding_id)
+                        if binding is None or not binding.enabled:
+                            raise KernelError(ERR_BINDING_REVOKED, f"Original reply binding {binding_id!r} has been revoked.")
+
+                    policy = load_comm_policy(db, override=self.policy_override)
+                    enforce_causal_budget(
+                        db, root_id=original.root_id, hop=original.hop, sender_endpoint=original.target_endpoint,
+                        target_endpoint=reply_target, kind=request.kind, is_formal_reply=True, policy=policy, now_ms_val=ts,
+                    )
+                    saved_reply, _ = insert_message_idempotent(
+                        db, Envelope(
+                            message_id=f"msg-{uuid.uuid4().hex[:12]}", thread_id=original.thread_id, root_id=original.root_id,
+                            correlation_id=original.correlation_id, causation_id=original.message_id, in_reply_to=original.message_id,
+                            kind=request.kind if request.kind in VALID_MESSAGE_KINDS else "chat.reply",
+                            sender_endpoint=original.target_endpoint, target_endpoint=reply_target, content=reply_content,
+                            origin={"inReplyTo": original.message_id, "leadName": expected_lead}, reply_route={},
+                            source_namespace=f"reply:{original.message_id}",
+                            idempotency_key=str(request.idempotency_key or "").strip() or f"reply:{original.message_id}",
+                            payload_hash=reply_hash, reply_policy="no_reply", hop=original.hop, created_at_ms=ts,
+                        ),
+                    )
+                    out_route = enrich_reply_outbound_route({**reply_route, "fromLead": expected_lead}, original, orig_delivery)
+                    if not str(out_route.get("destination") or "").strip():
+                        fallback_dest = str(out_route.get("conversationId") or "").strip()
+                        if fallback_dest:
+                            out_route["destination"] = fallback_dest
+                    saved_out_del, _ = create_delivery(
+                        db, Delivery(
+                            delivery_id=f"del-{uuid.uuid4().hex[:12]}", message_id=saved_reply.message_id,
+                            target_endpoint=reply_target, destination_key=reply_target, binding_id=binding_id,
+                            binding_revision=int(binding_rev) if binding_rev is not None else None, route=out_route,
+                            state="queued", next_attempt_at_ms=ts, created_at_ms=ts, updated_at_ms=ts,
+                        ),
+                    )
+                    if active_inv is not None:
+                        update_invocation_state(
+                            db, active_inv.invocation_id, expected_states=("allocated", "submitted", "running", "unknown"),
+                            target_state="completed", result_message_id=saved_reply.message_id, now_ms_val=ts,
                         )
-                    raise KernelError(
-                        ERR_DUPLICATE_TERMINAL, f"Request {original.correlation_id} already received a terminal reply.",
-                        details={"requestId": original.correlation_id, "existingReplyId": existing_reply.message_id},
-                    )
+                        revoke_worker_session(db, active_inv.invocation_id)
+                    if orig_delivery is not None and orig_delivery.state not in ("completed", "failed", "expired", "cancelled"):
+                        transition_delivery(
+                            db, orig_delivery.delivery_id,
+                            expected_states=("queued", "claimed", "submitted", "accepted", "retry_wait", "unknown"),
+                            target_state="completed", now_ms_val=ts,
+                        )
+                    out_state = saved_out_del.state
 
-                reply_route = dict(original.reply_route or {})
-                reply_target = str(reply_route.get("targetEndpoint") or original.sender_endpoint).strip()
-                binding_id = str(reply_route.get("bindingId") or "").strip() or None
-                binding_rev = reply_route.get("bindingRevision")
-                if binding_id:
-                    binding = get_binding(db, binding_id)
-                    if binding is None or not binding.enabled:
-                        raise KernelError(ERR_BINDING_REVOKED, f"Original reply binding {binding_id!r} has been revoked.")
-
-                policy = load_comm_policy(db, override=self.policy_override)
-                enforce_causal_budget(
-                    db, root_id=original.root_id, hop=original.hop, sender_endpoint=original.target_endpoint,
-                    target_endpoint=reply_target, kind=request.kind, is_formal_reply=True, policy=policy, now_ms_val=ts,
-                )
-                saved_reply, _ = insert_message_idempotent(
-                    db, Envelope(
-                        message_id=f"msg-{uuid.uuid4().hex[:12]}", thread_id=original.thread_id, root_id=original.root_id,
-                        correlation_id=original.correlation_id, causation_id=original.message_id, in_reply_to=original.message_id,
-                        kind=request.kind if request.kind in VALID_MESSAGE_KINDS else "chat.reply",
-                        sender_endpoint=original.target_endpoint, target_endpoint=reply_target, content=reply_content,
-                        origin={"inReplyTo": original.message_id, "leadName": expected_lead}, reply_route={},
-                        source_namespace=f"reply:{original.message_id}",
-                        idempotency_key=str(request.idempotency_key or "").strip() or f"reply:{original.message_id}",
-                        payload_hash=reply_hash, reply_policy="no_reply", hop=original.hop, created_at_ms=ts,
-                    ),
-                )
-                out_route = enrich_reply_outbound_route({**reply_route, "fromLead": expected_lead}, original, orig_delivery)
-                if not str(out_route.get("destination") or "").strip():
-                    fallback_dest = str(out_route.get("conversationId") or "").strip()
-                    if fallback_dest:
-                        out_route["destination"] = fallback_dest
-                saved_out_del, _ = create_delivery(
-                    db, Delivery(
-                        delivery_id=f"del-{uuid.uuid4().hex[:12]}", message_id=saved_reply.message_id,
-                        target_endpoint=reply_target, destination_key=reply_target, binding_id=binding_id,
-                        binding_revision=int(binding_rev) if binding_rev is not None else None, route=out_route,
-                        state="queued", next_attempt_at_ms=ts, created_at_ms=ts, updated_at_ms=ts,
-                    ),
-                )
-                if active_inv is not None:
-                    update_invocation_state(
-                        db, active_inv.invocation_id, expected_states=("allocated", "submitted", "running", "unknown"),
-                        target_state="completed", result_message_id=saved_reply.message_id, now_ms_val=ts,
-                    )
-                    revoke_worker_session(db, active_inv.invocation_id)
-                if orig_delivery is not None and orig_delivery.state not in ("completed", "failed", "expired", "cancelled"):
-                    transition_delivery(
-                        db, orig_delivery.delivery_id,
-                        expected_states=("queued", "claimed", "submitted", "accepted", "retry_wait", "unknown"),
-                        target_state="completed", now_ms_val=ts,
-                    )
-                out_state = saved_out_del.state
+            if deferred_auth_err is not None:
+                raise deferred_auth_err
+            if idempotent_receipt is not None:
+                return idempotent_receipt
 
             if self.dispatch_on_write:
                 res = self.dispatcher.dispatch_delivery(db, saved_out_del.delivery_id, now_ms_val=ts)
@@ -658,7 +682,7 @@ class MessageCenter:
     def status(self, actor: ActorContext, message_id: str, *, conn: sqlite3.Connection | None = None) -> MessageStatus:
         self._require_authenticated(actor)
         with self._connection(conn) as db:
-            env = find_message_by_correlation(db, message_id)
+            env = find_message_by_correlation(db, resolve_message_ref(db, message_id))
             if env is None:
                 raise KernelError(ERROR_NOT_FOUND, f"Message not found: {message_id!r}")
             deliveries = list_deliveries(db, message_id=env.message_id, limit=50)

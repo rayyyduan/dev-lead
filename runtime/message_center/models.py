@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import hashlib
 import re
-import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
 from core.errors import KernelError
 from core.utils import jdumps
+from .reply_tokens import (
+    CROCKFORD_BASE32_ALPHABET,
+    MAX_REPLY_TOKEN_FAILURES,
+    REPLY_TOKEN_LENGTH,
+    generate_reply_token,
+    hash_reply_token,
+)
 
 # Stable machine-readable Message Center error codes (usable with `KernelError`).
 ERR_AMBIGUOUS_ROUTE = "AMBIGUOUS_ROUTE"
@@ -186,19 +192,6 @@ def normalize_inbound_attachments(raw: Any) -> list[dict[str, Any]]:
 
 def compute_payload_hash(content: dict[str, Any]) -> str:
     return hashlib.sha256(jdumps(content).encode("utf-8")).hexdigest()[:32]
-
-
-def hash_reply_token(token: str) -> str:
-    clean = str(token or "").strip()
-    if not clean:
-        return ""
-    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
-
-
-def generate_reply_token() -> tuple[str, str]:
-    """Generate a 24-byte random one-time invocation reply token and its SHA-256 hex digest."""
-    plaintext = secrets.token_hex(24)
-    return plaintext, hash_reply_token(plaintext)
 
 
 @dataclass(frozen=True)
@@ -445,6 +438,7 @@ class Invocation:
     heartbeat_at_ms: int | None = None
     finished_at_ms: int | None = None
     reply_token_hash: str = ""
+    token_fail_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {

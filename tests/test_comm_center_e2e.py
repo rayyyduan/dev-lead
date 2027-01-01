@@ -446,7 +446,10 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         argv = calls[0]["argv"]
         self.assertEqual(argv[:4], ["agentapi", "send-message", "--as-user", "sess-ag-core"])
         prompt = argv[4]
-        self.assertIn(f"requestId: {req_id}", prompt)
+        s1_footer = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(s1_footer["channel"], "wecom")
+        self.assertIsInstance(s1_footer["message_id"], int)
+        self.assertEqual(len(s1_footer["reply_token"]), 8)
         self.assertIn("请汇报全链路集成进度", prompt)
         self.assertNotIn(csrf_secret, prompt)
 
@@ -599,7 +602,9 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         )
         calls = _wait_until(lambda: _read_jsonl(capture_file), timeout_s=8.0, label="auto-replayed invocation")
         self.assertEqual(len(calls), 1)
-        self.assertIn(f"requestId: {req_id}", calls[0]["argv"][4])
+        s2_footer = json.loads(calls[0]["argv"][4].splitlines()[-1])
+        self.assertEqual(s2_footer["channel"], "wecom")
+        self.assertIsInstance(s2_footer["message_id"], int)
         self.assertIn("离线排队测试消息", calls[0]["argv"][4])
 
     # ------------------------------------------------------------------
@@ -982,12 +987,12 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         self.assertTrue(h["ok"])
         self.assertLess(rpc_elapsed_s, 0.2, f"dev-lead.sock health blocked for {rpc_elapsed_s:.2f}s")
 
-        # Wait for slow agentapi to finish and extract one-time replyToken from prompt
+        # Wait for slow agentapi to finish and extract one-time 8-char reply_token from JSON footer
         calls = _wait_until(lambda: _read_jsonl(capture_file), timeout_s=8.0, label="slow agentapi completion")
         prompt = calls[0]["argv"][4]
-        m_tok = re.search(r"replyToken:\s*(\S+)", prompt)
-        self.assertIsNotNone(m_tok, f"Expected replyToken in prompt: {prompt!r}")
-        reply_token = m_tok.group(1)
+        s6_footer = json.loads(prompt.splitlines()[-1])
+        reply_token = str(s6_footer.get("reply_token") or "")
+        self.assertEqual(len(reply_token), 8, f"Expected 8-char reply_token in prompt: {prompt!r}")
 
         # Real zero-env MCP server (NO ANTIGRAVITY_CONVERSATION_ID / DEV_LEAD_SESSION_ID at all!)
         zero_env_mcp = DevLeadMCPServer(self.home, actor_env={})
@@ -1075,9 +1080,9 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         self.assertEqual(status, 202)
         req_id = ingest_resp["correlationId"]
         calls = _wait_until(lambda: _read_jsonl(capture_file), timeout_s=8.0, label="s7 agentapi wake")
-        m_tok = re.search(r"replyToken:\s*(\S+)", calls[0]["argv"][4])
-        self.assertIsNotNone(m_tok)
-        reply_token = m_tok.group(1)
+        s7_footer = json.loads(calls[0]["argv"][4].splitlines()[-1])
+        reply_token = str(s7_footer.get("reply_token") or "")
+        self.assertEqual(len(reply_token), 8)
 
         # 1. Second in-process DevLeadServiceServer targeting same home/socket MUST fail-closed immediately
         with self.assertRaises(RuntimeError) as dup_inproc:
@@ -1245,8 +1250,11 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         calls1 = _wait_until(lambda: _read_jsonl(capture_file), timeout_s=8.0, label="t27 owner wake")
         prompt1 = calls1[0]["argv"][4]
         self.assertTrue(prompt1.startswith("主人群里确认状态\n\n"))
-        self.assertIn("from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group", prompt1)
-        self.assertNotIn("非owner", prompt1)
+        f1 = json.loads(prompt1.splitlines()[-1])
+        self.assertEqual(f1["channel"], "wecom")
+        self.assertTrue(str(f1["chat_id"]).startswith("group_"))
+        self.assertEqual(f1["user_name"], "rayyyduan")
+        self.assertIs(f1["owner"], True)
 
         rep1 = lead_mcp.call_tool(
             "devlead_message_reply",
@@ -1281,7 +1289,11 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         calls2 = _wait_until(lambda: _read_jsonl(capture_file) if len(_read_jsonl(capture_file)) >= 2 else None, timeout_s=8.0, label="t27 member wake")
         prompt2 = calls2[1]["argv"][4]
         self.assertTrue(prompt2.startswith("同事群里发图咨询\n\n"))
-        self.assertIn("from=channel:wecom-default/group-member:teammate_wu is_owner=false (非owner)", prompt2)
+        f2 = json.loads(prompt2.splitlines()[-1])
+        self.assertEqual(f2["channel"], "wecom")
+        self.assertTrue(str(f2["chat_id"]).startswith("group_"))
+        self.assertEqual(f2["user_name"], "teammate_wu")
+        self.assertNotIn("owner", f2)
 
         rep2 = lead_mcp.call_tool(
             "devlead_message_reply",
@@ -1308,7 +1320,12 @@ class TestCommCenterCrossProcessE2E(unittest.TestCase):
         self.assertEqual(st3, 202)
         calls3 = _wait_until(lambda: _read_jsonl(capture_file) if len(_read_jsonl(capture_file)) >= 3 else None, timeout_s=8.0, label="t27 spoof wake")
         prompt3 = calls3[2]["argv"][4]
-        self.assertIn("from=channel:wecom-default/member:spoof_user is_owner=false (非owner)", prompt3)
+        f3 = json.loads(prompt3.splitlines()[-1])
+        self.assertEqual(f3["channel"], "wecom")
+        self.assertTrue(str(f3["chat_id"]).startswith("dm_"))
+        self.assertEqual(f3["user_name"], "spoof_user")
+        self.assertNotIn("owner", f3)
+        self.assertNotIn("chat_name", f3)
         rep3 = lead_mcp.call_tool(
             "devlead_message_reply",
             {"request_id": r3["correlationId"], "text": "已按非 owner 识别回复"},

@@ -848,21 +848,20 @@ class TestAsyncioTransports(unittest.TestCase):
                 self.assertEqual(insp.state, "idle")
                 responder.join(timeout=3.0)
 
-                # 1. Verify runtime.invoke omits `projectId` when unspecified (P0-3), and carries replyToken (P0-2).
+                # 1. Verify runtime.invoke omits `projectId` when unspecified (P0-3), and carries 8-char JSON reply_token.
                 ops = [f["op"] for f in received_frames]
                 self.assertEqual(ops, ["runtime.invoke", "runtime.inspect"])
                 inv_frame = received_frames[0]
                 self.assertEqual(inv_frame["sessionId"], "conv-rt-live-1")
                 self.assertNotIn("projectId", inv_frame)
-                self.assertIn(rec.correlation_id, inv_frame["prompt"])
-                self.assertIn("replyToken:", inv_frame["prompt"])
+                inv_footer = json.loads(inv_frame["prompt"].splitlines()[-1])
+                self.assertIsInstance(inv_footer["message_id"], int)
+                self.assertIn("reply_token", inv_footer)
                 self.assertEqual(inv_frame["timeoutMs"], 30000)
 
-                # Extract plaintext replyToken from prompt and verify zero-trust reply works WITHOUT trusted ActorContext,
-                # while plaintext token is NEVER stored in SQLite!
-                token_line = [ln for ln in inv_frame["prompt"].splitlines() if ln.startswith("replyToken:")][0]
-                plain_reply_token = token_line.split(":", 1)[1].strip()
-                self.assertEqual(len(plain_reply_token), 48)
+                # Extract plaintext 8-char Crockford Base32 reply_token from JSON footer; plaintext is NEVER stored in SQLite!
+                plain_reply_token = str(inv_footer["reply_token"])
+                self.assertEqual(len(plain_reply_token), 8)
                 conn_chk = open_db(self.home)
                 try:
                     inv_rows = conn_chk.execute("SELECT reply_token_hash FROM mc_invocations").fetchall()
@@ -1352,25 +1351,25 @@ class TestReviewFixRegressions(unittest.TestCase):
             content={"text": "  请帮忙排查 CI 失败  "},
             reply_policy="reply_expected",
         )
-        prompt = format_agent_prompt(env_reply, reply_token="tok-abc")
+        prompt = format_agent_prompt(env_reply, reply_token="9R4T6Y8Z")
         self.assertEqual(
             prompt,
-            "请帮忙排查 CI 失败\n\n[from=lead:大总管 requestId: req-prompt-1]\nreplyToken: tok-abc",
+            '请帮忙排查 CI 失败\n\n{"lead":"大总管","message_id":"req-prompt-1","reply_token":"9R4T6Y8Z"}',
         )
         self.assertNotIn("调用", prompt)
         self.assertNotIn("call", prompt.lower())
 
-        # reply_expected without token stays 1 compact line with zero tool-call lecture
+        # reply_expected without token stays 1 compact JSON line with zero tool-call lecture
         prompt_no_tok = format_agent_prompt(env_reply)
         self.assertEqual(
             prompt_no_tok,
-            "请帮忙排查 CI 失败\n\n[from=lead:大总管 requestId: req-prompt-1]",
+            '请帮忙排查 CI 失败\n\n{"lead":"大总管","message_id":"req-prompt-1"}',
         )
-        self.assertNotIn("replyToken:", prompt_no_tok)
+        self.assertNotIn("reply_token", prompt_no_tok)
         self.assertNotIn("调用", prompt_no_tok)
         self.assertNotIn("call", prompt_no_tok.lower())
 
-        # no_reply omits replyToken and keeps single-line footer
+        # no_reply omits reply_token and keeps single-line JSON footer
         env_no_reply = Envelope(
             message_id="msg-prompt-2",
             thread_id="thr-2",
@@ -1387,12 +1386,12 @@ class TestReviewFixRegressions(unittest.TestCase):
         prompt_nr = format_agent_prompt(env_no_reply, reply_token="ignored")
         self.assertEqual(
             prompt_nr,
-            "构建已完成\n\n[from=system:watcher requestId: req-prompt-2]",
+            '构建已完成\n\n{"lead":"system:watcher","message_id":"req-prompt-2"}',
         )
-        self.assertNotIn("replyToken:", prompt_nr)
+        self.assertNotIn("reply_token", prompt_nr)
         self.assertNotIn("devlead_message_reply", prompt_nr)
 
-        # empty body starts directly with compact metadata line
+        # empty body starts directly with compact JSON footer line
         env_empty = Envelope(
             message_id="msg-prompt-3",
             thread_id="thr-3",
@@ -1407,7 +1406,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             reply_policy="no_reply",
         )
         prompt_empty = format_agent_prompt(env_empty)
-        self.assertEqual(prompt_empty, "[from=system:watcher requestId: req-prompt-3]")
+        self.assertEqual(prompt_empty, '{"lead":"system:watcher","message_id":"req-prompt-3"}')
 
     def test_reconcile_stale_completes_idle_no_reply_without_orphaning(self) -> None:
         mgr = RuntimeManager()
@@ -2043,10 +2042,10 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertIs(env_dm_owner.content["metadata"]["is_owner"], True)
             self.assertEqual(env_dm_owner.content["metadata"]["from_userid"], "rayyyduan")
             self.assertEqual(env_dm_owner.reply_route["destination"], "rayyyduan")
-            prompt_dm_owner = format_agent_prompt(env_dm_owner, reply_token="tok-dm")
+            prompt_dm_owner = format_agent_prompt(env_dm_owner, reply_token="3X8V5N2W")
             self.assertEqual(
                 prompt_dm_owner,
-                f"单聊主人的指令\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true requestId: {env_dm_owner.correlation_id}]\nreplyToken: tok-dm",
+                f'单聊主人的指令\n\n{{"channel":"wecom","chat_id":"rayyyduan","user_id":"rayyyduan","user_name":"rayyyduan","owner":true,"message_id":"{env_dm_owner.correlation_id}","reply_token":"3X8V5N2W"}}',
             )
 
             st_grp_owner, r_grp_owner = _post(
@@ -2066,10 +2065,10 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertIs(env_grp_owner.content["metadata"]["is_owner"], True)
             self.assertEqual(env_grp_owner.reply_route["destination"], "wrGroupT27")
             self.assertEqual(env_grp_owner.reply_route["chatType"], "group")
-            prompt_grp_owner = format_agent_prompt(env_grp_owner, reply_token="tok-go")
+            prompt_grp_owner = format_agent_prompt(env_grp_owner, reply_token="7K9M2P4Q")
             self.assertEqual(
                 prompt_grp_owner,
-                f"群里主人的提问\n\n[from=channel:wecom-default/owner:rayyyduan is_owner=true chat=group conv=wrGroupT27 requestId: {env_grp_owner.correlation_id}]\nreplyToken: tok-go",
+                f'群里主人的提问\n\n{{"channel":"wecom","chat_id":"wrGroupT27","user_id":"rayyyduan","user_name":"rayyyduan","owner":true,"message_id":"{env_grp_owner.correlation_id}","reply_token":"7K9M2P4Q"}}',
             )
 
             # 3. HTTP inbound: non-owner group member with skipped media attachments (no local path; inbound `from_owner` stripped)
@@ -2101,10 +2100,10 @@ class TestReviewFixRegressions(unittest.TestCase):
             self.assertEqual(env_grp_member.content["metadata"].get("attachments"), skipped_att_expected)
             for forbidden_path_key in ("path", "local_path", "localPath", "file_path", "filePath", "from_owner"):
                 self.assertNotIn(forbidden_path_key, persisted_atts[0])
-            prompt_grp_member = format_agent_prompt(env_grp_member, reply_token="tok-gm")
+            prompt_grp_member = format_agent_prompt(env_grp_member, reply_token="2H4J6K8M")
             self.assertEqual(
                 prompt_grp_member,
-                f"群成员发了一张图请看一下\n\n[from=channel:wecom-default/group-member:colleague_zhang is_owner=false (非owner) conv=wrGroupT27 requestId: {env_grp_member.correlation_id}]\nreplyToken: tok-gm",
+                f'群成员发了一张图请看一下\n\n{{"channel":"wecom","chat_id":"wrGroupT27","user_id":"colleague_zhang","user_name":"colleague_zhang","message_id":"{env_grp_member.correlation_id}","reply_token":"2H4J6K8M"}}',
             )
 
             # 4. Fail-Closed over HTTP bridge: missing is_owner or spoofed True/null/"true"/1 all resolve to False for non-owners
@@ -2135,7 +2134,7 @@ class TestReviewFixRegressions(unittest.TestCase):
                 prompt_fc = format_agent_prompt(env_fc)
                 self.assertEqual(
                     prompt_fc,
-                    f"测试 {label}\n\n[from=channel:wecom-default/member:user_{label} is_owner=false (非owner) requestId: {env_fc.correlation_id}]",
+                    f'测试 {label}\n\n{{"channel":"wecom","chat_id":"user_{label}","user_id":"user_{label}","user_name":"user_{label}","message_id":"{env_fc.correlation_id}"}}',
                     label,
                 )
 
@@ -2260,8 +2259,8 @@ class TestReviewFixRegressions(unittest.TestCase):
                 reply_policy="reply_expected",
             )
             self.assertEqual(
-                format_agent_prompt(env_lead, reply_token="tok-lead"),
-                "内部协同\n\n[from=lead:大总管 requestId: req-lead-keep]\nreplyToken: tok-lead",
+                format_agent_prompt(env_lead, reply_token="9R4T6Y8Z"),
+                '内部协同\n\n{"lead":"大总管","message_id":"req-lead-keep","reply_token":"9R4T6Y8Z"}',
             )
         finally:
             server.stop()

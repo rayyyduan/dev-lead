@@ -18,8 +18,11 @@ __all__ = [
     "V8_COLUMN_EXTENSIONS",
     "V8_DDL_STATEMENTS",
     "V9_DDL_STATEMENTS",
+    "V10_COLUMN_EXTENSIONS",
+    "V10_DDL_STATEMENTS",
     "apply_v7_ddl",
     "apply_v9_ddl",
+    "apply_v10_migrations",
 ]
 
 # Schema v6: Message Center tables (`mc_channels`, `mc_bindings`, `mc_threads`, `mc_messages`,
@@ -157,6 +160,7 @@ MESSAGE_CENTER_DDL_STATEMENTS: tuple[str, ...] = (
         heartbeat_at_ms INTEGER,
         finished_at_ms INTEGER,
         reply_token_hash TEXT NOT NULL DEFAULT '',
+        token_fail_count INTEGER NOT NULL DEFAULT 0,
         UNIQUE(delivery_id, attempt)
     )
     """,
@@ -416,6 +420,27 @@ def _backfill_v9_chats_from_channels(conn: sqlite3.Connection) -> int:
                     )
                     touched += 1
     return touched
+
+
+# Schema v10: add `token_fail_count` to `mc_invocations` for persistent 5-strike reply token revocation.
+V10_COLUMN_EXTENSIONS: tuple[tuple[str, str, str], ...] = (
+    ("mc_invocations", "token_fail_count", "ALTER TABLE mc_invocations ADD COLUMN token_fail_count INTEGER NOT NULL DEFAULT 0"),
+)
+V10_DDL_STATEMENTS: tuple[str, ...] = ()
+
+
+def apply_v10_migrations(conn: sqlite3.Connection) -> bool:
+    """Idempotently ensure `mc_invocations.token_fail_count` exists on legacy v6-v9 databases."""
+    rows = conn.execute("PRAGMA table_info(mc_invocations)").fetchall()
+    if not rows:
+        return False
+    cols = {str(r[1]) for r in rows}
+    added = False
+    for tbl, col, alter_sql in V10_COLUMN_EXTENSIONS:
+        if tbl == "mc_invocations" and col not in cols:
+            conn.execute(alter_sql)
+            added = True
+    return added
 
 
 def apply_v9_ddl(conn: sqlite3.Connection) -> int:

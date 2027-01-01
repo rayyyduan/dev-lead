@@ -111,7 +111,7 @@ def build_message_tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "required": ["request_id", "text"],
                 "properties": {
-                    "request_id": {"type": "string", "minLength": 1, "description": "Original requestId or messageId."},
+                    "request_id": {"type": ["string", "integer"], "description": "Original requestId or short integer message_id."},
                     "text": {"type": "string", "minLength": 1, "description": "Final reply text for the requester."},
                     "kind": {
                         "type": "string",
@@ -137,7 +137,7 @@ def build_message_tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "required": ["message_id"],
                 "properties": {
-                    "message_id": {"type": "string", "minLength": 1, "description": "Message ID or correlation requestId."},
+                    "message_id": {"type": ["string", "integer"], "description": "Short integer message_id, messageId, or correlation requestId."},
                 },
                 "additionalProperties": False,
             },
@@ -449,7 +449,7 @@ def handle_message_tool(server: Any, name: str, args: dict[str, Any]) -> dict[st
             {
                 "op": "comm_reply",
                 "actor": actor_dict,
-                "request_id": str(args["request_id"]).strip(),
+                "request_id": "" if isinstance(args["request_id"], bool) else str(args["request_id"]).strip(),
                 "text": str(args["text"]).strip(),
                 "kind": str(args.get("kind") or "chat.reply").strip(),
                 "reply_token": reply_token,
@@ -465,7 +465,7 @@ def handle_message_tool(server: Any, name: str, args: dict[str, Any]) -> dict[st
             {
                 "op": "comm_status",
                 "actor": actor_dict,
-                "message_id": str(args["message_id"]).strip(),
+                "message_id": "" if isinstance(args["message_id"], bool) else str(args["message_id"]).strip(),
             },
         )
 

@@ -6,6 +6,7 @@ Zero external dependencies — Python 3.12 standard library only.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -39,6 +40,13 @@ TIME_DIVIDER_TEMPLATE = (
 PLAIN_TIME_DIVIDER_TEMPLATE = "--- `MM-DD HH:MM` ---"
 DEFAULT_GREETING_LINE = r"> 🐱：$\color{#c8b89d}{\text{<随口猫语>}}$"
 PLAIN_GREETING_LINE = "> 🐱：<随口猫语>"
+
+COMM_PROTOCOL_RULES: tuple[str, ...] = (
+    '仅带 "owner":true 为老板；有 reply_token 时用 comm reply 回复，无则默认静默。',
+    'comm reply --message-id <message_id> --reply-token <reply_token> "正文"',
+    'comm history --chat-id <chat_id>',
+    'comm send --chat-id <chat_id> "正文"  （内部传 --lead <lead>）',
+)
 
 _STYLE_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*)?(?:回复风格|reply_style)\s*[:：]\s*`?([A-Za-z0-9_-]+)`?",
@@ -231,6 +239,25 @@ def build_style_rule_lines(style: str, header: str) -> list[str]:
     ]
 
 
+def is_message_center_injected(text: str) -> bool:
+    """Detect legacy or T42 single-line JSON Message Center prompt injections (guards W2 memory candidates)."""
+    if not text:
+        return False
+    if ("[from=" in text and "requestId:" in text) or ("Message Center 通信" in text):
+        return True
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines or not (lines[-1].startswith("{") and lines[-1].endswith("}")):
+        return False
+    try:
+        obj = json.loads(lines[-1])
+    except Exception:
+        return False
+    mid = obj.get("message_id") if isinstance(obj, dict) else None
+    if not ((isinstance(mid, int) and not isinstance(mid, bool) and mid > 0) or (isinstance(mid, str) and mid.startswith(("req-", "msg-")))):
+        return False
+    return bool(isinstance(obj.get("channel"), str) and obj["channel"].strip() and isinstance(obj.get("chat_id"), str) and obj["chat_id"].strip()) or bool(isinstance(obj.get("lead"), str) and obj["lead"].strip())
+
+
 def format_watchdog_alerts(health: dict[str, Any]) -> list[str]:
     if not health.get("needsAttention"):
         return []
@@ -353,6 +380,7 @@ def build_recovery_message(
     cli_pref = _cli_prefix(home)
     lines.extend([
         "核心规则：", *build_style_rule_lines(style, header), *recovery_rules,
+        "消息中心规则：", *COMM_PROTOCOL_RULES,
         f"只读投影：`{state_path}`（严禁手改，写操作走 `{cli_pref} ...`） | 全局偏好：`{prefs_path}` | 报告目录：`{home / lead / 'reports'}`",
     ])
     if recent := [s["file"] for s in runtime.read_recent_summaries(home, lead, limit=8)]:

@@ -31,7 +31,7 @@ from .models import (
     DEFAULT_DELIVERY_TTL_MS, ERR_BINDING_REVOKED, ERR_BUDGET_EXCEEDED, ERR_CHANNEL_NOT_FOUND,
     NON_WAKE_KINDS, Channel, Delivery, Endpoint, Envelope, Invocation, generate_reply_token,
 )
-from .prompt_format import _format_prompt_sender, format_agent_prompt
+from .prompt_format import format_agent_prompt
 from .routing import enforce_invocation_budget, load_comm_policy
 from .store import (
     allocate_invocation, claim_delivery_by_id, claim_due_deliveries, expire_overdue_deliveries,
@@ -329,10 +329,9 @@ class MessageDispatcher:
         runtime_id = reg.runtime_id if reg is not None else f"cli-{driver.harness}"
         runtime_epoch = reg.runtime_epoch if reg is not None else 1
         policy = load_comm_policy(conn, override=self.policy_override)
-        # Generate 24B random reply_token in memory; persist ONLY its SHA-256 digest in SQLite.
-        reply_token_plain, reply_token_hash = (
-            generate_reply_token() if envelope.reply_policy == "reply_expected" else ("", "")
-        )
+        # Generate 8-char Crockford Base32 reply_token for non-passive reply_expected envelopes; persist ONLY SHA-256.
+        needs_reply_token = (envelope.reply_policy == "reply_expected") and (not is_passive_inbound(envelope))
+        reply_token_plain, reply_token_hash = generate_reply_token() if needs_reply_token else ("", "")
 
         # Persist invocation + `submitted` BEFORE touching external host driver.
         try:
@@ -380,6 +379,7 @@ class MessageDispatcher:
             prompt=format_agent_prompt(
                 envelope,
                 reply_token=reply_token_plain,
+                channel=origin_ch,
                 channel_config=origin_ch.config if origin_ch is not None else None,
                 **dir_ctx,
             ),

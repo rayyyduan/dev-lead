@@ -200,7 +200,10 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
             self.assertIn("修复支付超时", inv_req.prompt)
             self.assertIn("优先排查连接池锁竞争", inv_req.prompt)
             self.assertIn("github:acme/pay#101", inv_req.prompt)
-            self.assertIn("replyToken:", inv_req.prompt)
+            disp_footer = json.loads(inv_req.prompt.splitlines()[-1])
+            self.assertEqual(disp_footer["lead"], "boss")
+            self.assertIsInstance(disp_footer["message_id"], int)
+            self.assertEqual(len(disp_footer["reply_token"]), 8)
 
             # Verify tasks + state.md + events written AND legacy inbox NOT double-written!
             conn = open_db(self.home)
@@ -392,10 +395,11 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
         injected1 = "\n".join(s["systemMessage"]["systemMessage"] for s in out1.get("injectSteps", []))
         self.assertIn("[dev-lead 通信中心消息", injected1)
         self.assertIn("离线派单测试", injected1)
-        self.assertIn(f"requestId: {req_id}", injected1)
-        tok_match = re.search(r"replyToken:\s*(\S+)", injected1)
-        self.assertIsNotNone(tok_match, f"Expected replyToken in Hook prompt, got:\n{injected1}")
-        reply_token = tok_match.group(1) if tok_match else ""
+        footer_lines = [json.loads(ln) for ln in injected1.splitlines() if ln.startswith('{"lead":')]
+        self.assertEqual(len(footer_lines), 1, f"Expected JSON footer in Hook prompt, got:\n{injected1}")
+        self.assertIsInstance(footer_lines[0]["message_id"], int)
+        reply_token = str(footer_lines[0].get("reply_token") or "")
+        self.assertEqual(len(reply_token), 8)
 
         # Verify delivery transitioned atomically to `accepted` and second Hook trigger does NOT replay!
         conn = open_db(self.home)
@@ -495,14 +499,15 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
         ctx_text = str(hook_out.get("additional_context") or "")
         self.assertIn("Cursor 端咨询一下接口字段", ctx_text)
         self.assertIn("Cursor 端修复样式错位", ctx_text)
-        self.assertIn(f"requestId: {sent.correlation_id}", ctx_text)
-        self.assertIn(f"requestId: {disp['requestId']}", ctx_text)
 
-        # Extract both distinct replyTokens and verify BOTH succeed with `devlead_message_reply`!
-        tokens = re.findall(r"requestId:\s*(\S+)\]\s*\nreplyToken:\s*(\S+)", ctx_text)
-        tok_map = dict(tokens)
-        self.assertIn(sent.correlation_id, tok_map)
-        self.assertIn(disp["requestId"], tok_map)
+        # Extract both distinct 8-char reply_tokens from single-line JSON footers and verify BOTH succeed!
+        footers = [json.loads(ln) for ln in ctx_text.splitlines() if ln.startswith('{"lead":')]
+        self.assertEqual(len(footers), 2, f"Expected 2 JSON footers in ctx_text:\n{ctx_text}")
+        self.assertNotEqual(footers[0]["reply_token"], footers[1]["reply_token"])
+        tok_sent = str(footers[0]["reply_token"])
+        tok_disp = str(footers[1]["reply_token"])
+        self.assertEqual(len(tok_sent), 8)
+        self.assertEqual(len(tok_disp), 8)
 
         cursor_mcp = DevLeadMCPServer(
             self.home,
@@ -511,11 +516,11 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
         )
         r1 = cursor_mcp.call_tool(
             "devlead_message_reply",
-            {"request_id": sent.correlation_id, "reply_token": tok_map[sent.correlation_id], "text": "字段已确认"},
+            {"request_id": sent.correlation_id, "reply_token": tok_sent, "text": "字段已确认"},
         )
         r2 = cursor_mcp.call_tool(
             "devlead_message_reply",
-            {"request_id": disp["requestId"], "reply_token": tok_map[disp["requestId"]], "text": "样式修复已开工"},
+            {"request_id": disp["requestId"], "reply_token": tok_disp, "text": "样式修复已开工"},
         )
         self.assertTrue(r1["ok"])
         self.assertTrue(r2["ok"])

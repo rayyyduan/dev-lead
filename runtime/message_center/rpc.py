@@ -37,6 +37,7 @@ from .models import (
     ERR_EPOCH_MISMATCH, ERR_FORBIDDEN_ACTOR, ERR_SESSION_MISMATCH, ERR_UNAUTHORIZED,
     ActorContext, Channel, Delivery, Envelope, ReplyRequest, SendRequest,
 )
+from .short_ids import resolve_message_ref
 from .store import (
     find_active_invocation_for_delivery, find_message_by_correlation, get_channel, get_invocation,
     list_bindings, list_channels, list_deliveries, list_runtime_records,
@@ -422,10 +423,14 @@ def _actor_from_rpc(
     )
 
 
+def _clean_ref_id(raw: Any) -> str:
+    return "" if (raw is None or isinstance(raw, bool)) else str(raw).strip()
+
+
 def _check_reply_epoch(conn: sqlite3.Connection, actor: ActorContext, request_id: str) -> None:
     if actor.runtime_epoch <= 0:
         return
-    orig = find_message_by_correlation(conn, request_id)
+    orig = find_message_by_correlation(conn, resolve_message_ref(conn, request_id))
     dels = list_deliveries(conn, message_id=orig.message_id, limit=5) if orig is not None else []
     active_inv = find_active_invocation_for_delivery(conn, dels[0].delivery_id) if dels else None
     if active_inv is not None and active_inv.runtime_epoch != actor.runtime_epoch:
@@ -441,8 +446,9 @@ def _build_reply_request(req: dict[str, Any]) -> ReplyRequest:
     raw_atts = req.get("attachments")
     if isinstance(raw_atts, list) and raw_atts:
         meta["attachments"] = [a for a in raw_atts if isinstance(a, dict)]
+    raw_id = req.get("request_id") if req.get("request_id") is not None else req.get("message_id")
     kwargs: dict[str, Any] = {
-        "request_id": str(req.get("request_id") or "").strip(),
+        "request_id": _clean_ref_id(raw_id),
         "text": str(req.get("text") or ""),
         "kind": normalize_message_kind(req.get("kind"), default="chat.reply"),
         "invocation_id": str(req.get("invocation_id") or "").strip(),
@@ -562,12 +568,12 @@ def handle_comm_rpc(
             return {"ok": True, "result": receipt.to_dict()}
 
         if op == "comm_reply":
-            req_id = str(req.get("request_id") or "").strip()
+            req_id = _clean_ref_id(req.get("request_id") if req.get("request_id") is not None else req.get("message_id"))
             _check_reply_epoch(conn, actor, req_id)
             return {"ok": True, "result": center.reply(actor, _build_reply_request(req), conn=conn).to_dict()}
 
         if op == "comm_status":
-            msg_id = str(req.get("message_id") or req.get("request_id") or "").strip()
+            msg_id = _clean_ref_id(req.get("message_id") if req.get("message_id") is not None else req.get("request_id"))
             return {"ok": True, "result": {"ok": True, **center.status(actor, msg_id, conn=conn).to_dict()}}
 
         return {"ok": False, "errorCode": ERROR_INVALID_ARGS, "error": f"Unknown comm RPC op: {op!r}"}

@@ -8,9 +8,7 @@ Zero external dependencies — Python 3.12 standard library only.
 from __future__ import annotations
 
 import argparse
-import hmac
 import os
-import re
 import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
@@ -29,22 +27,25 @@ from .directory_store import (
 )
 from .models import (
     ACTIVE_INVOCATION_STATES, ERR_CHANNEL_NOT_FOUND, ERR_FORBIDDEN_ACTOR, ERR_SESSION_MISMATCH,
-    ERR_UNAUTHORIZED, TERMINAL_DELIVERY_STATES, Envelope, hash_reply_token,
+    ERR_UNAUTHORIZED, TERMINAL_DELIVERY_STATES, Envelope,
 )
+from .reply_tokens import find_active_invocation_by_reply_token
 from .rpc import (
     MessageCenterSupervisor, _extract_env_session, _lookup_verified_session_binding,
     _resolve_cli_actor, _try_uds_comm_rpc, handle_comm_rpc,
 )
+from .short_ids import (
+    allocate_short_seq, format_chat_short_id, infer_chat_is_group, is_chat_short_syntax,
+    resolve_chat_short_ref, resolve_message_ref,
+)
 from .store import (
     find_active_invocation_for_delivery, find_reply_for_message, get_channel,
-    get_delivery, get_invocation, get_message, list_invocations,
+    get_delivery, get_invocation, get_message,
 )
 
 ERR_NO_PENDING_REPLY = "NO_PENDING_REPLY"
 ERR_AMBIGUOUS_REPLY_TARGET = "AMBIGUOUS_REPLY_TARGET"
 
-_SHORT_REQ_RE = re.compile(r"^r\d+$", re.IGNORECASE)
-_SHORT_CHAT_RE = re.compile(r"^c\d+$", re.IGNORECASE)
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 
 
@@ -74,18 +75,7 @@ def _build_file_attachments(raw_files: list[str] | None) -> list[dict[str, Any]]
 
 
 def _resolve_request_ref(conn: sqlite3.Connection, raw_ref: str) -> str:
-    ref = str(raw_ref or "").strip()
-    if not ref:
-        return ""
-    resolved = resolve_short_id(conn, ref)
-    if resolved is not None:
-        kind, _ch, target_id = resolved
-        if kind != "req":
-            raise KernelError(ERROR_INVALID_ARGS, f"Short ID {ref!r} refers to {kind!r}, not a request.")
-        return target_id
-    if _SHORT_REQ_RE.match(ref):
-        raise KernelError(ERROR_NOT_FOUND, f"Unknown request short ID: {ref!r}")
-    return ref
+    return resolve_message_ref(conn, raw_ref)
 
 
 def _candidate_chat_label(conn: sqlite3.Connection, env: Envelope) -> str:
@@ -198,10 +188,12 @@ def _handle_comm_reply(home: Path, args: argparse.Namespace, *, supervisor: Mess
     eff_text, attachments = _resolve_body_text(args), _build_file_attachments(getattr(args, "file", None))
     if not eff_text and not attachments:
         raise KernelError(ERROR_INVALID_ARGS, "comm reply requires non-empty text or --file.")
+    raw_msg_id = str(getattr(args, "message_id", "") or "").strip()
     raw_req, raw_request_id = str(getattr(args, "req", "") or "").strip(), str(getattr(args, "request_id", "") or "").strip()
-    if raw_req and raw_request_id and raw_req != raw_request_id:
-        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --req and --request-id.")
-    target_ref = raw_req or raw_request_id
+    distinct_refs = [x for x in (raw_msg_id, raw_req, raw_request_id) if x]
+    if len(set(distinct_refs)) > 1:
+        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --message-id / --req / --request-id.")
+    target_ref = distinct_refs[0] if distinct_refs else ""
 
     env_sid, env_harness = _extract_env_session(src_env)
     arg_sid, arg_harness = str(getattr(args, "session_id", "") or "").strip(), str(getattr(args, "harness", "") or "").strip()
@@ -218,14 +210,8 @@ def _handle_comm_reply(home: Path, args: argparse.Namespace, *, supervisor: Mess
         resolved_req_id = _resolve_request_ref(conn, target_ref) if target_ref else ""
         if reply_token:
             if not resolved_req_id:
-                cand_hash, matched = hash_reply_token(reply_token), []
-                for active_st in ACTIVE_INVOCATION_STATES:
-                    for inv in list_invocations(conn, state=active_st, limit=200):
-                        if inv.reply_token_hash and hmac.compare_digest(inv.reply_token_hash, cand_hash):
-                            dlv = get_delivery(conn, inv.delivery_id)
-                            msg = get_message(conn, dlv.message_id) if dlv is not None else None
-                            if msg is not None and msg.correlation_id not in matched:
-                                matched.append(msg.correlation_id)
+                matched_pairs = find_active_invocation_by_reply_token(conn, reply_token)
+                matched = list(dict.fromkeys(corr for _, corr in matched_pairs))
                 if len(matched) != 1:
                     raise KernelError(ERR_UNAUTHORIZED, "Invalid or expired reply_token (Fail-Closed).")
                 resolved_req_id = matched[0]
@@ -260,42 +246,94 @@ def _handle_comm_reply(home: Path, args: argparse.Namespace, *, supervisor: Mess
     return _dispatch_rpc_request(home, args, rpc_req, supervisor=supervisor)
 
 
+def _send_to_channel_chat(
+    conn: sqlite3.Connection, home: Path, args: argparse.Namespace, *,
+    ch_id: str, chat_id: str, seq: int | None, eff_text: str, attachments: list[dict[str, Any]],
+    supervisor: MessageCenterSupervisor | None, src_env: Mapping[str, str],
+) -> dict[str, Any]:
+    if not eff_text and not attachments:
+        raise KernelError(ERROR_INVALID_ARGS, "comm send requires non-empty text or --file.")
+    _resolve_cli_actor(home, args, action="send", env=src_env)
+    channel = get_channel(conn, ch_id)
+    if channel is None or not channel.enabled:
+        raise KernelError(ERR_CHANNEL_NOT_FOUND, f"Channel {ch_id!r} is missing or disabled.")
+    eff_seq = seq if seq is not None else allocate_short_seq(conn, "chat", channel.channel_id, chat_id)
+    dlv = supervisor.channel_deliverer if supervisor is not None else None
+    port_h = dlv.get_port_handler(channel) if (dlv is not None and hasattr(dlv, "get_port_handler")) else None
+    out = dispatch_channel_action(
+        conn, home, channel, "channel.send",
+        {"channelId": channel.channel_id, "accountRef": channel.account_ref, "chat_id": chat_id, "chatId": chat_id, "destination": {"chatId": chat_id, "conversationId": chat_id}, "content": {"type": "markdown", "text": eff_text, "attachments": attachments}},
+        action_handler=port_h, allow_builtin_fallback=True,
+    )
+    if not isinstance(out, dict) or out.get("ok") is False:
+        raise KernelError(str((out or {}).get("errorCode") or "CHANNEL_ERROR"), str((out or {}).get("error") or "channel.send failed"))
+    res = out.get("result") if isinstance(out.get("result"), dict) else out
+    out_id = str(res.get("outbound_message_id") or res.get("outboundMessageId") or res.get("providerMessageId") or res.get("messageId") or "").strip()
+    is_grp = infer_chat_is_group(conn, channel.channel_id, chat_id)
+    fmt_cid = format_chat_short_id(eff_seq, is_group=is_grp)
+    return {
+        "ok": True, "mode": "channel_send", "channelId": channel.channel_id, "chatId": chat_id,
+        "chat_id": fmt_cid, "chatShortId": f"c{eff_seq}", "outboundMessageId": out_id, "result": res,
+    }
+
+
 def _handle_comm_send(home: Path, args: argparse.Namespace, *, supervisor: MessageCenterSupervisor | None = None, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     src_env = os.environ if env is None else env
     eff_text, attachments = _resolve_body_text(args), _build_file_attachments(getattr(args, "file", None))
-    target = str(getattr(args, "to_lead", "") or "").strip()
+    raw_chat_id = str(getattr(args, "chat_id", "") or "").strip()
+    raw_lead = str(getattr(args, "lead", "") or "").strip()
+    raw_to = str(getattr(args, "to_lead", "") or "").strip()
+
+    if raw_chat_id and raw_lead:
+        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass both --chat-id and --lead to `comm send`.")
+    if raw_chat_id and raw_to and raw_chat_id != raw_to:
+        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --chat-id and --to.")
+    if raw_lead and raw_to and raw_lead != raw_to:
+        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --lead and --to.")
+
+    if raw_lead:
+        if attachments:
+            raise KernelError(ERROR_INVALID_ARGS, "comm send --file is only supported when targeting an external channel chat (e.g. --chat-id group_1).")
+        args.to_lead = raw_lead
+        args.text = eff_text
+        return handle_comm_cli_with_context(home, args, supervisor=supervisor, env=env)
+
+    target = raw_chat_id or raw_to
     if not target:
-        raise KernelError(ERROR_INVALID_ARGS, "comm send requires --to <c#|lead>.")
+        raise KernelError(ERROR_INVALID_ARGS, "comm send requires --chat-id <group_N|dm_N|cN> or --lead <lead> (or legacy --to).")
 
     conn = open_db(home)
     try:
-        resolved = resolve_short_id(conn, target)
-        if resolved is not None and resolved[0] == "chat":
-            _, ch_id, chat_id = resolved
-            if not eff_text and not attachments:
-                raise KernelError(ERROR_INVALID_ARGS, "comm send requires non-empty text or --file.")
-            _resolve_cli_actor(home, args, action="send", env=src_env)
-            channel = get_channel(conn, ch_id)
-            if channel is None or not channel.enabled:
-                raise KernelError(ERR_CHANNEL_NOT_FOUND, f"Channel {ch_id!r} is missing or disabled.")
-            dlv = supervisor.channel_deliverer if supervisor is not None else None
-            port_h = dlv.get_port_handler(channel) if (dlv is not None and hasattr(dlv, "get_port_handler")) else None
-            out = dispatch_channel_action(
-                conn, home, channel, "channel.send",
-                {"channelId": channel.channel_id, "accountRef": channel.account_ref, "chat_id": chat_id, "chatId": chat_id, "destination": {"chatId": chat_id, "conversationId": chat_id}, "content": {"type": "markdown", "text": eff_text, "attachments": attachments}},
-                action_handler=port_h, allow_builtin_fallback=True,
+        raw_ch = str(getattr(args, "channel_id", "") or "").strip()
+        resolved_chat = resolve_chat_short_ref(conn, target)
+        if resolved_chat is not None:
+            ch_id, chat_id, seq = resolved_chat
+            if raw_ch and raw_ch != ch_id:
+                raise KernelError(ERROR_INVALID_ARGS, f"--channel-id {raw_ch!r} conflicts with {target!r} channel {ch_id!r}.")
+            return _send_to_channel_chat(
+                conn, home, args, ch_id=ch_id, chat_id=chat_id, seq=seq,
+                eff_text=eff_text, attachments=attachments, supervisor=supervisor, src_env=src_env,
             )
-            if not isinstance(out, dict) or out.get("ok") is False:
-                raise KernelError(str((out or {}).get("errorCode") or "CHANNEL_ERROR"), str((out or {}).get("error") or "channel.send failed"))
-            res = out.get("result") if isinstance(out.get("result"), dict) else out
-            out_id = str(res.get("outbound_message_id") or res.get("outboundMessageId") or res.get("providerMessageId") or res.get("messageId") or "").strip()
-            return {"ok": True, "mode": "channel_send", "channelId": channel.channel_id, "chatId": chat_id, "chatShortId": target.lower(), "outboundMessageId": out_id, "result": res}
-        if _SHORT_CHAT_RE.match(target) and get_instance(conn, target) is None:
+        if raw_chat_id:
+            if is_chat_short_syntax(raw_chat_id):
+                raise KernelError(ERROR_NOT_FOUND, f"Unknown chat short ID: {raw_chat_id!r}")
+            eff_ch = raw_ch
+            if not eff_ch:
+                rows = conn.execute("SELECT DISTINCT channel_id FROM mc_chats WHERE chat_id = ?", (raw_chat_id,)).fetchall()
+                if len(rows) != 1:
+                    raise KernelError(ERROR_INVALID_ARGS, "--channel-id is required when raw --chat-id is not uniquely cached.")
+                eff_ch = str(rows[0]["channel_id"])
+            return _send_to_channel_chat(
+                conn, home, args, ch_id=eff_ch, chat_id=raw_chat_id, seq=None,
+                eff_text=eff_text, attachments=attachments, supervisor=supervisor, src_env=src_env,
+            )
+        if is_chat_short_syntax(target) and get_instance(conn, target) is None:
             raise KernelError(ERROR_NOT_FOUND, f"Unknown chat short ID: {target!r}")
     finally:
         conn.close()
     if attachments:
-        raise KernelError(ERROR_INVALID_ARGS, "comm send --file is only supported when targeting an external channel chat short ID (e.g. --to c1).")
+        raise KernelError(ERROR_INVALID_ARGS, "comm send --file is only supported when targeting an external channel chat (e.g. --chat-id group_1).")
+    args.to_lead = target
     args.text = eff_text
     return handle_comm_cli_with_context(home, args, supervisor=supervisor, env=env)
 
@@ -310,9 +348,13 @@ def _handle_comm_chats(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         rows, ts = list_chats(conn, channel_id=ch_id, limit=limit), now_ms()
         items = []
         for row in rows:
-            sid = allocate_short_id(conn, "chat", row["channel_id"], row["chat_id"], now_ms_val=ts)
+            seq = allocate_short_seq(conn, "chat", row["channel_id"], row["chat_id"], now_ms_val=ts)
+            sid = f"c{seq}"
+            is_grp = infer_chat_is_group(conn, row["channel_id"], row["chat_id"], chat_record=row)
+            fmt_cid = format_chat_short_id(seq, is_group=is_grp)
             items.append({
-                "shortId": sid, "displayId": f"[{sid}]", "channelId": row["channel_id"], "chatId": row["chat_id"],
+                "chat_id": fmt_cid, "shortId": sid, "displayId": f"[{sid}]",
+                "channelId": row["channel_id"], "chatId": row["chat_id"],
                 "name": row["name"], "manualLabel": row["manual_label"], "manualNotes": row["manual_notes"],
                 "memberCount": row["member_count"], "fetchedAtMs": row["fetched_at_ms"], "updatedAtMs": row["updated_at_ms"],
             })
@@ -322,24 +364,28 @@ def _handle_comm_chats(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_comm_history(home: Path, args: argparse.Namespace, *, supervisor: MessageCenterSupervisor | None = None) -> dict[str, Any]:
-    raw_chat = str(getattr(args, "chat", "") or getattr(args, "body", "") or "").strip()
+    arg_chat_id = str(getattr(args, "chat_id", "") or "").strip()
+    arg_chat = str(getattr(args, "chat", "") or "").strip()
+    if arg_chat_id and arg_chat and arg_chat_id != arg_chat:
+        raise KernelError(ERROR_INVALID_ARGS, "Cannot pass conflicting --chat-id and --chat.")
+    raw_chat = arg_chat_id or arg_chat or str(getattr(args, "body", "") or "").strip()
     raw_ch = str(getattr(args, "channel_id", "") or "").strip()
     cursor = str(getattr(args, "cursor", "") or "").strip() or None
     raw_limit = getattr(args, "limit", None)
     limit = 20 if raw_limit is None else int(raw_limit)
     if not raw_chat:
-        raise KernelError(ERROR_INVALID_ARGS, "comm history requires --chat <c#|chat_id>.")
+        raise KernelError(ERROR_INVALID_ARGS, "comm history requires --chat-id <group_N|dm_N|cN|chat_id>.")
     conn = open_db(home)
     try:
-        resolved = resolve_short_id(conn, raw_chat)
-        if resolved is not None:
-            kind, r_ch, r_chat = resolved
-            if kind != "chat":
-                raise KernelError(ERROR_INVALID_ARGS, f"Short ID {raw_chat!r} refers to {kind!r}, not a chat.")
+        resolved_chat = resolve_chat_short_ref(conn, raw_chat)
+        if resolved_chat is not None:
+            r_ch, r_chat, _seq = resolved_chat
             if raw_ch and raw_ch != r_ch:
                 raise KernelError(ERROR_INVALID_ARGS, f"--channel-id {raw_ch!r} conflicts with {raw_chat!r} channel {r_ch!r}.")
             eff_ch, eff_chat = r_ch, r_chat
-        elif _SHORT_CHAT_RE.match(raw_chat):
+        elif (legacy := resolve_short_id(conn, raw_chat)) is not None:
+            raise KernelError(ERROR_INVALID_ARGS, f"Short ID {raw_chat!r} refers to {legacy[0]!r}, not a chat.")
+        elif is_chat_short_syntax(raw_chat):
             raise KernelError(ERROR_NOT_FOUND, f"Unknown chat short ID: {raw_chat!r}")
         else:
             eff_chat, eff_ch = raw_chat, raw_ch
@@ -356,9 +402,12 @@ def _handle_comm_history(home: Path, args: argparse.Namespace, *, supervisor: Me
         res = fetch_channel_messages(conn, supervisor or home, channel.channel_id, channel.plugin_id, eff_chat, cursor=cursor, limit=limit, home=home, deliverer=dlv)
         if not res.get("ok"):
             raise KernelError(str(res.get("errorCode") or "CHANNEL_ERROR"), str(res.get("error") or "Failed to fetch channel history"))
-        chat_sid = allocate_short_id(conn, "chat", channel.channel_id, eff_chat)
+        seq = allocate_short_seq(conn, "chat", channel.channel_id, eff_chat)
+        is_grp = infer_chat_is_group(conn, channel.channel_id, eff_chat)
+        fmt_cid = format_chat_short_id(seq, is_group=is_grp)
         return {
-            "ok": True, "channelId": channel.channel_id, "chatId": eff_chat, "chatShortId": chat_sid,
+            "ok": True, "channelId": channel.channel_id, "chatId": eff_chat,
+            "chat_id": fmt_cid, "chatShortId": f"c{seq}",
             "messages": res["messages"], "next_cursor": res["next_cursor"], "nextCursor": res["next_cursor"],
             "is_end": res["is_end"], "isEnd": res["is_end"], "count": len(res["messages"]),
         }

@@ -329,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--request-id", default="")
     p.add_argument("--req", default="")
     p.add_argument("--file", action="append", default=None)
+    p.add_argument("--chat-id", dest="chat_id", default="")
     p.add_argument("--chat", default="")
     p.add_argument("--cursor", default="")
     p.add_argument("--limit", type=int, default=None)
