@@ -17,7 +17,7 @@
 - **跨管家与外部通道消息**：优先 MCP `devlead_message_send` / `devlead_message_reply` / `devlead_message_status`，或使用与 Prompt 尾部单行 JSON 字段 1:1 对齐的 CLI：
   - `python3 core/cli.py comm reply --message-id <message_id> --reply-token <reply_token> "正文"`
   - `python3 core/cli.py comm history --chat-id <chat_id>`
-  - `python3 core/cli.py comm send --chat-id <chat_id> "正文"`（内部跨管家传 `--lead <lead>`）
+  - `python3 core/cli.py comm send --chat-id <chat_id> "正文"`（外部会话传 `group_N`/`dm_N`，内部跨管家统一传 `lead_<名>`；`comm history` 仅支持外部通道会话）
 - **因果链与防回声**：每条消息受 `rootId` 因果链预算（跳数/条数/频控）与 `reply_policy` 约束；回复消息通过可信会话归属与 `reply_route_json` 一次性精准投递回原渠道/原群聊。
 - **通道绑定**：使用 `devlead_channel_bind` / `devlead_channel_list` 维护 M:N 绑定（优先级：专属机器人 > 线程粘性 > `@管家名` 前缀 > 通道默认路由；无匹配或冲突均 Fail-Closed）。
 

@@ -238,7 +238,7 @@ class TestPassiveWatchInbound(unittest.TestCase):
             reply_policy="reply_expected",
         )
         p_il = format_agent_prompt(env_inter_lead)
-        self.assertEqual(p_il, '请同步架构结论\n\n{"lead":"大总管","message_id":"req-il-1"}')
+        self.assertEqual(p_il, '请同步架构结论\n\n{"chat_id":"lead_大总管","message_id":"req-il-1"}')
 
     def test_silent_idle_reconcile_completes_and_optional_reply_succeeds(self) -> None:
         captured: list[dict[str, Any]] = []

@@ -212,8 +212,8 @@ def build_prompt_footer(
     eff_msg_id = _resolve_message_id_value(req_short_id, fallback_correlation_id=str(envelope.correlation_id or "").strip())
 
     if not is_channel_inbound:
-        lead_val = ep.identifier if (ep is not None and ep.kind == "lead") else str(envelope.sender_endpoint or "").strip()
-        footer: dict[str, Any] = {"lead": lead_val}
+        chat_val = f"lead_{ep.identifier}" if (ep is not None and ep.kind == "lead") else str(envelope.sender_endpoint or "").strip()
+        footer: dict[str, Any] = {"chat_id": chat_val}
         if eff_msg_id != "":
             footer["message_id"] = eff_msg_id
         if envelope.reply_policy == "reply_expected" and clean_tok:

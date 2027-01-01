@@ -201,7 +201,8 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
             self.assertIn("优先排查连接池锁竞争", inv_req.prompt)
             self.assertIn("github:acme/pay#101", inv_req.prompt)
             disp_footer = json.loads(inv_req.prompt.splitlines()[-1])
-            self.assertEqual(disp_footer["lead"], "boss")
+            self.assertEqual(disp_footer["chat_id"], "lead_boss")
+            self.assertNotIn("lead", disp_footer)
             self.assertIsInstance(disp_footer["message_id"], int)
             self.assertEqual(len(disp_footer["reply_token"]), 8)
 
@@ -395,7 +396,7 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
         injected1 = "\n".join(s["systemMessage"]["systemMessage"] for s in out1.get("injectSteps", []))
         self.assertIn("[dev-lead 通信中心消息", injected1)
         self.assertIn("离线派单测试", injected1)
-        footer_lines = [json.loads(ln) for ln in injected1.splitlines() if ln.startswith('{"lead":')]
+        footer_lines = [json.loads(ln) for ln in injected1.splitlines() if ln.startswith('{"chat_id":"lead_')]
         self.assertEqual(len(footer_lines), 1, f"Expected JSON footer in Hook prompt, got:\n{injected1}")
         self.assertIsInstance(footer_lines[0]["message_id"], int)
         reply_token = str(footer_lines[0].get("reply_token") or "")
@@ -501,7 +502,7 @@ class TestDispatchWakeupAndPassiveDrain(unittest.TestCase):
         self.assertIn("Cursor 端修复样式错位", ctx_text)
 
         # Extract both distinct 8-char reply_tokens from single-line JSON footers and verify BOTH succeed!
-        footers = [json.loads(ln) for ln in ctx_text.splitlines() if ln.startswith('{"lead":')]
+        footers = [json.loads(ln) for ln in ctx_text.splitlines() if ln.startswith('{"chat_id":"lead_')]
         self.assertEqual(len(footers), 2, f"Expected 2 JSON footers in ctx_text:\n{ctx_text}")
         self.assertNotEqual(footers[0]["reply_token"], footers[1]["reply_token"])
         tok_sent = str(footers[0]["reply_token"])

@@ -1354,7 +1354,7 @@ class TestReviewFixRegressions(unittest.TestCase):
         prompt = format_agent_prompt(env_reply, reply_token="9R4T6Y8Z")
         self.assertEqual(
             prompt,
-            '请帮忙排查 CI 失败\n\n{"lead":"大总管","message_id":"req-prompt-1","reply_token":"9R4T6Y8Z"}',
+            '请帮忙排查 CI 失败\n\n{"chat_id":"lead_大总管","message_id":"req-prompt-1","reply_token":"9R4T6Y8Z"}',
         )
         self.assertNotIn("调用", prompt)
         self.assertNotIn("call", prompt.lower())
@@ -1363,7 +1363,7 @@ class TestReviewFixRegressions(unittest.TestCase):
         prompt_no_tok = format_agent_prompt(env_reply)
         self.assertEqual(
             prompt_no_tok,
-            '请帮忙排查 CI 失败\n\n{"lead":"大总管","message_id":"req-prompt-1"}',
+            '请帮忙排查 CI 失败\n\n{"chat_id":"lead_大总管","message_id":"req-prompt-1"}',
         )
         self.assertNotIn("reply_token", prompt_no_tok)
         self.assertNotIn("调用", prompt_no_tok)
@@ -1386,7 +1386,7 @@ class TestReviewFixRegressions(unittest.TestCase):
         prompt_nr = format_agent_prompt(env_no_reply, reply_token="ignored")
         self.assertEqual(
             prompt_nr,
-            '构建已完成\n\n{"lead":"system:watcher","message_id":"req-prompt-2"}',
+            '构建已完成\n\n{"chat_id":"system:watcher","message_id":"req-prompt-2"}',
         )
         self.assertNotIn("reply_token", prompt_nr)
         self.assertNotIn("devlead_message_reply", prompt_nr)
@@ -1406,7 +1406,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             reply_policy="no_reply",
         )
         prompt_empty = format_agent_prompt(env_empty)
-        self.assertEqual(prompt_empty, '{"lead":"system:watcher","message_id":"req-prompt-3"}')
+        self.assertEqual(prompt_empty, '{"chat_id":"system:watcher","message_id":"req-prompt-3"}')
 
     def test_reconcile_stale_completes_idle_no_reply_without_orphaning(self) -> None:
         mgr = RuntimeManager()
@@ -2260,7 +2260,7 @@ class TestReviewFixRegressions(unittest.TestCase):
             )
             self.assertEqual(
                 format_agent_prompt(env_lead, reply_token="9R4T6Y8Z"),
-                '内部协同\n\n{"lead":"大总管","message_id":"req-lead-keep","reply_token":"9R4T6Y8Z"}',
+                '内部协同\n\n{"chat_id":"lead_大总管","message_id":"req-lead-keep","reply_token":"9R4T6Y8Z"}',
             )
         finally:
             server.stop()

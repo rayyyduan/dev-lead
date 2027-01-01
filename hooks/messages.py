@@ -45,7 +45,7 @@ COMM_PROTOCOL_RULES: tuple[str, ...] = (
     '仅带 "owner":true 为老板；有 reply_token 时用 comm reply 回复，无则默认静默。',
     'comm reply --message-id <message_id> --reply-token <reply_token> "正文"',
     'comm history --chat-id <chat_id>',
-    'comm send --chat-id <chat_id> "正文"  （内部管家改用 --lead <lead> 替代 --chat-id）',
+    'comm send --chat-id <chat_id> "正文"',
 )
 
 _STYLE_LINE_RE = re.compile(
@@ -255,7 +255,8 @@ def is_message_center_injected(text: str) -> bool:
     mid = obj.get("message_id") if isinstance(obj, dict) else None
     if not ((isinstance(mid, int) and not isinstance(mid, bool) and mid > 0) or (isinstance(mid, str) and mid.startswith(("req-", "msg-")))):
         return False
-    return bool(isinstance(obj.get("channel"), str) and obj["channel"].strip() and isinstance(obj.get("chat_id"), str) and obj["chat_id"].strip()) or bool(isinstance(obj.get("lead"), str) and obj["lead"].strip())
+    cid = obj.get("chat_id").strip() if isinstance(obj.get("chat_id"), str) else ""
+    return bool((isinstance(obj.get("channel"), str) and obj["channel"].strip() and cid) or (cid.lower().startswith("lead_") and cid[5:].strip()) or (cid.lower().startswith("system:") and cid[7:].strip()) or (isinstance(obj.get("lead"), str) and obj["lead"].strip()))
 
 
 def format_watchdog_alerts(health: dict[str, Any]) -> list[str]:

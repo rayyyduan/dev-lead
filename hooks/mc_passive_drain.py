@@ -43,10 +43,10 @@ def _fallback_format_prompt(envelope: Any, *, reply_token: str = "") -> str:
     import json
     content = envelope.content if isinstance(envelope.content, dict) else {}
     text = str(content.get("text") or "").strip()
-    sender = str(getattr(envelope, "sender_endpoint", "") or "unknown")
+    sender = str(getattr(envelope, "sender_endpoint", "") or "unknown").strip()
     corr_id = str(getattr(envelope, "correlation_id", "") or getattr(envelope, "message_id", ""))
-    lead_name = sender.removeprefix("lead:") if sender.startswith("lead:") else sender
-    footer: dict[str, Any] = {"lead": lead_name, "message_id": corr_id}
+    chat_val = f"lead_{sender[5:].strip()}" if sender.startswith("lead:") else (sender if ":" in sender else f"lead_{sender}")
+    footer: dict[str, Any] = {"chat_id": chat_val, "message_id": corr_id}
     if getattr(envelope, "reply_policy", "") == "reply_expected" and reply_token:
         footer["reply_token"] = reply_token
     footer_line = json.dumps(footer, ensure_ascii=False, separators=(",", ":"))
